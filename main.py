@@ -44,6 +44,8 @@ def analyze_channel():
         print("Channel read note:", e)
         return list()
 
+from google.genai import types
+
 def plan_documentary(recent_titles):
     prompt = f"""
     You are a viral global English documentary creator (like MagnatesMedia, Lemmino, Kurzgesagt).
@@ -65,36 +67,55 @@ def plan_documentary(recent_titles):
         ]
     }}
     """
-    res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
-    text = res.text.strip().removeprefix("```json").removesuffix("```").strip()
-    return json.loads(text)
+    for _ in range(3):
+        try:
+            res = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json")
+            )
+            return json.loads(res.text)
+        except Exception as e:
+            print("Retrying plan:", e)
+            time.sleep(2)
+    raise RuntimeError("Failed to plan documentary")
 
 def generate_chapter_scenes(topic, chapter_title, ch_num):
     prompt = f"""
     Topic: {topic}
     Chapter {ch_num}: {chapter_title}
-    Write an engaging, storytelling English narration (~650 words, ~4.5-5 mins spoken) split into 18 scenes.
+    Write an engaging, storytelling English narration (~600 words, ~4.5 mins spoken) split into 15 scenes.
+    Do NOT use double quotes inside narration text.
     For each scene, choose type:
-    - "motion": for timelines, battles, strategy, maps, numbers (provide simple English labels/arrows description)
-    - "cinematic": for historical characters, palaces, wars, emotional scenes
+    - "motion": for timelines, battles, strategy, maps, numbers
+    - "cinematic": for historical characters, places, mysteries, emotional scenes
     
     Return ONLY valid JSON list:
     [
         {{
             "type": "motion",
             "narration": "English storytelling narration...",
-            "visual_desc": "Timeline 1914 to 1918 with moving red arrows showing battle front"
+            "visual_desc": "Timeline 1945 with glowing flight path map and radar sweep"
         }},
         {{
             "type": "cinematic",
             "narration": "English storytelling narration...",
-            "visual_desc": "Detailed historical art of soldiers in trenches, dramatic lighting"
+            "visual_desc": "Five TBM Avenger torpedo bombers flying over calm ocean at sunset, cinematic lighting"
         }}
     ]
     """
-    res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
-    text = res.text.strip().removeprefix("```json").removesuffix("```").strip()
-    return json.loads(text)
+    for _ in range(3):
+        try:
+            res = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json")
+            )
+            return json.loads(res.text)
+        except Exception as e:
+            print(f"Retrying chapter {ch_num} JSON:", e)
+            time.sleep(2)
+    return list()
 
 async def make_audio(text, out_mp3):
     communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="-3%")
