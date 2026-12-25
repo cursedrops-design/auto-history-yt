@@ -1,0 +1,242 @@
+import os
+import json
+import time
+import random
+import urllib.parse
+import asyncio
+import subprocess
+from datetime import datetime, timedelta, timezone
+import requests
+import edge_tts
+from google import genai
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
+
+GEMINI_KEY = os.environ["GEMINI_API_KEY"]
+client = genai.Client(api_key=GEMINI_KEY)
+
+TOKEN_URL = "https://oauth2." + "googleapis.com" + "/token"
+creds = Credentials(
+    token=None,
+    refresh_token=os.environ["YT_REFRESH_TOKEN"],
+    token_uri=TOKEN_URL,
+    client_id=os.environ["YT_CLIENT_ID"],
+    client_secret=os.environ["YT_CLIENT_SECRET"],
+)
+youtube = build("youtube", "v3", credentials=creds)
+
+HISTORY_FILE = "uploaded_topics.json"
+if os.path.exists(HISTORY_FILE):
+    with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+        past_topics = json.load(f)
+else:
+    past_topics = []
+
+def analyze_channel():
+    try:
+        ch_res = youtube.channels().list(part="contentDetails,snippet", mine=True).execute()
+        uploads_id = ch_res["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
+        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=10).execute()
+        return [item["snippet"]["title"] for item in pl_res.get("items", [])]
+    except Exception as e:
+        print("Channel read note:", e)
+        return []
+
+def plan_documentary(recent_titles):
+    prompt = f"""
+    You are a viral Hindi documentary creator like SohanVerse.
+    Recent channel videos: {recent_titles}
+    Already covered topics (DO NOT REPEAT): {past_topics}
+    
+    Pick ONE deep, fascinating historical, geopolitical, or mystery topic suitable for a 1-hour (12 chapters) Hindi documentary.
+    Return ONLY valid JSON:
+    {{
+        "topic": "English topic name",
+        "yt_title": "Catchy Hindi/Hinglish YouTube Title",
+        "yt_description": "Detailed SEO description in Hindi",
+        "chapters": [
+            "Chapter 1 title", "Chapter 2 title", "Chapter 3 title", "Chapter 4 title",
+            "Chapter 5 title", "Chapter 6 title", "Chapter 7 title", "Chapter 8 title",
+            "Chapter 9 title", "Chapter 10 title", "Chapter 11 title", "Chapter 12 title"
+        ]
+    }}
+    """
+    res = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+    text = res.text.strip().removeprefix("```json").removesuffix("```").strip()
+    return json.loads(text)
+
+def generate_chapter_scenes(topic, chapter_title, ch_num):
+    prompt = f"""
+    Topic: {topic}
+    Chapter {ch_num}: {chapter_title}
+    Write an engaging Hindi narration (~650 words, ~4.5-5 mins spoken) split into 18 scenes.
+    For each scene, choose type:
+    - "motion": for timelines, battles, strategy, maps, numbers (provide simple English labels/arrows description)
+    - "cinematic": for historical characters, palaces, wars, emotional scenes
+    
+    Return ONLY valid JSON list:
+    [
+        {{
+            "type": "motion",
+            "narration": "हिंदी कहानी...",
+            "visual_desc": "Timeline 1914 to 1918 with moving red arrows showing battle front"
+        }},
+        {{
+            "type": "cinematic",
+            "narration": "हिंदी कहानी...",
+            "visual_desc": "Detailed historical art of soldiers in trenches, dramatic lighting"
+        }}
+    ]
+    """
+    res = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+    text = res.text.strip().removeprefix("```json").removesuffix("```").strip()
+    return json.loads(text)
+
+async def make_audio(text, out_mp3):
+    communicate = edge_tts.Communicate(text, "hi-IN-MadhurNeural", rate="-4%")
+    await communicate.save(out_mp3)
+
+def get_duration(file_path):
+    cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", file_path]
+    return float(subprocess.check_output(cmd).decode().strip())
+
+def render_manim_animation(visual_desc, duration, out_mp4):
+    prompt = f"""
+    Write a clean, bug-free Manim Community (v0.18+) Python script for a 16:9 dark documentary motion graphic.
+    Visual idea: {visual_desc}
+    Total animation duration MUST be around {duration:.1f} seconds using self.wait().
+    Use dark navy/black background (#0b0f19), glowing gold/red/cyan shapes, arrows, timelines, or geometric maps.
+    Use ONLY English text/numbers inside Text() to avoid font issues. Keep code simple so it never crashes.
+    Class name MUST be AutoScene(Scene). Return ONLY raw Python code without markdown backticks.
+    """
+    try:
+        res = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+        code = res.text.strip().removeprefix("```python").removesuffix("```").strip()
+        with open("work/scene_anim.py", "w", encoding="utf-8") as f:
+            f.write(code)
+        subprocess.run(
+            ["manim", "-ql", "--fps", "25", "--media_dir", "work/manim_out", "work/scene_anim.py", "AutoScene"],
+            timeout=90, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        rendered = "work/manim_out/videos/scene_anim/480p15/AutoScene.mp4"
+        for root, _, files in os.walk("work/manim_out"):
+            for file in files:
+                if file == "AutoScene.mp4":
+                    rendered = os.path.join(root, file)
+        if os.path.exists(rendered):
+            subprocess.run(["ffmpeg", "-y", "-i", rendered, "-vf", "scale=1280:720", "-t", str(duration), "-an", out_mp4], check=True)
+            return True
+    except Exception as e:
+        print("Manim fallback to cinematic:", e)
+    return False
+
+def download_image(prompt, out_jpg):
+    encoded = urllib.parse.quote(prompt + ", epic documentary illustration, layered depth, 4k, dramatic lighting")
+    base_img_url = "https://image." + "pollinations.ai" + "/prompt/"
+    url = f"{base_img_url}{encoded}?width=1280&height=720&nologo=true&seed={random.randint(1,99999)}"
+    for _ in range(3):
+        try:
+            r = requests.get(url, timeout=45)
+            if r.status_code == 200 and len(r.content) > 5000:
+                with open(out_jpg, "wb") as f:
+                    f.write(r.content)
+                return True
+        except Exception:
+            time.sleep(2)
+    return False
+
+def render_cinematic_vfx(img_path, duration, out_mp4, idx):
+    frames = int(duration * 25)
+    motion = f"zoompan=z='min(zoom+0.0015,1.35)':x='iw/2-(iw/zoom/2)+sin(on/20)*15':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25"
+    vfx_filter = f"scale=1920:1080,{motion},vignette=PI/4,noise=alls=6:allf=t+u,eq=contrast=1.08:saturation=1.15,format=yuv420p"
+    cmd = [
+        "ffmpeg", "-y", "-loop", "1", "-i", img_path,
+        "-vf", vfx_filter, "-t", str(duration),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out_mp4
+    ]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+def upload_and_save(final_video, plan):
+    publish_time = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    body = {
+        "snippet": {
+            "title": plan["yt_title"][:95],
+            "description": plan["yt_description"] + "\n\n#History #Documentary #HindiHistory",
+            "categoryId": "27"
+        },
+        "status": {
+            "privacyStatus": "private",
+            "publishAt": publish_time,
+            "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": True
+        }
+    }
+    media = MediaFileUpload(final_video, chunksize=1024*1024*5, resumable=True)
+    req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+    response = None
+    while response is None:
+        status, response = req.next_chunk()
+    print("Uploaded and Scheduled for +24h! Video ID:", response["id"])
+
+    past_topics.append(plan["topic"])
+    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(past_topics, f, ensure_ascii=False, indent=2)
+
+def main():
+    os.makedirs("work", exist_ok=True)
+    recent = analyze_channel()
+    plan = plan_documentary(recent)
+    print("Selected Topic:", plan["topic"])
+
+    chapter_videos = []
+    for ch_idx, ch_title in enumerate(plan["chapters"], 1):
+        print(f"Building Chapter {ch_idx}/12: {ch_title}")
+        scenes = generate_chapter_scenes(plan["topic"], ch_title, ch_idx)
+        scene_files = []
+        for s_idx, sc in enumerate(scenes):
+            aud_f = f"work/aud_{s_idx}.mp3"
+            vid_only = f"work/vid_{s_idx}.mp4"
+            clp_f = f"work/clp_{s_idx}.mp4"
+            img_f = f"work/img_{s_idx}.jpg"
+
+            asyncio.run(make_audio(sc["narration"], aud_f))
+            dur = get_duration(aud_f) + 0.3
+
+            success = False
+            if sc.get("type") == "motion":
+                success = render_manim_animation(sc["visual_desc"], dur, vid_only)
+
+            if not success:
+                if download_image(sc["visual_desc"], img_f):
+                    render_cinematic_vfx(img_f, dur, vid_only, s_idx)
+                    os.remove(img_f)
+                    success = True
+
+            if success and os.path.exists(vid_only):
+                subprocess.run([
+                    "ffmpeg", "-y", "-i", vid_only, "-i", aud_f,
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                    "-c:a", "aac", "-b:a", "128k", "-shortest", clp_f
+                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                scene_files.append(clp_f)
+                os.remove(vid_only)
+            os.remove(aud_f)
+
+        list_txt = f"work/ch_{ch_idx}.txt"
+        with open(list_txt, "w") as f:
+            for sf in scene_files:
+                f.write(f"file '{os.path.abspath(sf)}'\n")
+        ch_mp4 = f"work/chapter_{ch_idx}.mp4"
+        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-c", "copy", ch_mp4], check=True)
+        chapter_videos.append(ch_mp4)
+        for sf in scene_files:
+            os.remove(sf)
+
+    with open("work/final_list.txt", "w") as f:
+        for cv in chapter_videos:
+            f.write(f"file '{os.path.abspath(cv)}'\n")
+    final_video = "final_documentary.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "work/final_list.txt", "-c", "copy", final_video], check=True)
+    upload_and_save(final_video, plan)
+
+main()
