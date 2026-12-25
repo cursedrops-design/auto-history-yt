@@ -65,7 +65,7 @@ def plan_documentary(recent_titles):
         ]
     }}
     """
-    res = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+    res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
     text = res.text.strip().removeprefix("```json").removesuffix("```").strip()
     return json.loads(text)
 
@@ -92,7 +92,7 @@ def generate_chapter_scenes(topic, chapter_title, ch_num):
         }}
     ]
     """
-    res = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+    res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
     text = res.text.strip().removeprefix("```json").removesuffix("```").strip()
     return json.loads(text)
 
@@ -164,7 +164,7 @@ def render_manim_animation(visual_desc, duration, out_mp4):
     Class name MUST be AutoScene(Scene). Return ONLY raw Python code without markdown backticks.
     """
     try:
-        res = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+        res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
         code = res.text.strip().removeprefix("```python").removesuffix("```").strip()
         with open("work/scene_anim.py", "w", encoding="utf-8") as f:
             f.write(code)
