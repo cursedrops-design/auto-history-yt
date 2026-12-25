@@ -2,7 +2,7 @@ name: Auto 1-Hour Documentary
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 4 * * 1,4'
+       - cron: '0 4 * * 0,3'
 
 permissions:
   contents: write
