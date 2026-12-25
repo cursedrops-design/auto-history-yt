@@ -8,6 +8,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 import requests
 import edge_tts
+from PIL import Image, ImageDraw, ImageFont
 from google import genai
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -31,30 +32,32 @@ if os.path.exists(HISTORY_FILE):
     with open(HISTORY_FILE, "r", encoding="utf-8") as f:
         past_topics = json.load(f)
 else:
-    past_topics = []
+    past_topics = list()
 
 def analyze_channel():
     try:
         ch_res = youtube.channels().list(part="contentDetails,snippet", mine=True).execute()
         uploads_id = ch_res["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
         pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=10).execute()
-        return [item["snippet"]["title"] for item in pl_res.get("items", [])]
+        return [item["snippet"]["title"] for item in pl_res.get("items", list())]
     except Exception as e:
         print("Channel read note:", e)
-        return []
+        return list()
 
 def plan_documentary(recent_titles):
     prompt = f"""
-    You are a viral Hindi documentary creator like SohanVerse.
+    You are a viral global English documentary creator (like MagnatesMedia, Lemmino, Kurzgesagt).
     Recent channel videos: {recent_titles}
     Already covered topics (DO NOT REPEAT): {past_topics}
     
-    Pick ONE deep, fascinating historical, geopolitical, or mystery topic suitable for a 1-hour (12 chapters) Hindi documentary.
+    Pick ONE gripping historical, geopolitical, or mystery topic for a 1-hour (12 chapters) worldwide English documentary.
     Return ONLY valid JSON:
     {{
-        "topic": "English topic name",
-        "yt_title": "Catchy Hindi/Hinglish YouTube Title",
-        "yt_description": "Detailed SEO description in Hindi",
+        "topic": "Topic name",
+        "yt_title": "High-CTR Curiosity-Gap English YouTube Title",
+        "thumb_text": "3-4 WORDS IN CAPS FOR THUMBNAIL",
+        "thumb_prompt": "Dramatic cinematic YouTube thumbnail art without text, high contrast, glowing rim light, 16:9",
+        "yt_description": "Detailed SEO description in English",
         "chapters": [
             "Chapter 1 title", "Chapter 2 title", "Chapter 3 title", "Chapter 4 title",
             "Chapter 5 title", "Chapter 6 title", "Chapter 7 title", "Chapter 8 title",
@@ -70,7 +73,7 @@ def generate_chapter_scenes(topic, chapter_title, ch_num):
     prompt = f"""
     Topic: {topic}
     Chapter {ch_num}: {chapter_title}
-    Write an engaging Hindi narration (~650 words, ~4.5-5 mins spoken) split into 18 scenes.
+    Write an engaging, storytelling English narration (~650 words, ~4.5-5 mins spoken) split into 18 scenes.
     For each scene, choose type:
     - "motion": for timelines, battles, strategy, maps, numbers (provide simple English labels/arrows description)
     - "cinematic": for historical characters, palaces, wars, emotional scenes
@@ -79,12 +82,12 @@ def generate_chapter_scenes(topic, chapter_title, ch_num):
     [
         {{
             "type": "motion",
-            "narration": "हिंदी कहानी...",
+            "narration": "English storytelling narration...",
             "visual_desc": "Timeline 1914 to 1918 with moving red arrows showing battle front"
         }},
         {{
             "type": "cinematic",
-            "narration": "हिंदी कहानी...",
+            "narration": "English storytelling narration...",
             "visual_desc": "Detailed historical art of soldiers in trenches, dramatic lighting"
         }}
     ]
@@ -94,12 +97,62 @@ def generate_chapter_scenes(topic, chapter_title, ch_num):
     return json.loads(text)
 
 async def make_audio(text, out_mp3):
-    communicate = edge_tts.Communicate(text, "hi-IN-MadhurNeural", rate="-4%")
+    communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="-3%")
     await communicate.save(out_mp3)
 
 def get_duration(file_path):
     cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", file_path]
     return float(subprocess.check_output(cmd).decode().strip())
+
+def create_ambient_bgm(bgm_path):
+    cmd = [
+        "ffmpeg", "-y", "-f", "lavfi",
+        "-i", "anoisesrc=d=3900:c=pink:r=44100:a=0.04",
+        "-af", "lowpass=f=220,aecho=0.8:0.88:60:0.4,volume=0.35",
+        "-c:a", "aac", "-b:a", "96k", bgm_path
+    ]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+def download_image(prompt, out_jpg):
+    encoded = urllib.parse.quote(prompt + ", epic documentary illustration, layered depth, 4k, dramatic lighting")
+    base_img_url = "https://image." + "pollinations.ai" + "/prompt/"
+    url = f"{base_img_url}{encoded}?width=1280&height=720&nologo=true&seed={random.randint(1,99999)}"
+    for _ in range(3):
+        try:
+            r = requests.get(url, timeout=45)
+            if r.status_code == 200 and len(r.content) > 5000:
+                with open(out_jpg, "wb") as f:
+                    f.write(r.content)
+                return True
+        except Exception:
+            time.sleep(2)
+    return False
+
+def generate_thumbnail(plan, out_thumb):
+    raw_img = "work/raw_thumb.jpg"
+    if download_image(plan["thumb_prompt"], raw_img):
+        img = Image.open(raw_img).convert("RGBA").resize((1280, 720))
+    else:
+        img = Image.new("RGBA", (1280, 720), (15, 20, 35, 255))
+    
+    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    draw.rectangle([(0, 520), (1280, 720)], fill=(0, 0, 0, 195))
+    img = Image.alpha_composite(img, overlay).convert("RGB")
+    
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 76)
+    except Exception:
+        font = ImageFont.load_default()
+        
+    text = plan.get("thumb_text", "THE UNTOLD STORY").upper()
+    bbox = draw.textbbox((0, 0), text, font=font)
+    w = bbox[2] - bbox[0]
+    x = max(40, (1280 - w) // 2)
+    draw.text((x + 4, 584), text, font=font, fill=(0, 0, 0))
+    draw.text((x, 580), text, font=font, fill=(255, 215, 0))
+    img.save(out_thumb, "JPEG", quality=95)
 
 def render_manim_animation(visual_desc, duration, out_mp4):
     prompt = f"""
@@ -131,22 +184,7 @@ def render_manim_animation(visual_desc, duration, out_mp4):
         print("Manim fallback to cinematic:", e)
     return False
 
-def download_image(prompt, out_jpg):
-    encoded = urllib.parse.quote(prompt + ", epic documentary illustration, layered depth, 4k, dramatic lighting")
-    base_img_url = "https://image." + "pollinations.ai" + "/prompt/"
-    url = f"{base_img_url}{encoded}?width=1280&height=720&nologo=true&seed={random.randint(1,99999)}"
-    for _ in range(3):
-        try:
-            r = requests.get(url, timeout=45)
-            if r.status_code == 200 and len(r.content) > 5000:
-                with open(out_jpg, "wb") as f:
-                    f.write(r.content)
-                return True
-        except Exception:
-            time.sleep(2)
-    return False
-
-def render_cinematic_vfx(img_path, duration, out_mp4, idx):
+def render_cinematic_vfx(img_path, duration, out_mp4):
     frames = int(duration * 25)
     motion = f"zoompan=z='min(zoom+0.0015,1.35)':x='iw/2-(iw/zoom/2)+sin(on/20)*15':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25"
     vfx_filter = f"scale=1920:1080,{motion},vignette=PI/4,noise=alls=6:allf=t+u,eq=contrast=1.08:saturation=1.15,format=yuv420p"
@@ -156,12 +194,12 @@ def render_cinematic_vfx(img_path, duration, out_mp4, idx):
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out_mp4
     ]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-def upload_and_save(final_video, plan):
+def upload_and_save(final_video, thumb_path, plan):
     publish_time = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
     body = {
         "snippet": {
             "title": plan["yt_title"][:95],
-            "description": plan["yt_description"] + "\n\n#History #Documentary #HindiHistory",
+            "description": plan["yt_description"] + "\n\n#History #Documentary #WorldHistory",
             "categoryId": "27"
         },
         "status": {
@@ -176,7 +214,14 @@ def upload_and_save(final_video, plan):
     response = None
     while response is None:
         status, response = req.next_chunk()
-    print("Uploaded and Scheduled for +24h! Video ID:", response["id"])
+    vid_id = response["id"]
+    print("Uploaded and Scheduled for +24h! Video ID:", vid_id)
+
+    try:
+        youtube.thumbnails().set(videoId=vid_id, media_body=MediaFileUpload(thumb_path)).execute()
+        print("Custom Thumbnail Uploaded Successfully!")
+    except Exception as e:
+        print("Thumbnail upload note:", e)
 
     past_topics.append(plan["topic"])
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
@@ -186,13 +231,19 @@ def main():
     os.makedirs("work", exist_ok=True)
     recent = analyze_channel()
     plan = plan_documentary(recent)
-    print("Selected Topic:", plan["topic"])
+    print("Selected English Topic:", plan["topic"])
 
-    chapter_videos = []
+    thumb_file = "work/thumbnail.jpg"
+    generate_thumbnail(plan, thumb_file)
+
+    bgm_file = "work/bgm.m4a"
+    create_ambient_bgm(bgm_file)
+
+    chapter_videos = list()
     for ch_idx, ch_title in enumerate(plan["chapters"], 1):
         print(f"Building Chapter {ch_idx}/12: {ch_title}")
         scenes = generate_chapter_scenes(plan["topic"], ch_title, ch_idx)
-        scene_files = []
+        scene_files = list()
         for s_idx, sc in enumerate(scenes):
             aud_f = f"work/aud_{s_idx}.mp3"
             vid_only = f"work/vid_{s_idx}.mp4"
@@ -208,7 +259,7 @@ def main():
 
             if not success:
                 if download_image(sc["visual_desc"], img_f):
-                    render_cinematic_vfx(img_f, dur, vid_only, s_idx)
+                    render_cinematic_vfx(img_f, dur, vid_only)
                     os.remove(img_f)
                     success = True
 
@@ -235,8 +286,16 @@ def main():
     with open("work/final_list.txt", "w") as f:
         for cv in chapter_videos:
             f.write(f"file '{os.path.abspath(cv)}'\n")
+    merged_video = "work/merged_raw.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "work/final_list.txt", "-c", "copy", merged_video], check=True)
+
     final_video = "final_documentary.mp4"
-    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "work/final_list.txt", "-c", "copy", final_video], check=True)
-    upload_and_save(final_video, plan)
+    subprocess.run([
+        "ffmpeg", "-y", "-i", merged_video, "-i", bgm_file,
+        "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+        "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", final_video
+    ], check=True)
+
+    upload_and_save(final_video, thumb_file, plan)
 
 main()
