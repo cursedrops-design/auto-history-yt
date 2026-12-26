@@ -19,6 +19,8 @@ from googleapiclient.http import MediaFileUpload
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 client = genai.Client(api_key=GEMINI_KEY)
 
+GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 creds = Credentials(
     token=None,
@@ -39,21 +41,24 @@ else:
     past_topics = []
 
 
-def call_gemini_with_retry(prompt, use_json=True, max_retries=5):
+def call_gemini_with_retry(prompt, use_json=True, max_retries=6):
+    last_err = None
     for attempt in range(max_retries):
+        mdl = GEMINI_MODELS[attempt % len(GEMINI_MODELS)]
         try:
             config = types.GenerateContentConfig(response_mime_type="application/json") if use_json else None
             res = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model=mdl,
                 contents=prompt,
                 config=config
             )
             return res.text
         except Exception as e:
-            wait_sec = 15 * (attempt + 1)
-            print(f"Gemini API busy (attempt {attempt + 1}/{max_retries}): {e} -> waiting {wait_sec}s...")
+            last_err = e
+            wait_sec = 10 * (attempt + 1)
+            print(f"Gemini API busy ({mdl}, attempt {attempt + 1}/{max_retries}): {e} -> waiting {wait_sec}s...")
             time.sleep(wait_sec)
-    raise RuntimeError("Gemini API failed after maximum retries.")
+    raise RuntimeError(f"Gemini API failed after maximum retries: {last_err}")
 
 
 def analyze_channel_performance():

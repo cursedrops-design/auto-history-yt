@@ -18,6 +18,8 @@ from googleapiclient.http import MediaFileUpload
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 client = genai.Client(api_key=GEMINI_KEY)
 
+GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 creds = Credentials(
     token=None,
@@ -34,6 +36,25 @@ if os.path.exists(SHORTS_HISTORY):
         past_shorts = json.load(f)
 else:
     past_shorts = []
+
+
+def generate_gemini_json(prompt):
+    last_err = None
+    for attempt in range(6):
+        mdl = GEMINI_MODELS[attempt % len(GEMINI_MODELS)]
+        try:
+            res = client.models.generate_content(
+                model=mdl,
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json")
+            )
+            return json.loads(res.text)
+        except Exception as e:
+            last_err = e
+            wait_sec = 8 * (attempt + 1)
+            print(f"Retrying Gemini ({mdl}, attempt {attempt + 1}): {e} -> waiting {wait_sec}s...")
+            time.sleep(wait_sec)
+    raise RuntimeError(f"Failed Gemini JSON generation: {last_err}")
 
 
 def analyze_channel_performance():
@@ -121,19 +142,7 @@ def plan_short(perf_insights):
         "}\n"
         "Generate exactly 10 scenes. Speaker must be 'narrator', 'hero', or 'villain'."
     )
-    for attempt in range(5):
-        try:
-            res = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json")
-            )
-            return json.loads(res.text)
-        except Exception as e:
-            wait_sec = 12 * (attempt + 1)
-            print(f"Retrying Short plan (attempt {attempt + 1}): {e} -> waiting {wait_sec}s...")
-            time.sleep(wait_sec)
-    raise RuntimeError("Failed to plan Short")
+    return generate_gemini_json(prompt)
 
 
 async def make_expressive_audio(text, speaker, out_mp3):
