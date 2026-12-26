@@ -19,7 +19,7 @@ from googleapiclient.http import MediaFileUpload
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 client = genai.Client(api_key=GEMINI_KEY)
 
-TOKEN_URL = "https://googleapis.com"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
 creds = Credentials(
     token=None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
@@ -209,8 +209,318 @@ def download_cartoon_image(prompt, out_jpg):
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     }
-    base_host = "https://pollinations.ai"
+    base_host = "https://image.pollinations.ai/prompt/"
 
     models = ["flux", "turbo", "flux"]
     for attempt, mdl in enumerate(models):
         try:
+            seed = random.randint(1, 9999999)
+            url = base_host + clean_prompt + f"?width=1280&height=720&model={mdl}&nologo=true&seed={seed}"
+            r = requests.get(url, headers=headers, timeout=50)
+            if r.status_code == 200 and len(r.content) > 5000 and "image" in r.headers.get("Content-Type", ""):
+                img = Image.open(BytesIO(r.content)).convert("RGB")
+                img = img.resize((1280, 720), Image.Resampling.LANCZOS)
+                img.save(out_jpg, "JPEG", quality=92)
+                return True
+        except Exception as e:
+            print(f"Pollinations ({mdl}) retry {attempt + 1}:", e)
+        time.sleep(3)
+
+    try:
+        seed = random.randint(1, 9999999)
+        url = base_host + clean_prompt + f"?width=1280&height=720&nologo=true&seed={seed}"
+        r = requests.get(url, headers=headers, timeout=50)
+        if r.status_code == 200 and len(r.content) > 5000:
+            img = Image.open(BytesIO(r.content)).convert("RGB")
+            img = img.resize((1280, 720), Image.Resampling.LANCZOS)
+            img.save(out_jpg, "JPEG", quality=92)
+            return True
+    except Exception as e:
+        print("Default endpoint note:", e)
+
+    return False
+
+
+def generate_thumbnail(plan, out_thumb):
+    raw_img = "work/raw_thumb.jpg"
+    if download_cartoon_image(plan["thumb_prompt"], raw_img):
+        img = Image.open(raw_img).convert("RGBA").resize((1280, 720))
+    else:
+        img = Image.new("RGBA", (1280, 720), (15, 20, 35, 255))
+
+    rgb_temp = img.convert("RGB")
+    rgb_temp = ImageEnhance.Contrast(rgb_temp).enhance(1.30)
+    rgb_temp = ImageEnhance.Color(rgb_temp).enhance(1.35)
+    img = rgb_temp.convert("RGBA")
+
+    gradient = Image.new("RGBA", (1280, 720), (0, 0, 0, 0))
+    g_draw = ImageDraw.Draw(gradient)
+    for y in range(720):
+        alpha_y = int(max(0, (y - 340) / 380) * 215)
+        g_draw.line([(0, y), (1280, y)], fill=(5, 5, 10, alpha_y))
+    for x in range(650):
+        alpha_x = int(((650 - x) / 650) * 140)
+        g_draw.line([(x, 0), (x, 720)], fill=(5, 5, 10, alpha_x))
+
+    img = Image.alpha_composite(img, gradient)
+
+    border = Image.new("RGBA", (1280, 720), (0, 0, 0, 0))
+    b_draw = ImageDraw.Draw(border)
+    b_draw.rectangle([(0, 0), (1279, 719)], outline=(220, 20, 40, 220), width=10)
+    img = Image.alpha_composite(img, border).convert("RGB")
+
+    draw = ImageDraw.Draw(img)
+    try:
+        font_big = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 84)
+        font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 64)
+    except Exception:
+        font_big = ImageFont.load_default()
+        font_sub = ImageFont.load_default()
+
+    top_txt = plan.get("thumb_text_top", "THEY VANISHED").upper()
+    bot_txt = plan.get("thumb_text_bottom", "WITHOUT A TRACE").upper()
+
+    def draw_stroked_text(pos, text, font, fill_color):
+        x, y = pos
+        for dx in range(-5, 6):
+            for dy in range(-5, 6):
+                draw.text((x + dx, y + dy), text, font=font, fill=(0, 0, 0))
+        draw.text((x, y), text, font=font, fill=fill_color)
+
+    draw_stroked_text((55, 480), top_txt, font_sub, (255, 255, 255))
+    draw_stroked_text((55, 560), bot_txt, font_big, (255, 210, 0))
+
+    img.save(out_thumb, "JPEG", quality=95)
+
+
+def render_cartoon_vfx(img_path, duration, out_mp4, scene_idx=0):
+    frames = int(duration * 25)
+    effects = [
+        f"zoompan=z='min(zoom+0.0028,1.38)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='1.26':x='if(eq(on,1),0,min(x+2.4,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='1.26':x='if(eq(on,1),iw-iw/zoom,max(x-2.4,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='max(1.38-0.0028*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+    ]
+    motion = effects[scene_idx % len(effects)]
+    vfx_filter = f"scale=1920:1080,{motion},eq=contrast=1.10:saturation=1.24,format=yuv420p"
+    cmd = [
+        "ffmpeg", "-y", "-loop", "1", "-i", img_path,
+        "-vf", vfx_filter, "-t", str(duration),
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-an", out_mp4
+    ]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+def create_trailer_short(final_video, out_short):
+    print("Extracting 50s vertical trailer Short from Cold Open...")
+    vf_filter = (
+        "split[original][copy];"
+        "[copy]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:10[bg];"
+        "[original]scale=1080:-2[fg];"
+        "[bg][fg]overlay=(W-w)/2:(H-h)/2"
+    )
+    subprocess.run([
+        "ffmpeg", "-y", "-ss", "00:00:02", "-i", final_video,
+        "-t", "50", "-filter_complex", vf_filter,
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+        "-c:a", "aac", "-b:a", "128k", out_short
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+def get_global_prime_schedule():
+    now_utc = datetime.now(timezone.utc)
+    target = now_utc.replace(hour=14, minute=30, second=0, microsecond=0)
+    if now_utc >= target - timedelta(minutes=15):
+        target += timedelta(days=1)
+    return target.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def post_engagement_comment(video_id, question_text):
+    try:
+        comment_body = {
+            "snippet": {
+                "videoId": video_id,
+                "topLevelComment": {
+                    "snippet": {
+                        "textOriginal": question_text
+                    }
+                }
+            }
+        }
+        youtube.commentThreads().insert(part="snippet", body=comment_body).execute()
+        print("Posted first engagement comment successfully!")
+    except Exception as e:
+        print("Comment note:", e)
+
+
+def upload_and_save(final_video, thumb_path, plan, chapters_text):
+    publish_time = get_global_prime_schedule()
+    full_desc = (
+        f"{plan['yt_description']}\n\n"
+        f"CHAPTERS:\n{chapters_text}\n\n"
+        "#HistoryDocumentary #FullMovie #WorldHistory #Mystery"
+    )
+    body = {
+        "snippet": {
+            "title": plan["yt_title"][:95],
+            "description": full_desc[:4900],
+            "tags": ["history documentary", "full movie documentary", "world history", "ancient mystery", "historical thriller"],
+            "categoryId": "27",
+            "defaultLanguage": "en",
+            "defaultAudioLanguage": "en"
+        },
+        "status": {
+            "privacyStatus": "private",
+            "publishAt": publish_time,
+            "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": True
+        }
+    }
+    media = MediaFileUpload(final_video, chunksize=1024 * 1024 * 5, resumable=True)
+    req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+    response = None
+    while response is None:
+        status, response = req.next_chunk()
+    vid_id = response["id"]
+    print(f"Uploaded and Scheduled for Global Prime Time ({publish_time})! Video ID:", vid_id)
+
+    try:
+        youtube.thumbnails().set(videoId=vid_id, media_body=MediaFileUpload(thumb_path)).execute()
+        print("Custom Thumbnail Uploaded Successfully!")
+    except Exception as e:
+        print("Thumbnail upload note:", e)
+
+    q_text = plan.get("pinned_question", "What shocked you the most about this story? Share your thoughts below!")
+    post_engagement_comment(vid_id, q_text)
+
+    past_topics.append(plan["topic"])
+    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(past_topics, f, ensure_ascii=False, indent=2)
+
+    latest_meta = {
+        "video_id": vid_id,
+        "topic": plan["topic"],
+        "yt_title": plan["yt_title"],
+        "trailer_used": False,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    with open("latest_long_meta.json", "w", encoding="utf-8") as f:
+        json.dump(latest_meta, f, ensure_ascii=False, indent=2)
+
+
+def main():
+    os.makedirs("work", exist_ok=True)
+    plan_file = "work/current_plan.json"
+
+    if os.path.exists(plan_file):
+        with open(plan_file, "r", encoding="utf-8") as f:
+            plan = json.load(f)
+        print(f"Resuming saved plan: {plan['topic']}")
+    else:
+        recent, top_perf, low_perf = analyze_channel_performance()
+        chapter_options = (40, 44, 48)
+        num_chapters = random.choice(chapter_options)
+        plan = plan_documentary(recent, top_perf, low_perf, num_chapters)
+        with open(plan_file, "w", encoding="utf-8") as f:
+            json.dump(plan, f, ensure_ascii=False, indent=2)
+
+    chapters = plan["chapters"]
+    total_ch = len(chapters)
+    print(f"Building Mega-Documentary: {plan['topic']} ({total_ch} Chapters)")
+
+    thumb_file = "work/thumbnail.jpg"
+    if not os.path.exists(thumb_file):
+        generate_thumbnail(plan, thumb_file)
+
+    bgm_file = "work/bgm.m4a"
+    if not os.path.exists(bgm_file):
+        create_cinematic_bgm(bgm_file)
+
+    chapter_videos = list()
+    timestamp_lines = list()
+    cumulative_seconds = 0.0
+    last_good_img = "work/last_good.jpg"
+    story_so_far = "Introduction not started yet."
+
+    for ch_idx, ch_title in enumerate(chapters, 1):
+        ch_mp4 = f"work/chapter_{ch_idx}.mp4"
+        if os.path.exists(ch_mp4) and os.path.getsize(ch_mp4) > 10000:
+            print(f"Chapter {ch_idx}/{total_ch} already rendered, skipping...")
+            timestamp_lines.append(f"{format_timestamp(cumulative_seconds)} {ch_title}")
+            cumulative_seconds += get_duration(ch_mp4)
+            chapter_videos.append(ch_mp4)
+            story_so_far += f" | Ch {ch_idx}: {ch_title}"
+            continue
+
+        print(f"Building Chapter {ch_idx}/{total_ch}: {ch_title}")
+        scenes, ch_summary = generate_chapter_scenes(plan["topic"], ch_title, ch_idx, total_ch, story_so_far)
+        story_so_far += f" | Ch {ch_idx}: {ch_summary}"
+
+        scene_files = list()
+        for s_idx, sc in enumerate(scenes):
+            aud_f = f"work/aud_{s_idx}.mp3"
+            vid_only = f"work/vid_{s_idx}.mp4"
+            clp_f = f"work/clp_{s_idx}.mp4"
+            img_f = f"work/img_{s_idx}.jpg"
+
+            asyncio.run(make_audio(sc["narration"], aud_f))
+            dur = get_duration(aud_f) + 0.15
+
+            if download_cartoon_image(sc["visual_desc"], img_f):
+                Image.open(img_f).save(last_good_img, "JPEG")
+            elif os.path.exists(last_good_img):
+                Image.open(last_good_img).save(img_f, "JPEG")
+            else:
+                Image.new("RGB", (1280, 720), (20, 25, 45)).save(img_f, "JPEG")
+
+            render_cartoon_vfx(img_f, dur, vid_only, scene_idx=s_idx)
+            os.remove(img_f)
+
+            subprocess.run([
+                "ffmpeg", "-y", "-i", vid_only, "-i", aud_f,
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+                "-c:a", "aac", "-b:a", "128k", "-shortest", clp_f
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            scene_files.append(clp_f)
+            os.remove(vid_only)
+            os.remove(aud_f)
+
+        if not scene_files:
+            continue
+
+        list_txt = f"work/ch_{ch_idx}.txt"
+        with open(list_txt, "w") as f:
+            for sf in scene_files:
+                f.write(f"file '{os.path.abspath(sf)}'\n")
+        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-c", "copy", ch_mp4], check=True)
+
+        timestamp_lines.append(f"{format_timestamp(cumulative_seconds)} {ch_title}")
+        cumulative_seconds += get_duration(ch_mp4)
+        chapter_videos.append(ch_mp4)
+
+        for sf in scene_files:
+            os.remove(sf)
+
+    with open("work/final_list.txt", "w") as f:
+        for cv in chapter_videos:
+            f.write(f"file '{os.path.abspath(cv)}'\n")
+    merged_video = "work/merged_raw.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "work/final_list.txt", "-c", "copy", merged_video], check=True)
+
+    final_video = "final_documentary.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-i", merged_video, "-i", bgm_file,
+        "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+        "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", final_video
+    ], check=True)
+
+    create_trailer_short(final_video, "latest_trailer_short.mp4")
+    chapters_text = "\n".join(timestamp_lines)
+    upload_and_save(final_video, thumb_file, plan, chapters_text)
+
+    if os.path.exists(plan_file):
+        os.remove(plan_file)
+
+
+if __name__ == "__main__":
+    main()

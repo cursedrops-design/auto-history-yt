@@ -18,7 +18,7 @@ from googleapiclient.http import MediaFileUpload
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 client = genai.Client(api_key=GEMINI_KEY)
 
-TOKEN_URL = "https://" + "https://googleapis.com"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
 creds = Credentials(
     token=None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
@@ -225,7 +225,7 @@ def download_vertical_image(prompt, out_jpg):
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     }
-    base_host = "https://" + "image.pollinations.ai/prompt/"
+    base_host = "https://image.pollinations.ai/prompt/"
 
     models = ["flux", "turbo", "flux"]
     for attempt, mdl in enumerate(models):
@@ -244,3 +244,126 @@ def download_vertical_image(prompt, out_jpg):
         time.sleep(3)
 
     try:
+        seed = random.randint(1, 9999999)
+        url = base_host + clean_prompt + f"?width=720&height=1280&nologo=true&seed={seed}"
+        r = requests.get(url, headers=headers, timeout=50)
+        if r.status_code == 200 and len(r.content) > 5000:
+            img = Image.open(BytesIO(r.content)).convert("RGB")
+            img = img.resize((720, 1280), Image.Resampling.LANCZOS)
+            img.save(out_jpg, "JPEG", quality=92)
+            return True
+    except Exception as e:
+        print("Default endpoint note:", e)
+
+    return False
+
+
+def render_vertical_vfx_with_subs(img_path, srt_path, duration, out_mp4, scene_idx=0):
+    frames = int(duration * 25)
+    effects = [
+        f"zoompan=z='min(zoom+0.004,1.38)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='1.28':x='if(eq(on,1),0,min(x+3.5,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='1.28':x='if(eq(on,1),iw-iw/zoom,max(x-3.5,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='max(1.38-0.004*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+    ]
+    motion = effects[scene_idx % len(effects)]
+    safe_srt = srt_path.replace("\\", "/").replace(":", "\\:")
+    sub_style = (
+        "FontName=DejaVu Sans,FontSize=20,Bold=1,"
+        "PrimaryColour=&H0000D7FF,OutlineColour=&H00000000,BackColour=&H80000000,"
+        "BorderStyle=1,Outline=3,Shadow=2,Alignment=2,MarginV=360"
+    )
+    vfx_filter = (
+        f"scale=1440:2560,{motion},eq=contrast=1.10:saturation=1.24,"
+        f"subtitles='{safe_srt}':force_style='{sub_style}',format=yuv420p"
+    )
+    cmd = [
+        "ffmpeg", "-y", "-loop", "1", "-i", img_path,
+        "-vf", vfx_filter, "-t", str(duration),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-an", out_mp4
+    ]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+def main():
+    meta_file = "latest_long_meta.json"
+    trailer_file = "latest_trailer_short.mp4"
+    yt_prefix = "https://youtu.be/"
+
+    if os.path.exists(meta_file) and os.path.exists(trailer_file):
+        with open(meta_file, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        if not meta.get("trailer_used", True):
+            print("Uploading Trailer Short for Latest Long Documentary:", meta["topic"])
+            title = f"{meta['yt_title'][:70]} (Trailer) #Shorts"
+            desc = (
+                f"Watch the full movie-length documentary on our channel: {yt_prefix}{meta['video_id']}\n\n"
+                f"Discover the full untold story of {meta['topic']}."
+            )
+            hook_c = f"Would you survive this chapter of {meta['topic']}? Watch the full documentary on our channel!"
+            upload_short_video(trailer_file, title, desc, hook_c)
+            meta["trailer_used"] = True
+            with open(meta_file, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, indent=2)
+            return
+
+    os.makedirs("work_short", exist_ok=True)
+    perf_insights = analyze_channel_performance()
+    plan = plan_short(perf_insights)
+    print("Building High-Retention Trailer Short:", plan["topic"])
+
+    bgm_file = "work_short/bgm.m4a"
+    create_trailer_bgm(bgm_file)
+
+    clip_files = list()
+    last_good_img = "work_short/last_good.jpg"
+    for idx, sc in enumerate(plan["scenes"][:10]):
+        aud_f = f"work_short/aud_{idx}.mp3"
+        srt_f = f"work_short/sub_{idx}.srt"
+        img_f = f"work_short/img_{idx}.jpg"
+        vid_f = f"work_short/vid_{idx}.mp4"
+        clp_f = f"work_short/clp_{idx}.mp4"
+
+        asyncio.run(make_audio_and_subs(sc["narration"], aud_f, srt_f))
+        dur = get_duration(aud_f) + 0.12
+
+        if download_vertical_image(sc["visual_desc"], img_f):
+            Image.open(img_f).save(last_good_img, "JPEG")
+        elif os.path.exists(last_good_img):
+            Image.open(last_good_img).save(img_f, "JPEG")
+        else:
+            Image.new("RGB", (720, 1280), (20, 25, 45)).save(img_f, "JPEG")
+
+        render_vertical_vfx_with_subs(img_f, srt_f, dur, vid_f, scene_idx=idx)
+        subprocess.run([
+            "ffmpeg", "-y", "-i", vid_f, "-i", aud_f,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+            "-c:a", "aac", "-b:a", "128k", "-shortest", clp_f
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        clip_files.append(clp_f)
+
+    with open("work_short/list.txt", "w") as f:
+        for cf in clip_files:
+            f.write(f"file '{os.path.abspath(cf)}'\n")
+
+    merged = "work_short/merged.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "work_short/list.txt", "-c", "copy", merged], check=True)
+
+    final_short = "final_short.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-i", merged, "-i", bgm_file,
+        "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+        "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+        "-t", "58", final_short
+    ], check=True)
+
+    hook_comment = plan.get("hook_comment", "What do you think really happened here? Drop your thoughts below!")
+    upload_short_video(final_short, plan["yt_title"], plan["yt_description"], hook_comment)
+
+    past_shorts.append(plan["topic"])
+    with open(SHORTS_HISTORY, "w", encoding="utf-8") as f:
+        json.dump(past_shorts, f, ensure_ascii=False, indent=2)
+
+
+if __name__ == "__main__":
+    main()
