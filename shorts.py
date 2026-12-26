@@ -64,7 +64,7 @@ def analyze_channel_performance():
         pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=20).execute()
         vid_ids = [item["snippet"]["resourceId"]["videoId"] for item in pl_res.get("items", [])]
         if not vid_ids:
-            return "Focus on jaw-dropping historical and mythological mysteries."
+            return "Focus on deep, mind-blowing real historical and mythological secrets."
         stats_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
         perf_list = []
         for v in stats_res.get("items", []):
@@ -76,7 +76,7 @@ def analyze_channel_performance():
         return f"Top performing titles (views, likes, title): {perf_list[:5]}"
     except Exception as e:
         print("Analytics read note:", e)
-        return "Focus on high-curiosity global history and epic mystery hooks."
+        return "Focus on deep, mind-blowing real historical and mythological secrets."
 
 
 def post_first_comment(video_id, comment_text):
@@ -99,8 +99,8 @@ def upload_short_video(video_path, title, description, hook_comment):
     body = {
         "snippet": {
             "title": title[:95],
-            "description": description + "\n\n#Shorts #History #Mystery #Mythology #Cinema",
-            "tags": ["shorts", "history facts", "historical mystery", "epic story", "documentary"],
+            "description": description + "\n\n#Shorts #History #Mystery #Mythology #UntoldStory",
+            "tags": ["shorts", "history facts", "historical mystery", "mythology secrets", "documentary"],
             "categoryId": "27",
             "defaultLanguage": "en",
             "defaultAudioLanguage": "en"
@@ -122,36 +122,49 @@ def upload_short_video(video_path, title, description, hook_comment):
 
 def plan_short(perf_insights):
     prompt = (
-        "You are a viral global English YouTube Shorts creator making ultra-engaging 3D cinematic history and mythology mystery stories.\n"
+        "You are an elite viral storyteller creating 3D cinematic YouTube Shorts that keep viewers glued until the final frame.\n"
         f"Channel Analytics Feedback: {perf_insights}\n"
-        f"Already covered Shorts (DO NOT REPEAT): {past_shorts[-40:]}\n\n"
-        "Create ONE high-retention 42-second English YouTube Short split into 10 FAST-PACED scenes (~115 words total, ~11 words per scene).\n"
-        "STYLE RULES:\n"
-        "1. Scene 1 MUST be a shocking 3-second first-person or curiosity-gap hook (e.g., 'I ate your grandfather's meal... and the reason is darker than you think').\n"
-        "2. Mix 'narrator' and expressive 'character' voices so it feels like a live movie scene, never boring.\n"
-        "3. Write out all abbreviations in full words (write miles instead of mi, B.C. instead of BC). Do NOT use double quotes inside text.\n"
+        f"Already covered Shorts (DO NOT REPEAT): {past_shorts[-50:]}\n\n"
+        "Create ONE high-retention 45-second English YouTube Short split into 11 FAST-PACED scenes (~120 words total, ~10-12 words per scene).\n"
+        "CRITICAL STORYTELLING RULES (LIKE TOP VIRAL REELS):\n"
+        "1. REAL DEEP MYSTERY: Pick a genuinely fascinating, lesser-known historical event, ancient ritual, or mythological secret with REAL names, dates, or specific facts—NO generic fluff!\n"
+        "2. SHOCKING CURIOSITY HOOK (Scene 1): Start with a bold, mysterious first-person or second-person claim that creates an immediate 'Why?' in the viewer's brain (e.g., 'I steal the food meant for your ancestors... and a cursed king forced me to do it.').\n"
+        "3. DRAMATIC PACING & PAUSES: Use ellipses (...) for dramatic suspense pauses in the narration so the voice sounds emotional and gripping, never robotic.\n"
+        "4. EMOTION TAGS: Assign each scene an 'emotion': 'suspense' (slow, deep whisper), 'action' (fast, intense), or 'reveal' (epic, resonant).\n"
+        "5. Write out all abbreviations in full words (write miles instead of mi, B.C. instead of BC). Capitalize the first letter of every sentence properly. Do NOT use double quotes inside text.\n"
         "Return ONLY valid JSON:\n"
         "{\n"
-        '  "topic": "Short topic name",\n'
-        '  "yt_title": "Viral Curiosity English Title #Shorts",\n'
-        '  "yt_description": "Engaging 2-line English description",\n'
-        '  "hook_comment": "A short intriguing question for viewers to debate in the comments",\n'
+        '  "topic": "Specific real mystery or myth name",\n'
+        '  "yt_title": "High-Curiosity English Title #Shorts",\n'
+        '  "yt_description": "Intriguing 2-line description about this real mystery",\n'
+        '  "hook_comment": "A thought-provoking question for viewers to debate in comments",\n'
         '  "scenes": [\n'
-        '    {"speaker": "narrator", "text": "Short punchy line (10-12 words)...", "visual_desc": "Epic 3D cinematic movie still, colossal scale, dramatic lighting, volumetric fog, photorealistic textures, vertical 9:16"}\n'
+        '    {"speaker": "narrator", "emotion": "suspense", "text": "Properly capitalized dramatic line with pauses...", "visual_desc": "IMAX 3D animated movie still, specific historical/mythological character and setting, dramatic rim lighting, volumetric fog, colossal scale, vertical 9:16"}\n'
         "  ]\n"
         "}\n"
-        "Generate exactly 10 scenes. Speaker must be 'narrator', 'hero', or 'villain'."
+        "Generate exactly 11 scenes. Speaker must be 'narrator', 'hero', or 'villain'."
     )
     return generate_gemini_json(prompt)
 
 
-async def make_expressive_audio(text, speaker, out_mp3):
-    voice_map = {
-        "narrator": ("en-US-ChristopherNeural", "+8%", "+0Hz"),
-        "hero": ("en-US-GuyNeural", "+6%", "+4Hz"),
-        "villain": ("en-US-EricNeural", "+4%", "-8Hz"),
+async def make_dramatic_audio(text, speaker, emotion, out_mp3):
+    base_voices = {
+        "narrator": "en-US-ChristopherNeural",
+        "hero": "en-US-GuyNeural",
+        "villain": "en-US-EricNeural",
     }
-    voice, rate, pitch = voice_map.get(speaker, ("en-US-ChristopherNeural", "+8%", "+0Hz"))
+    emotion_tuning = {
+        "suspense": ("-3%", "-6Hz"),
+        "action": ("+12%", "+3Hz"),
+        "reveal": ("+2%", "-3Hz"),
+    }
+    voice = base_voices.get(speaker, "en-US-ChristopherNeural")
+    rate, pitch = emotion_tuning.get(emotion, ("+4%", "-2Hz"))
+    if speaker == "villain":
+        pitch = "-10Hz"
+    elif speaker == "hero":
+        pitch = "+4Hz"
+
     communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
     await communicate.save(out_mp3)
 
@@ -172,12 +185,13 @@ def format_srt_time(seconds):
     return f"{hrs:02d}:{mins:02d}:{secs:02d},{millis:03d}"
 
 
-def build_subtitles(scenes_with_times, srt_path):
+def build_viral_popup_subtitles(scenes_with_times, srt_path):
+    # Hormozi / Viral Reel style: 1 to 2 bold words popping up rapidly in sync with speech
     with open(srt_path, "w", encoding="utf-8") as f:
         idx = 1
         for start_t, end_t, text in scenes_with_times:
-            words = text.split()
-            chunks = [" ".join(words[i:i + 4]) for i in range(0, len(words), 4)]
+            words = text.replace("...", " ").split()
+            chunks = [" ".join(words[i:i + 2]) for i in range(0, len(words), 2)]
             if not chunks:
                 continue
             step = (end_t - start_t) / len(chunks)
@@ -190,7 +204,7 @@ def build_subtitles(scenes_with_times, srt_path):
 
 def download_cinematic_image(prompt, out_jpg):
     clean_prompt = urllib.parse.quote(
-        f"{prompt}, IMAX 3D cinematic movie frame, Unreal Engine 5 hyper-detailed render, "
+        f"{prompt}, 3D animated cinema movie frame, Unreal Engine 5 stylized render, "
         "dramatic rim lighting, atmospheric mist, epic scale, vertical 9:16, no text, no watermark"
     )
     headers = {
@@ -213,32 +227,43 @@ def download_cinematic_image(prompt, out_jpg):
     return False
 
 
-def create_sound_design(bgm_path, whoosh_path):
+def create_epic_orchestral_audio(bgm_path, whoosh_path, boom_path):
+    # Synthesize a deep dark-cinematic harmonic drone chord (D1 + A1 + F2) with slow pulsing tension
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "anoisesrc=d=70:c=pink:r=44100:a=0.06",
-        "-af", "lowpass=f=180,aecho=0.8:0.88:80:0.45,volume=0.5",
-        "-c:a", "aac", "-b:a", "96k", bgm_path
+        "-i", "aevalsrc=0.18*sin(2*PI*36.71*t)+0.14*sin(2*PI*55.00*t)+0.10*sin(2*PI*87.31*t)*(0.6+0.4*sin(2*PI*0.35*t)):s=44100:d=70",
+        "-af", "lowpass=f=320,aecho=0.8:0.88:90:0.5,volume=0.55",
+        "-c:a", "aac", "-b:a", "128k", bgm_path
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
+    # Crisp air whoosh transition
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "anoisesrc=d=0.35:c=brown:r=44100:a=0.35",
-        "-af", "afade=t=in:ss=0:d=0.05,afade=t=out:st=0.12:d=0.23,lowpass=f=450",
+        "-i", "anoisesrc=d=0.35:c=pink:r=44100:a=0.4",
+        "-af", "bandpass=f=800:width_type=h:w=600,afade=t=in:ss=0:d=0.08,afade=t=out:st=0.14:d=0.21",
         "-c:a", "aac", "-b:a", "96k", whoosh_path
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+    # Deep sub-bass cinema impact boom for hooks & twists
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "lavfi",
+        "-i", "aevalsrc=0.7*sin(2*PI*(65-40*t)*t)*exp(-4.5*t):s=44100:d=0.8",
+        "-af", "lowpass=f=150",
+        "-c:a", "aac", "-b:a", "96k", boom_path
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
 def render_vertical_vfx(img_path, duration, out_mp4, scene_idx=0):
     frames = int(duration * 25)
     effects = [
-        f"zoompan=z='min(zoom+0.0035,1.38)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='1.28':x='if(eq(on,1),0,min(x+3,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='1.28':x='if(eq(on,1),iw-iw/zoom,max(x-3,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='max(1.38-0.0035*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='min(zoom+0.0038,1.40)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='1.30':x='if(eq(on,1),0,min(x+3.5,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='1.30':x='if(eq(on,1),iw-iw/zoom,max(x-3.5,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='max(1.40-0.0038*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
     ]
     motion = effects[scene_idx % len(effects)]
-    vfx_filter = f"scale=1440:2560,{motion},eq=contrast=1.12:saturation=1.25,format=yuv420p"
+    # Add subtle flash brightness fade-in on each scene cut for high-energy reel feel
+    vfx_filter = f"scale=1440:2560,{motion},eq=contrast=1.14:saturation=1.26,fade=t=in:st=0:d=0.12,format=yuv420p"
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-i", img_path,
         "-vf", vfx_filter, "-t", str(duration),
@@ -271,31 +296,39 @@ def main():
     os.makedirs("work_short", exist_ok=True)
     perf_insights = analyze_channel_performance()
     plan = plan_short(perf_insights)
-    print("Building 3D Cinematic English Short:", plan["topic"])
+    print("Building High-Retention 3D Cinematic Short:", plan["topic"])
 
     bgm_file = "work_short/bgm.m4a"
     whoosh_file = "work_short/whoosh.m4a"
-    create_sound_design(bgm_file, whoosh_file)
+    boom_file = "work_short/boom.m4a"
+    create_epic_orchestral_audio(bgm_file, whoosh_file, boom_file)
 
     clip_files = []
     scenes_timeline = []
     current_time = 0.0
     last_good_img = "work_short/last_good.jpg"
+    scenes_list = plan["scenes"][:11]
 
-    for idx, sc in enumerate(plan["scenes"][:10]):
+    for idx, sc in enumerate(scenes_list):
         aud_f = f"work_short/aud_{idx}.mp3"
         aud_sfx_f = f"work_short/aud_sfx_{idx}.m4a"
         img_f = f"work_short/img_{idx}.jpg"
         vid_f = f"work_short/vid_{idx}.mp4"
         clp_f = f"work_short/clp_{idx}.mp4"
 
-        text_line = sc.get("text", sc.get("narration", ""))
+        text_line = sc.get("text", sc.get("narration", "")).strip()
+        if text_line:
+            text_line = text_line[0].upper() + text_line[1:]
         speaker = sc.get("speaker", "narrator")
-        asyncio.run(make_expressive_audio(text_line, speaker, aud_f))
-        dur = get_duration(aud_f) + 0.15
+        emotion = sc.get("emotion", "suspense")
 
+        asyncio.run(make_dramatic_audio(text_line, speaker, emotion, aud_f))
+        dur = get_duration(aud_f) + 0.14
+
+        # Use heavy sub-bass boom on Hook (scene 0) and Climax Twist (last scene), whoosh on middle cuts
+        sfx_to_use = boom_file if (idx == 0 or idx == len(scenes_list) - 1) else whoosh_file
         subprocess.run([
-            "ffmpeg", "-y", "-i", aud_f, "-i", whoosh_file,
+            "ffmpeg", "-y", "-i", aud_f, "-i", sfx_to_use,
             "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=first[aout]",
             "-map", "[aout]", "-c:a", "aac", "-b:a", "128k", aud_sfx_f
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -319,7 +352,7 @@ def main():
         current_time += dur
 
     srt_file = "work_short/captions.srt"
-    build_subtitles(scenes_timeline, srt_file)
+    build_viral_popup_subtitles(scenes_timeline, srt_file)
 
     with open("work_short/list.txt", "w") as f:
         for cf in clip_files:
@@ -329,19 +362,19 @@ def main():
     subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "work_short/list.txt", "-c", "copy", merged], check=True)
 
     final_short = "final_short.mp4"
-    sub_style = "FontName=DejaVu Sans,FontSize=18,Bold=1,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=2,Alignment=2,MarginV=380"
+    sub_style = "FontName=DejaVu Sans,FontSize=22,Bold=1,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=4,Shadow=2,Alignment=2,MarginV=420"
     subprocess.run([
         "ffmpeg", "-y", "-i", merged, "-i", bgm_file,
         "-filter_complex",
         f"[0:v]subtitles={srt_file}:force_style='{sub_style}'[vout];"
-        "[1:a][0:a]sidechaincompress=threshold=0.02:ratio=6:attack=50:release=300[ducked];"
+        "[1:a][0:a]sidechaincompress=threshold=0.02:ratio=7:attack=40:release=250[ducked];"
         "[0:a][ducked]amix=inputs=2:duration=first[aout]",
         "-map", "[vout]", "-map", "[aout]",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
         "-c:a", "aac", "-b:a", "128k", "-t", "58", final_short
     ], check=True)
 
-    hook_comment = plan.get("hook_comment", "What shocked you most about this story? Drop your thoughts below!")
+    hook_comment = plan.get("hook_comment", "Did you know this hidden truth? Drop your thoughts below!")
     upload_short_video(final_short, plan["yt_title"], plan["yt_description"], hook_comment)
 
     past_shorts.append(plan["topic"])
