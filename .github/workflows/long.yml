@@ -2,14 +2,14 @@ name: Auto Global Long Documentary
 
 on:
   schedule:
-    - cron: '0 4 */3 * *'
+    - cron: '0 8 */3 * *'
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-and-upload-long:
+  build-and-upload-movie:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
@@ -21,24 +21,28 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install FFmpeg and Dependencies
+      - name: Install system dependencies (FFmpeg & Fonts)
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Install Python packages
+        run: |
+          pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run Long Movie Documentary Automation
+      - name: Generate and Upload Movie Documentary
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python main.py
 
-      - name: Commit updated topics and trailer metadata
+      - name: Save uploaded history & trailer
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           git add uploaded_topics.json latest_long_meta.json latest_trailer_short.mp4 || true
-          git commit -m "Update documentary history and trailer" || exit 0
-          git push
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update movie history" && git push)
