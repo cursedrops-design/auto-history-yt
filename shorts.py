@@ -8,7 +8,7 @@ import subprocess
 from io import BytesIO
 import requests
 import edge_tts
-from PIL import Image, ImageDraw
+from PIL import Image
 from google import genai
 from google.genai import types
 from google.oauth2.credentials import Credentials
@@ -33,26 +33,27 @@ if os.path.exists(SHORTS_HISTORY):
     with open(SHORTS_HISTORY, "r", encoding="utf-8") as f:
         past_shorts = json.load(f)
 else:
-    past_shorts = []
+    past_shorts = list()
 
 
 def analyze_channel_performance():
     try:
         ch_res = youtube.channels().list(part="contentDetails", mine=True).execute()
         uploads_id = ch_res["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
-        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=20).execute()
-        vid_ids = [item["snippet"]["resourceId"]["videoId"] for item in pl_res.get("items", [])]
+        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=25).execute()
+        vid_ids = [item["snippet"]["resourceId"]["videoId"] for item in pl_res.get("items", list())]
         if not vid_ids:
             return "No past videos yet."
         stats_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
-        perf_list = []
-        for v in stats_res.get("items", []):
+        perf_list = list()
+        for v in stats_res.get("items", list()):
             title = v["snippet"]["title"]
-            views = int(v.get("statistics", {}).get("viewCount", 0))
-            likes = int(v.get("statistics", {}).get("likeCount", 0))
+            views = int(v.get("statistics", dict()).get("viewCount", 0))
+            likes = int(v.get("statistics", dict()).get("likeCount", 0))
             perf_list.append((views, likes, title))
         perf_list.sort(reverse=True)
-        return f"Top performing titles (views, likes, title): {perf_list[:5]}"
+        top_5 = perf_list[:5]
+        return f"Top performing titles (views, likes, title): {top_5}"
     except Exception as e:
         print("Analytics read note:", e)
         return "Focus on high-curiosity global history hooks."
@@ -80,8 +81,8 @@ def upload_short_video(video_path, title, description, hook_comment):
     body = {
         "snippet": {
             "title": title[:95],
-            "description": description + "\n\n#Shorts #History #Mystery #WorldHistory #Animation",
-            "tags": ["shorts", "history facts", "historical mystery", "animated history", "documentary"],
+            "description": description + "\n\n#Shorts #History #Mystery #WorldHistory #Thriller",
+            "tags": ["shorts", "history facts", "historical mystery", "dark history", "thriller"],
             "categoryId": "27",
             "defaultLanguage": "en",
             "defaultAudioLanguage": "en"
@@ -103,25 +104,38 @@ def upload_short_video(video_path, title, description, hook_comment):
 
 
 def plan_short(perf_insights):
+    angles = [
+        "unsolved historical disappearance",
+        "forbidden ancient invention or secret",
+        "deadly royal betrayal or assassination",
+        "bizarre wartime deception or ghost army",
+        "cursed artifact or archaeological mystery"
+    ]
+    chosen_angle = random.choice(angles)
+
     prompt = (
-        f"You are a viral global English YouTube Shorts creator making 2D animated history and mystery storytelling videos (like Kurzgesagt, Infographics Show, Oversimplified).\n"
+        f"You are a Hollywood trailer editor and viral English YouTube Shorts creator (like LEMMiNO, Zack D. Films, Kurzgesagt).\n"
         f"Channel Analytics Feedback: {perf_insights}\n"
-        f"Already covered Shorts (DO NOT REPEAT): {past_shorts[-40:]}\n\n"
-        "Create ONE high-retention 45-second English YouTube Short script split into 5 fast-paced visual scenes (~115 words total).\n"
-        "Start with an instant 3-second shock hook. End with a mind-blowing twist.\n"
-        "Write out all abbreviations in full words (write miles instead of mi, B.C. instead of BC).\n"
-        "Do NOT use double quotes inside narration or hook_comment.\n"
+        f"Focus Angle for this Short: {chosen_angle}\n"
+        f"Already covered Shorts (STRICTLY DO NOT REPEAT ANY OF THESE): {past_shorts[-100:]}\n\n"
+        "Create ONE high-retention, fast-paced 45-second English YouTube Short script split into 10 rapid visual scenes (~120 words total, ~12 words per scene).\n"
+        "RETENTION RULES:\n"
+        "- Scene 1 MUST be an explosive 3-second shock hook that stops viewers from scrolling.\n"
+        "- Every scene (4-5 seconds) must advance the mystery rapidly like a movie trailer.\n"
+        "- Scene 10 MUST end with a jaw-dropping twist.\n"
+        "- Write out all abbreviations in full words (write miles instead of mi, B.C. instead of BC) and spell tricky names phonetically.\n"
+        "- Do NOT use double quotes inside narration or hook_comment.\n"
         "Return ONLY valid JSON:\n"
         "{\n"
-        '  "topic": "Short topic name",\n'
-        '  "yt_title": "Viral Curiosity English Title #Shorts",\n'
+        '  "topic": "Unique short topic name",\n'
+        '  "yt_title": "High-CTR Curiosity English Title #Shorts",\n'
         '  "yt_description": "Engaging 2-line English description",\n'
         '  "hook_comment": "A short intriguing question for viewers to debate in the comments",\n'
         '  "scenes": [\n'
-        '    {"narration": "Fast-paced English narration...", "visual_desc": "2D animated cartoon illustration of specific character or scene, bold outlines, vibrant colors, expressive characters, vertical 9:16"}\n'
+        '    {"narration": "Punchy 10-12 word thriller sentence...", "visual_desc": "Dramatic 2D graphic novel illustration, bold outlines, chiaroscuro lighting, vibrant colors, vertical 9:16"}\n'
         "  ]\n"
         "}\n"
-        "Generate exactly 5 scenes with clear characters and actions in visual_desc."
+        "Generate exactly 10 scenes."
     )
     for attempt in range(5):
         try:
@@ -130,25 +144,55 @@ def plan_short(perf_insights):
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json")
             )
-            return json.loads(res.text)
+            data = json.loads(res.text)
+            if len(data.get("scenes", list())) >= 8:
+                return data
         except Exception as e:
-            wait_sec = 20 * (attempt + 1)
+            wait_sec = 12 * (attempt + 1)
             print(f"Retrying Short plan (attempt {attempt + 1}): {e} -> waiting {wait_sec}s...")
             time.sleep(wait_sec)
-    raise RuntimeError("Failed to plan Short after 5 attempts (Check Gemini API Quota).")
+    raise RuntimeError("Failed to plan Short")
 
 
-async def make_audio(text, out_mp3):
-    for attempt in range(3):
-        try:
-            communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="+4%")
-            await communicate.save(out_mp3)
-            if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 1000:
-                return
-        except Exception as e:
-            print(f"TTS retry {attempt + 1}:", e)
-            await asyncio.sleep(3)
-    raise RuntimeError("Failed to generate TTS audio.")
+def fmt_srt_time(seconds):
+    ms = int((seconds - int(seconds)) * 1000)
+    total_s = int(seconds)
+    hrs = total_s // 3600
+    mins = (total_s % 3600) // 60
+    secs = total_s % 60
+    return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+
+async def make_audio_and_subs(text, out_mp3, out_srt):
+    communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="+8%")
+    word_events = list()
+
+    with open(out_mp3, "wb") as f:
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                f.write(chunk["data"])
+            elif chunk["type"] == "WordBoundary":
+                start_sec = chunk["offset"] / 10_000_000
+                dur_sec = chunk["duration"] / 10_000_000
+                word_events.append((start_sec, start_sec + dur_sec, chunk["text"]))
+
+    srt_lines = list()
+    idx = 1
+    for i in range(0, len(word_events), 3):
+        group = word_events[i:i + 3]
+        if not group:
+            continue
+        st = group[0][0]
+        en = group[-1][1]
+        phrase = " ".join(w[2] for w in group).upper()
+        srt_lines.append(f"{idx}\n{fmt_srt_time(st)} --> {fmt_srt_time(en)}\n{phrase}\n")
+        idx += 1
+
+    if not srt_lines:
+        srt_lines.append(f"1\n00:00:00,000 --> 00:00:05,000\n{text.upper()}\n")
+
+    with open(out_srt, "w", encoding="utf-8") as sf:
+        sf.write("\n".join(srt_lines))
 
 
 def get_duration(file_path):
@@ -159,79 +203,44 @@ def get_duration(file_path):
     return float(subprocess.check_output(cmd).decode().strip())
 
 
-def generate_imagen_fallback(prompt, out_jpg):
-    """Backup image generator using Google Imagen 3 via Gemini API"""
-    try:
-        result = client.models.generate_images(
-            model="imagen-3.0-generate-002",
-            prompt=f"{prompt}, 2D cartoon animation style, flat shaded vector illustration, vibrant colors, vertical 9:16, no text",
-            config=types.GenerateImagesConfig(
-                number_of_images=1,
-                output_mime_type="image/jpeg",
-                aspect_ratio="9:16"
-            )
-        )
-        for generated_image in result.generated_images:
-            img = Image.open(BytesIO(generated_image.image.image_bytes)).convert("RGB")
-            img = img.resize((720, 1280), Image.Resampling.LANCZOS)
-            img.save(out_jpg, "JPEG", quality=92)
-            print("Generated backup image via Google Imagen 3!")
-            return True
-    except Exception as e:
-        print("Imagen fallback note:", e)
-    return False
+def create_trailer_bgm(bgm_path):
+    filter_complex = (
+        "sine=f=55:d=70[s1];"
+        "sine=f=82.41:d=70[s2];"
+        "sine=f=110:d=70,tremolo=f=0.5:d=0.75[s3];"
+        "[s1][s2][s3]amix=inputs=3:weights=1.0 0.6 0.4,lowpass=f=190,aecho=0.8:0.9:100:0.45,volume=0.16[out]"
+    )
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+        "-filter_complex", filter_complex, "-map", "[out]",
+        "-t", "70", "-c:a", "aac", "-b:a", "96k", bgm_path
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
 def download_vertical_image(prompt, out_jpg):
     clean_prompt = urllib.parse.quote(
-        f"{prompt}, 2D cartoon animation style, flat shaded vector illustration, "
-        "expressive characters, vibrant colors, clean line art, vertical 9:16, no text"
+        f"{prompt}, 2D graphic novel animation style, dramatic chiaroscuro lighting, "
+        "expressive characters, vibrant colors, bold clean outlines, vertical 9:16, no text"
     )
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     }
 
-    models = ["flux", "turbo"]
+    models = ["flux", "turbo", "flux"]
     for attempt, mdl in enumerate(models):
         try:
             seed = random.randint(1, 9999999)
             url = f"https://pollinations.ai{clean_prompt}?width=720&height=1280&model={mdl}&nologo=true&seed={seed}"
-            r = requests.get(url, headers=headers, timeout=45)
+            r = requests.get(url, headers=headers, timeout=50)
             if r.status_code == 200 and len(r.content) > 5000 and "image" in r.headers.get("Content-Type", ""):
                 img = Image.open(BytesIO(r.content)).convert("RGB")
                 img = img.resize((720, 1280), Image.Resampling.LANCZOS)
                 img.save(out_jpg, "JPEG", quality=92)
-                print(f"Downloaded 2D Cartoon image successfully ({mdl})!")
+                print(f"Downloaded 2D Thriller image ({mdl}, attempt {attempt + 1})!")
                 return True
         except Exception as e:
             print(f"Pollinations ({mdl}) retry {attempt + 1}:", e)
         time.sleep(3)
 
-    # Try Google Imagen 3 if Pollinations fails
-    if generate_imagen_fallback(prompt, out_jpg):
-        return True
-
-    return False
-
-
-def create_styled_gradient_fallback(out_jpg, scene_idx):
-    """Creates a clean dark gradient background instead of a plain flat box"""
-    img = Image.new("RGB", (720, 1280), (15, 23, 42))
-    draw = ImageDraw.Draw(img)
-    for y in range(1280):
-        r = int(15 + (y / 1280) * 25)
-        g = int(23 + (y / 1280) * 35)
-        b = int(42 + (y / 1280) * 60)
-        draw.line([(0, y), (720, y)], fill=(r, g, b))
-    img.save(out_jpg, "JPEG", quality=90)
-
-
-def render_vertical_vfx(img_path, duration, out_mp4, scene_idx=0):
-    frames = int(duration * 25)
-    effects = [
-        f"zoompan=z='min(zoom+0.0025,1.35)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='1.25':x='if(eq(on,1),0,min(x+2,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='1.25':x='if(eq(on,1),iw-iw/zoom,max(x-2,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='max(1.35-0.0025*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-    ]
-    motion = effects[scene_idx % len(effects)]
+    try:
+        seed = random.randint(1, 9999999)
