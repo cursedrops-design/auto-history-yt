@@ -33,7 +33,14 @@ if os.path.exists(SHORTS_HISTORY):
     with open(SHORTS_HISTORY, "r", encoding="utf-8") as f:
         past_shorts = json.load(f)
 else:
-    past_shorts = list()
+    past_shorts = []
+
+
+def run_ffmpeg(cmd, step_name="FFmpeg"):
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if res.returncode != 0:
+        print(f"[{step_name} Error]: {res.stderr[-600:]}")
+        raise RuntimeError(f"{step_name} failed with exit code {res.returncode}")
 
 
 def analyze_channel_performance():
@@ -41,15 +48,15 @@ def analyze_channel_performance():
         ch_res = youtube.channels().list(part="contentDetails", mine=True).execute()
         uploads_id = ch_res["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
         pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=25).execute()
-        vid_ids = [item["snippet"]["resourceId"]["videoId"] for item in pl_res.get("items", list())]
+        vid_ids = [item["snippet"]["resourceId"]["videoId"] for item in pl_res.get("items", [])]
         if not vid_ids:
             return "No past videos yet."
         stats_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
-        perf_list = list()
-        for v in stats_res.get("items", list()):
+        perf_list = []
+        for v in stats_res.get("items", []):
             title = v["snippet"]["title"]
-            views = int(v.get("statistics", dict()).get("viewCount", 0))
-            likes = int(v.get("statistics", dict()).get("likeCount", 0))
+            views = int(v.get("statistics", {}).get("viewCount", 0))
+            likes = int(v.get("statistics", {}).get("likeCount", 0))
             perf_list.append((views, likes, title))
         perf_list.sort(reverse=True)
         top_5 = perf_list[:5]
@@ -137,21 +144,27 @@ def plan_short(perf_insights):
         "}\n"
         "Generate exactly 10 scenes."
     )
-    for attempt in range(5):
+    models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+    for attempt in range(6):
+        mdl = models_to_try[attempt % len(models_to_try)]
         try:
             res = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model=mdl,
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json")
             )
-            data = json.loads(res.text)
-            if len(data.get("scenes", list())) >= 8:
+            raw_text = res.text.strip()
+            if raw_text.startswith("```"):
+                raw_text = raw_text.strip("`").replace("json\n", "", 1).strip()
+            data = json.loads(raw_text)
+            if len(data.get("scenes", [])) >= 8:
+                print(f"Planned Short successfully using {mdl}")
                 return data
         except Exception as e:
-            wait_sec = 12 * (attempt + 1)
-            print(f"Retrying Short plan (attempt {attempt + 1}): {e} -> waiting {wait_sec}s...")
+            wait_sec = 10 * (attempt + 1)
+            print(f"Retrying Short plan ({mdl}, attempt {attempt + 1}): {e} -> waiting {wait_sec}s...")
             time.sleep(wait_sec)
-    raise RuntimeError("Failed to plan Short")
+    raise RuntimeError("Failed to plan Short after all retries")
 
 
 def fmt_srt_time(seconds):
@@ -165,7 +178,7 @@ def fmt_srt_time(seconds):
 
 async def make_audio_and_subs(text, out_mp3, out_srt):
     communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="+8%")
-    word_events = list()
+    word_events = []
 
     with open(out_mp3, "wb") as f:
         async for chunk in communicate.stream():
@@ -176,7 +189,7 @@ async def make_audio_and_subs(text, out_mp3, out_srt):
                 dur_sec = chunk["duration"] / 10_000_000
                 word_events.append((start_sec, start_sec + dur_sec, chunk["text"]))
 
-    srt_lines = list()
+    srt_lines = []
     idx = 1
     for i in range(0, len(word_events), 3):
         group = word_events[i:i + 3]
@@ -210,11 +223,11 @@ def create_trailer_bgm(bgm_path):
         "sine=f=110:d=70,tremolo=f=0.5:d=0.75[s3];"
         "[s1][s2][s3]amix=inputs=3:weights=1.0 0.6 0.4,lowpass=f=190,aecho=0.8:0.9:100:0.45,volume=0.16[out]"
     )
-    subprocess.run([
+    run_ffmpeg([
         "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
         "-filter_complex", filter_complex, "-map", "[out]",
-        "-t", "70", "-c:a", "aac", "-b:a", "96k", bgm_path
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        "-t", "70", "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "96k", bgm_path
+    ], "Create BGM")
 
 
 def download_vertical_image(prompt, out_jpg):
@@ -232,7 +245,7 @@ def download_vertical_image(prompt, out_jpg):
         try:
             seed = random.randint(1, 9999999)
             url = base_host + clean_prompt + f"?width=720&height=1280&model={mdl}&nologo=true&seed={seed}"
-            r = requests.get(url, headers=headers, timeout=50)
+            r = requests.get(url, headers=headers, timeout=60)
             if r.status_code == 200 and len(r.content) > 5000 and "image" in r.headers.get("Content-Type", ""):
                 img = Image.open(BytesIO(r.content)).convert("RGB")
                 img = img.resize((720, 1280), Image.Resampling.LANCZOS)
@@ -243,23 +256,11 @@ def download_vertical_image(prompt, out_jpg):
             print(f"Pollinations ({mdl}) retry {attempt + 1}:", e)
         time.sleep(3)
 
-    try:
-        seed = random.randint(1, 9999999)
-        url = base_host + clean_prompt + f"?width=720&height=1280&nologo=true&seed={seed}"
-        r = requests.get(url, headers=headers, timeout=50)
-        if r.status_code == 200 and len(r.content) > 5000:
-            img = Image.open(BytesIO(r.content)).convert("RGB")
-            img = img.resize((720, 1280), Image.Resampling.LANCZOS)
-            img.save(out_jpg, "JPEG", quality=92)
-            return True
-    except Exception as e:
-        print("Default endpoint note:", e)
-
     return False
 
 
 def render_vertical_vfx_with_subs(img_path, srt_path, duration, out_mp4, scene_idx=0):
-    frames = int(duration * 25)
+    frames = max(int(duration * 25), 25)
     effects = [
         f"zoompan=z='min(zoom+0.004,1.38)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
         f"zoompan=z='1.28':x='if(eq(on,1),0,min(x+3.5,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
@@ -267,22 +268,32 @@ def render_vertical_vfx_with_subs(img_path, srt_path, duration, out_mp4, scene_i
         f"zoompan=z='max(1.38-0.004*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
     ]
     motion = effects[scene_idx % len(effects)]
-    safe_srt = srt_path.replace("\\", "/").replace(":", "\\:")
+    safe_srt = os.path.abspath(srt_path).replace("\\", "/").replace(":", "\\:")
     sub_style = (
-        "FontName=DejaVu Sans,FontSize=20,Bold=1,"
+        "FontSize=20,Bold=1,"
         "PrimaryColour=&H0000D7FF,OutlineColour=&H00000000,BackColour=&H80000000,"
         "BorderStyle=1,Outline=3,Shadow=2,Alignment=2,MarginV=360"
     )
-    vfx_filter = (
+    vfx_with_subs = (
         f"scale=1440:2560,{motion},eq=contrast=1.10:saturation=1.24,"
         f"subtitles='{safe_srt}':force_style='{sub_style}',format=yuv420p"
     )
-    cmd = [
+    cmd_subs = [
         "ffmpeg", "-y", "-loop", "1", "-i", img_path,
-        "-vf", vfx_filter, "-t", str(duration),
+        "-vf", vfx_with_subs, "-t", str(duration),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-an", out_mp4
     ]
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    try:
+        run_ffmpeg(cmd_subs, f"Render Scene {scene_idx} (with subs)")
+    except Exception:
+        print(f"Subtitle render fallback triggered for scene {scene_idx}...")
+        vfx_no_subs = f"scale=1440:2560,{motion},eq=contrast=1.10:saturation=1.24,format=yuv420p"
+        cmd_no_subs = [
+            "ffmpeg", "-y", "-loop", "1", "-i", img_path,
+            "-vf", vfx_no_subs, "-t", str(duration),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-an", out_mp4
+        ]
+        run_ffmpeg(cmd_no_subs, f"Render Scene {scene_idx} (fallback)")
 
 
 def main():
@@ -315,7 +326,7 @@ def main():
     bgm_file = "work_short/bgm.m4a"
     create_trailer_bgm(bgm_file)
 
-    clip_files = list()
+    clip_files = []
     last_good_img = "work_short/last_good.jpg"
     for idx, sc in enumerate(plan["scenes"][:10]):
         aud_f = f"work_short/aud_{idx}.mp3"
@@ -335,27 +346,29 @@ def main():
             Image.new("RGB", (720, 1280), (20, 25, 45)).save(img_f, "JPEG")
 
         render_vertical_vfx_with_subs(img_f, srt_f, dur, vid_f, scene_idx=idx)
-        subprocess.run([
+        run_ffmpeg([
             "ffmpeg", "-y", "-i", vid_f, "-i", aud_f,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-            "-c:a", "aac", "-b:a", "128k", "-shortest", clp_f
-        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "128k",
+            "-shortest", clp_f
+        ], f"Mux Clip {idx}")
         clip_files.append(clp_f)
 
-    with open("work_short/list.txt", "w") as f:
+    with open("work_short/list.txt", "w", encoding="utf-8") as f:
         for cf in clip_files:
             f.write(f"file '{os.path.abspath(cf)}'\n")
 
     merged = "work_short/merged.mp4"
-    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "work_short/list.txt", "-c", "copy", merged], check=True)
+    run_ffmpeg(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "work_short/list.txt", "-c", "copy", merged], "Concat Clips")
 
     final_short = "final_short.mp4"
-    subprocess.run([
+    run_ffmpeg([
         "ffmpeg", "-y", "-i", merged, "-i", bgm_file,
         "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=first:dropout_transition=2[aout]",
-        "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+        "-map", "0:v", "-map", "[aout]", "-c:v", "copy",
+        "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "128k",
         "-t", "58", final_short
-    ], check=True)
+    ], "Mix Final Short")
 
     hook_comment = plan.get("hook_comment", "What do you think really happened here? Drop your thoughts below!")
     upload_short_video(final_short, plan["yt_title"], plan["yt_description"], hook_comment)
