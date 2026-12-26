@@ -71,10 +71,12 @@ def analyze_channel_performance():
     try:
         ch_res = youtube.channels().list(part="contentDetails", mine=True).execute()
         uploads_id = ch_res["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
-        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=20).execute()
-        vid_ids = [item["snippet"]["resourceId"]["videoId"] for item in pl_res.get("items", [])]
+        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=30).execute()
+        items = pl_res.get("items", [])
+        vid_ids = [item["snippet"]["resourceId"]["videoId"] for item in items]
+        recent_titles = [item["snippet"]["title"] for item in items]
         if not vid_ids:
-            return "Focus on obscure, mind-blowing real historical mysteries and dark mythology secrets."
+            return "Focus on obscure, mind-blowing real historical mysteries.", recent_titles
         stats_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
         perf_list = []
         for v in stats_res.get("items", []):
@@ -83,10 +85,10 @@ def analyze_channel_performance():
             likes = int(v.get("statistics", {}).get("likeCount", 0))
             perf_list.append((views, likes, title))
         perf_list.sort(reverse=True)
-        return f"Top performing titles (views, likes, title): {perf_list[:5]}"
+        return f"Top performing titles (views, likes, title): {perf_list[:5]}", recent_titles
     except Exception as e:
         print("Analytics read note:", e)
-        return "Focus on obscure, mind-blowing real historical mysteries and dark mythology secrets."
+        return "Focus on obscure, mind-blowing real historical mysteries.", []
 
 
 def post_first_comment(video_id, comment_text):
@@ -130,27 +132,28 @@ def upload_short_video(video_path, title, description, hook_comment):
     post_first_comment(vid_id, hook_comment)
 
 
-def plan_short(perf_insights):
+def plan_short(perf_insights, recent_yt_titles):
     prompt = (
         "You are an elite viral storyteller whose Shorts achieve 100 percent watch retention.\n"
         f"Channel Analytics Feedback: {perf_insights}\n"
-        f"Already covered Shorts (DO NOT REPEAT): {past_shorts[-60:]}\n\n"
+        f"RECENT YOUTUBE CHANNEL TITLES (STRICTLY BANNED - NEVER REPEAT ANY SIMILAR SUBJECT OR EVENT): {recent_yt_titles}\n"
+        f"Already covered Shorts (DO NOT REPEAT): {past_shorts[-80:]}\n\n"
         "Create ONE gripping 42-second English YouTube Short split into 10 FAST-PACED scenes (~100 words total, 8 to 11 words per scene).\n"
         "STRICT QUALITY RULES:\n"
-        "1. BANNED CLICHE TOPICS: NEVER pick King Midas, Titanic, Cleopatra, Medusa, Zeus, Achilles, or basic school-textbook myths. Pick an OBSCURE, deeply intriguing real historical event, forbidden ancient ritual, or lesser-known dark myth that 99 percent of people have never heard of.\n"
-        "2. CONSISTENT POV (NO I/HE CONFUSION): Write the ENTIRE script in a single, tight, consistent perspective—either 100 percent gripping second-person/third-person storytelling OR 100 percent first-person character confession. NEVER switch randomly between 'I' and 'he' for the same person!\n"
-        "3. INSTANT 3-SECOND CURIOSITY HOOK (Scene 1): Open with a shocking, specific question or claim that forces the viewer to stop scrolling.\n"
-        "4. CHARACTER & VISUAL ANCHOR: Define a consistent 'visual_anchor' and include that exact character/setting consistency in every scene's 'visual_desc' along with specific motion.\n"
-        "5. NATURAL HUMAN PACING: Use commas and ellipses (...) naturally so the voice breathes and pauses dramatically. Write out abbreviations in full words (miles, B.C.). Do NOT use double quotes inside text.\n"
+        "1. BANNED CLICHE & REPEATED TOPICS: NEVER pick Dancing Plague of 1518, Voynich Manuscript, King Midas, Titanic, Cleopatra, Medusa, or ANY topic similar to RECENT YOUTUBE CHANNEL TITLES above! Pick a brand-new, obscure historical mystery, forbidden ritual, or dark myth.\n"
+        "2. CONSISTENT POV (NO I/HE CONFUSION): Write the ENTIRE script in a single, tight, consistent perspective.\n"
+        "3. INSTANT 3-SECOND CURIOSITY HOOK (Scene 1): Open with a shocking claim that forces the viewer to stop scrolling.\n"
+        "4. DYNAMIC ACTION & VISUAL ANCHOR: Define a consistent 'visual_anchor' and describe explicit character movement (running, turning, flames flickering, rain falling, sword swinging) in every scene's 'visual_desc'.\n"
+        "5. NATURAL HUMAN PACING: Use commas and ellipses (...) naturally. Write out abbreviations in full words (miles, B.C.). Do NOT use double quotes inside text.\n"
         "Return ONLY valid JSON:\n"
         "{\n"
-        '  "topic": "Specific obscure mystery name",\n'
+        '  "topic": "Specific brand-new obscure mystery name",\n'
         '  "yt_title": "Curiosity-Gap English Title #Shorts",\n'
         '  "yt_description": "2-line intriguing description of this real mystery",\n'
         '  "hook_comment": "A short intriguing question for comments",\n'
         '  "visual_anchor": "Consistent 3D animated character and environment style description",\n'
         '  "scenes": [\n'
-        '    {"emotion": "suspense", "text": "Eight to eleven punchy words with natural pause...", "visual_desc": "Specific character action and camera motion matching visual_anchor, vertical 9:16"}\n'
+        '    {"emotion": "suspense", "text": "Eight to eleven punchy words with natural pause...", "visual_desc": "Specific dynamic action, camera tracking shot, matching visual_anchor, vertical 9:16"}\n'
         "  ]\n"
         "}\n"
         "Generate exactly 10 scenes. Emotion must be 'suspense', 'action', or 'reveal'."
@@ -162,10 +165,10 @@ async def make_human_audio(text, emotion, out_mp3):
     clean_text = text.strip() or "Listen closely to what happened next."
     if emotion == "action":
         voices = ["en-US-AndrewMultilingualNeural", "en-US-GuyNeural", "en-GB-RyanNeural", "en-US-ChristopherNeural"]
-        rate, pitch = "+6%", "+1Hz"
+        rate, pitch = "+7%", "+2Hz"
     elif emotion == "reveal":
         voices = ["en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-US-SteffanNeural", "en-US-EricNeural"]
-        rate, pitch = "+0%", "-2Hz"
+        rate, pitch = "+0%", "-3Hz"
     else:
         voices = ["en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-GB-RyanNeural", "en-US-EricNeural"]
         rate, pitch = "-2%", "-2Hz"
@@ -224,7 +227,7 @@ def generate_ai_video_clip(prompt, duration, out_mp4, scene_idx=0):
     if hf_client is not None:
         full_prompt = (
             f"{prompt}, 3D animated cinema movie scene, Unreal Engine 5 stylized render, "
-            "smooth cinematic camera motion, dramatic rim lighting, volumetric fog, high detail, vertical 9:16"
+            "dynamic character movement, cinematic camera tracking shot, dramatic rim lighting, volumetric fog, vertical 9:16"
         )
         for mdl in HF_VIDEO_MODELS:
             try:
@@ -236,13 +239,15 @@ def generate_ai_video_clip(prompt, duration, out_mp4, scene_idx=0):
                 subprocess.run([
                     "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_ai_vid,
                     "-t", str(duration),
-                    "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=25,eq=contrast=1.12:saturation=1.22,format=yuv420p",
+                    "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=25,eq=contrast=1.14:saturation=1.25,format=yuv420p",
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-an", out_mp4
                 ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
                 print(f"Real AI video clip ready for scene {scene_idx + 1}!")
                 return True
             except Exception as e:
                 print(f"HF Video ({mdl}) fallback note:", e)
+    else:
+        print("WARNING: HF_TOKEN is empty! Add HF_TOKEN secret to enable real AI video animation.")
     return False
 
 
@@ -274,13 +279,18 @@ def download_cinematic_image(prompt, out_jpg):
 def render_vertical_vfx(img_path, duration, out_mp4, scene_idx=0):
     frames = int(duration * 25)
     effects = [
-        f"zoompan=z='min(zoom+0.004,1.40)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='1.30':x='if(eq(on,1),0,min(x+3.5,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='1.30':x='if(eq(on,1),iw-iw/zoom,max(x-3.5,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='max(1.40-0.004*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='min(zoom+0.0045,1.42)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='1.32':x='if(eq(on,1),0,min(x+4.0,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='1.32':x='if(eq(on,1),iw-iw/zoom,max(x-4.0,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='max(1.42-0.0045*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
     ]
     motion = effects[scene_idx % len(effects)]
-    vfx_filter = f"scale=1440:2560,{motion},eq=contrast=1.14:saturation=1.26,fade=t=in:st=0:d=0.10,format=yuv420p"
+    # Add dynamic light pulse / vignette & flash transition so fallback looks alive
+    vfx_filter = (
+        f"scale=1440:2560,{motion},"
+        "eq=contrast=1.16:saturation=1.28:brightness='0.03*sin(2*PI*t/2.5)',"
+        "fade=t=in:st=0:d=0.12:color=white,format=yuv420p"
+    )
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-i", img_path,
         "-vf", vfx_filter, "-t", str(duration),
@@ -289,55 +299,38 @@ def render_vertical_vfx(img_path, duration, out_mp4, scene_idx=0):
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
-def get_cinematic_bgm(bgm_path, whoosh_path, boom_path):
+def get_dramatic_beat_bgm(bgm_path, whoosh_path, boom_path):
     if os.path.exists("bgm.mp3"):
-        subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", "bgm.mp3", "-t", "70", "-c:a", "aac", "-b:a", "128k", bgm_path],
+        subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", "bgm.mp3", "-t", "70", "-af", "volume=0.45", "-c:a", "aac", "-b:a", "128k", bgm_path],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     else:
-        music_urls = [
-            "https://upload.wikimedia.org/wikipedia/commons/4/4e/In_the_Hall_of_the_Mountain_King_%28Grieg%29.ogg",
-            "https://upload.wikimedia.org/wikipedia/commons/c/c8/Gustav_Holst_-_The_Planets%2C_Op._32_-_I._Mars%2C_the_Bringer_of_War.ogg",
-            "https://upload.wikimedia.org/wikipedia/commons/5/5b/Modest_Mussorgsky_-_Night_on_Bald_Mountain.ogg"
-        ]
-        downloaded = False
-        for m_url in random.sample(music_urls, len(music_urls)):
-            try:
-                r = requests.get(m_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=25)
-                if r.status_code == 200 and len(r.content) > 50000:
-                    raw_music = "work_short/raw_music.ogg"
-                    with open(raw_music, "wb") as f:
-                        f.write(r.content)
-                    subprocess.run([
-                        "ffmpeg", "-y", "-ss", "15", "-i", raw_music, "-t", "70",
-                        "-af", "volume=0.32,afade=t=in:ss=0:d=1",
-                        "-c:a", "aac", "-b:a", "128k", bgm_path
-                    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-                    downloaded = True
-                    print("Loaded real orchestral suspense music track!")
-                    break
-            except Exception as e:
-                print("Music fetch note:", e)
+        # High-energy rhythmic cinematic trailer pulse + sub-bass heartbeat beats (110 BPM)
+        beat_expr = (
+            "0.42*sin(2*PI*(58-38*mod(t,0.545))*mod(t,0.545))*exp(-7*mod(t,0.545))"
+            "+0.22*sin(2*PI*110*t)*(0.5+0.5*sin(2*PI*1.833*t))"
+            "+0.14*sin(2*PI*164.81*t)*exp(-4*mod(t+0.272,0.545))"
+        )
+        subprocess.run([
+            "ffmpeg", "-y", "-f", "lavfi",
+            "-i", f"aevalsrc={beat_expr}:s=44100:d=70",
+            "-af", "lowpass=f=480,aecho=0.8:0.85:60:0.35,volume=0.65",
+            "-c:a", "aac", "-b:a", "128k", bgm_path
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
-        if not downloaded:
-            subprocess.run([
-                "ffmpeg", "-y", "-f", "lavfi",
-                "-i", "aevalsrc=0.18*sin(2*PI*36.71*t)+0.14*sin(2*PI*55.00*t)+0.10*sin(2*PI*87.31*t)*(0.6+0.4*sin(2*PI*0.45*t)):s=44100:d=70",
-                "-af", "lowpass=f=320,aecho=0.8:0.88:90:0.5,volume=0.5",
-                "-c:a", "aac", "-b:a", "128k", bgm_path
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-
+    # Punchy transition whoosh + snare hit
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "anoisesrc=d=0.32:c=pink:r=44100:a=0.45",
-        "-af", "bandpass=f=850:width_type=h:w=650,afade=t=in:ss=0:d=0.06,afade=t=out:st=0.12:d=0.20",
-        "-c:a", "aac", "-b:a", "96k", whoosh_path
+        "-i", "anoisesrc=d=0.35:c=pink:r=44100:a=0.65",
+        "-af", "bandpass=f=950:width_type=h:w=800,afade=t=in:ss=0:d=0.04,afade=t=out:st=0.10:d=0.25",
+        "-c:a", "aac", "-b:a", "128k", whoosh_path
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
+    # Heavy trailer bass drop boom
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "aevalsrc=0.75*sin(2*PI*(68-42*t)*t)*exp(-4.5*t):s=44100:d=0.8",
-        "-af", "lowpass=f=150",
-        "-c:a", "aac", "-b:a", "96k", boom_path
+        "-i", "aevalsrc=0.95*sin(2*PI*(75-50*t)*t)*exp(-3.8*t):s=44100:d=0.9",
+        "-af", "lowpass=f=180",
+        "-c:a", "aac", "-b:a", "128k", boom_path
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
@@ -363,14 +356,14 @@ def main():
             return
 
     os.makedirs("work_short", exist_ok=True)
-    perf_insights = analyze_channel_performance()
-    plan = plan_short(perf_insights)
-    print("Building AI-Video + Human-Voice Short:", plan["topic"])
+    perf_insights, recent_yt_titles = analyze_channel_performance()
+    plan = plan_short(perf_insights, recent_yt_titles)
+    print("Building AI-Animated + Beat-Driven Short:", plan["topic"])
 
     bgm_file = "work_short/bgm.m4a"
     whoosh_file = "work_short/whoosh.m4a"
     boom_file = "work_short/boom.m4a"
-    get_cinematic_bgm(bgm_file, whoosh_file, boom_file)
+    get_dramatic_beat_bgm(bgm_file, whoosh_file, boom_file)
 
     clip_files = []
     scenes_timeline = []
@@ -394,10 +387,10 @@ def main():
         asyncio.run(make_human_audio(text_line, emotion, aud_f))
         dur = get_duration(aud_f) + 0.14
 
-        sfx_to_use = boom_file if (idx == 0 or idx == len(scenes_list) - 1) else whoosh_file
+        sfx_to_use = boom_file if (idx in (0, 4, len(scenes_list) - 1)) else whoosh_file
         subprocess.run([
             "ffmpeg", "-y", "-i", aud_f, "-i", sfx_to_use,
-            "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=first[aout]",
+            "-filter_complex", "[0:a]volume=1.15[v];[1:a]volume=0.85[s];[v][s]amix=inputs=2:duration=first[aout]",
             "-map", "[aout]", "-c:a", "aac", "-b:a", "128k", aud_sfx_f
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
@@ -437,7 +430,7 @@ def main():
         "ffmpeg", "-y", "-i", merged, "-i", bgm_file,
         "-filter_complex",
         f"[0:v]subtitles={srt_file}:force_style='{sub_style}'[vout];"
-        "[1:a][0:a]sidechaincompress=threshold=0.02:ratio=7:attack=40:release=250[ducked];"
+        "[1:a][0:a]sidechaincompress=threshold=0.03:ratio=4:attack=30:release=200[ducked];"
         "[0:a][ducked]amix=inputs=2:duration=first[aout]",
         "-map", "[vout]", "-map", "[aout]",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",

@@ -74,7 +74,7 @@ def analyze_channel_performance():
     try:
         ch_res = youtube.channels().list(part="contentDetails,snippet", mine=True).execute()
         uploads_id = ch_res["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
-        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=20).execute()
+        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=30).execute()
         items = pl_res.get("items", [])
         vid_ids = [it["snippet"]["resourceId"]["videoId"] for it in items if "resourceId" in it["snippet"]]
 
@@ -100,12 +100,12 @@ def plan_movie_documentary(recent_titles, top_performers, low_performers, num_ch
     approx_hours = round((num_chapters * 4.8) / 60, 1)
     prompt = (
         "You are an Academy-Award-level English 3D cinematic documentary movie director and YouTube retention strategist.\n"
-        f"Recent channel videos: {recent_titles}\n"
+        f"RECENT YOUTUBE CHANNEL TITLES (STRICTLY BANNED - NEVER REPEAT): {recent_titles}\n"
         f"Already covered topics (DO NOT REPEAT): {past_topics}\n"
         f"Highest Performing Videos: {top_performers}\n"
         f"Lowest Performing Videos: {low_performers}\n\n"
         f"Pick ONE colossal, deeply researched, OBSCURE historical conspiracy, forbidden ancient mystery, or untold geopolitical epic for a {approx_hours}-hour ({num_chapters}-chapter) 4-ACT MOVIE DOCUMENTARY.\n"
-        "NEVER pick overdone topics like Titanic, Cleopatra, or King Midas. Include real historical names, dates, and shocking twists.\n"
+        "NEVER pick overdone topics like Titanic, Cleopatra, King Midas, or anything similar to RECENT YOUTUBE CHANNEL TITLES.\n"
         "Structure the chapters across 4 dramatic cinema acts:\n"
         "- Act 1 (Chapters 1-10): The Cold Open & The Hidden Spark\n"
         "- Act 2 (Chapters 11-22): Escalation, Betrayal & Secret Alliances\n"
@@ -152,11 +152,11 @@ def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters):
         "Write an intense, fast-paced, cinema-style English movie script (~650 words, ~4.8 mins spoken) split into 20 punchy visual scenes.\n"
         "RULES:\n"
         "1. Keep a 100 percent consistent narrative POV—never confuse 'I' and 'he' for the same person.\n"
-        "2. Use real historical/mythological details, natural dramatic pauses (...), and zero fluff.\n"
+        "2. Describe dynamic character action and camera movement in every 'visual_desc'.\n"
         "3. Tag each scene's 'emotion' as 'suspense', 'action', or 'reveal'.\n"
         "4. Write out all abbreviations in full words (miles, B.C.). Capitalize sentences properly. Do NOT use double quotes inside text.\n"
         "Return ONLY valid JSON list of 20 objects:\n"
-        '[{"emotion": "suspense", "text": "Punchy cinema line...", "visual_desc": "IMAX 3D animated movie frame, colossal scale, dramatic rim lighting, atmospheric mist, stylized Unreal Engine 5 art, 16:9"}]'
+        '[{"emotion": "suspense", "text": "Punchy cinema line...", "visual_desc": "IMAX 3D animated movie frame, dynamic action, colossal scale, dramatic rim lighting, atmospheric mist, stylized Unreal Engine 5 art, 16:9"}]'
     )
     raw = call_gemini_with_retry(prompt, use_json=True)
     return json.loads(raw)
@@ -166,10 +166,10 @@ async def make_human_audio(text, emotion, out_mp3):
     clean_text = text.strip() or "The mystery only deepened from that moment."
     if emotion == "action":
         voices = ["en-US-AndrewMultilingualNeural", "en-US-GuyNeural", "en-GB-RyanNeural", "en-US-ChristopherNeural"]
-        rate, pitch = "+5%", "+1Hz"
+        rate, pitch = "+6%", "+2Hz"
     elif emotion == "reveal":
         voices = ["en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-US-SteffanNeural", "en-US-EricNeural"]
-        rate, pitch = "+0%", "-2Hz"
+        rate, pitch = "+0%", "-3Hz"
     else:
         voices = ["en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-GB-RyanNeural", "en-US-EricNeural"]
         rate, pitch = "-2%", "-2Hz"
@@ -209,54 +209,34 @@ def format_yt_timestamp(seconds):
     return f"{mins:02d}:{secs:02d}"
 
 
-def get_cinematic_bgm(bgm_path, whoosh_path, boom_path):
+def get_dramatic_beat_bgm(bgm_path, whoosh_path, boom_path):
     if os.path.exists("bgm.mp3"):
-        subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", "bgm.mp3", "-t", "18000", "-c:a", "aac", "-b:a", "96k", bgm_path],
+        subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", "bgm.mp3", "-t", "18000", "-af", "volume=0.40", "-c:a", "aac", "-b:a", "96k", bgm_path],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     else:
-        music_urls = [
-            "https://upload.wikimedia.org/wikipedia/commons/c/c8/Gustav_Holst_-_The_Planets%2C_Op._32_-_I._Mars%2C_the_Bringer_of_War.ogg",
-            "https://upload.wikimedia.org/wikipedia/commons/5/5b/Modest_Mussorgsky_-_Night_on_Bald_Mountain.ogg",
-            "https://upload.wikimedia.org/wikipedia/commons/4/4e/In_the_Hall_of_the_Mountain_King_%28Grieg%29.ogg"
-        ]
-        downloaded = False
-        for m_url in random.sample(music_urls, len(music_urls)):
-            try:
-                r = requests.get(m_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
-                if r.status_code == 200 and len(r.content) > 50000:
-                    raw_music = "work/raw_music.ogg"
-                    with open(raw_music, "wb") as f:
-                        f.write(r.content)
-                    subprocess.run([
-                        "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_music, "-t", "18000",
-                        "-af", "volume=0.28",
-                        "-c:a", "aac", "-b:a", "96k", bgm_path
-                    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-                    downloaded = True
-                    print("Loaded real orchestral thriller score for full movie!")
-                    break
-            except Exception as e:
-                print("Music fetch note:", e)
-
-        if not downloaded:
-            subprocess.run([
-                "ffmpeg", "-y", "-f", "lavfi",
-                "-i", "aevalsrc=0.16*sin(2*PI*36.71*t)+0.12*sin(2*PI*55.00*t)+0.09*sin(2*PI*87.31*t)*(0.6+0.4*sin(2*PI*0.25*t)):s=44100:d=18000",
-                "-af", "lowpass=f=300,aecho=0.8:0.88:90:0.5,volume=0.45",
-                "-c:a", "aac", "-b:a", "96k", bgm_path
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        beat_expr = (
+            "0.38*sin(2*PI*(55-35*mod(t,0.6))*mod(t,0.6))*exp(-6.5*mod(t,0.6))"
+            "+0.18*sin(2*PI*110*t)*(0.5+0.5*sin(2*PI*1.666*t))"
+            "+0.12*sin(2*PI*146.83*t)*exp(-4*mod(t+0.3,0.6))"
+        )
+        subprocess.run([
+            "ffmpeg", "-y", "-f", "lavfi",
+            "-i", f"aevalsrc={beat_expr}:s=44100:d=18000",
+            "-af", "lowpass=f=450,aecho=0.8:0.85:60:0.35,volume=0.55",
+            "-c:a", "aac", "-b:a", "96k", bgm_path
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "anoisesrc=d=0.38:c=pink:r=44100:a=0.38",
-        "-af", "bandpass=f=780:width_type=h:w=550,afade=t=in:ss=0:d=0.07,afade=t=out:st=0.14:d=0.24",
+        "-i", "anoisesrc=d=0.38:c=pink:r=44100:a=0.55",
+        "-af", "bandpass=f=900:width_type=h:w=700,afade=t=in:ss=0:d=0.05,afade=t=out:st=0.12:d=0.26",
         "-c:a", "aac", "-b:a", "96k", whoosh_path
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "aevalsrc=0.68*sin(2*PI*(65-40*t)*t)*exp(-4.0*t):s=44100:d=0.9",
-        "-af", "lowpass=f=150",
+        "-i", "aevalsrc=0.88*sin(2*PI*(72-48*t)*t)*exp(-3.8*t):s=44100:d=0.9",
+        "-af", "lowpass=f=180",
         "-c:a", "aac", "-b:a", "96k", boom_path
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
@@ -265,7 +245,7 @@ def generate_ai_video_clip(prompt, duration, out_mp4, scene_idx=0):
     if hf_client is not None:
         full_prompt = (
             f"{prompt}, 3D animated cinema movie scene, Unreal Engine 5 stylized render, "
-            "smooth cinematic camera motion, dramatic rim lighting, volumetric fog, widescreen 16:9"
+            "dynamic character movement, smooth cinematic camera tracking shot, dramatic rim lighting, volumetric fog, widescreen 16:9"
         )
         for mdl in HF_VIDEO_MODELS:
             try:
@@ -276,7 +256,7 @@ def generate_ai_video_clip(prompt, duration, out_mp4, scene_idx=0):
                 subprocess.run([
                     "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_ai_vid,
                     "-t", str(duration),
-                    "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=25,eq=contrast=1.12:saturation=1.22,format=yuv420p",
+                    "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=25,eq=contrast=1.14:saturation=1.24,format=yuv420p",
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out_mp4
                 ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
                 os.remove(raw_ai_vid)
@@ -341,13 +321,17 @@ def generate_thumbnail(plan, out_thumb):
 def render_cinematic_vfx(img_path, duration, out_mp4, scene_idx=0):
     frames = int(duration * 25)
     effects = [
-        f"zoompan=z='min(zoom+0.0024,1.36)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='1.25':x='if(eq(on,1),0,min(x+2.0,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='1.25':x='if(eq(on,1),iw-iw/zoom,max(x-2.0,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='max(1.36-0.0024*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='min(zoom+0.0028,1.38)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='1.28':x='if(eq(on,1),0,min(x+2.4,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='1.28':x='if(eq(on,1),iw-iw/zoom,max(x-2.4,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='max(1.38-0.0028*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
     ]
     motion = effects[scene_idx % len(effects)]
-    vfx_filter = f"scale=1920:1080,{motion},eq=contrast=1.14:saturation=1.26,fade=t=in:st=0:d=0.14,format=yuv420p"
+    vfx_filter = (
+        f"scale=1920:1080,{motion},"
+        "eq=contrast=1.15:saturation=1.26:brightness='0.025*sin(2*PI*t/3.0)',"
+        "fade=t=in:st=0:d=0.15,format=yuv420p"
+    )
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-i", img_path,
         "-vf", vfx_filter, "-t", str(duration),
@@ -489,7 +473,7 @@ def main():
     whoosh_file = "work/whoosh.m4a"
     boom_file = "work/boom.m4a"
     if not os.path.exists(bgm_file) or not os.path.exists(whoosh_file) or not os.path.exists(boom_file):
-        get_cinematic_bgm(bgm_file, whoosh_file, boom_file)
+        get_dramatic_beat_bgm(bgm_file, whoosh_file, boom_file)
 
     last_good_img = "work/last_good.jpg"
     visual_anchor = plan.get("visual_anchor", "3D animated cinema movie style, dramatic lighting, volumetric fog")
@@ -522,13 +506,13 @@ def main():
             if s_idx == 0 or s_idx == len(scenes) - 1:
                 subprocess.run([
                     "ffmpeg", "-y", "-i", aud_f, "-i", boom_file,
-                    "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=first[aout]",
+                    "-filter_complex", "[0:a]volume=1.15[v];[1:a]volume=0.80[s];[v][s]amix=inputs=2:duration=first[aout]",
                     "-map", "[aout]", "-c:a", "aac", "-b:a", "128k", aud_sfx_f
                 ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             elif s_idx % 3 == 0:
                 subprocess.run([
                     "ffmpeg", "-y", "-i", aud_f, "-i", whoosh_file,
-                    "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=first[aout]",
+                    "-filter_complex", "[0:a]volume=1.15[v];[1:a]volume=0.75[s];[v][s]amix=inputs=2:duration=first[aout]",
                     "-map", "[aout]", "-c:a", "aac", "-b:a", "128k", aud_sfx_f
                 ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             else:
@@ -596,7 +580,7 @@ def main():
     subprocess.run([
         "ffmpeg", "-y", "-i", merged_video, "-i", bgm_file,
         "-filter_complex",
-        "[1:a][0:a]sidechaincompress=threshold=0.02:ratio=7:attack=40:release=250[ducked];"
+        "[1:a][0:a]sidechaincompress=threshold=0.03:ratio=4:attack=30:release=200[ducked];"
         "[0:a][ducked]amix=inputs=2:duration=first[aout]",
         "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", final_video
     ], check=True)
