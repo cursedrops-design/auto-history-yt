@@ -5,9 +5,10 @@ import random
 import urllib.parse
 import asyncio
 import subprocess
+from io import BytesIO
 import requests
 import edge_tts
-from PIL import Image, ImageDraw
+from PIL import Image
 from google import genai
 from google.genai import types
 from google.oauth2.credentials import Credentials
@@ -17,7 +18,7 @@ from googleapiclient.http import MediaFileUpload
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 client = genai.Client(api_key=GEMINI_KEY)
 
-TOKEN_URL = "https://oauth2." + "googleapis.com" + "/token"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
 creds = Credentials(
     token=None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
@@ -33,6 +34,7 @@ if os.path.exists(SHORTS_HISTORY):
         past_shorts = json.load(f)
 else:
     past_shorts = list()
+
 
 def analyze_channel_performance():
     try:
@@ -56,6 +58,7 @@ def analyze_channel_performance():
         print("Analytics read note:", e)
         return "Focus on high-curiosity global history hooks."
 
+
 def post_first_comment(video_id, comment_text):
     try:
         body = {
@@ -73,12 +76,13 @@ def post_first_comment(video_id, comment_text):
     except Exception as e:
         print("Comment note (skipped safely):", e)
 
+
 def upload_short_video(video_path, title, description, hook_comment):
     body = {
         "snippet": {
             "title": title[:95],
-            "description": description + "\n\n#Shorts #History #Mystery #WorldHistory #Documentary",
-            "tags": ["shorts", "history facts", "historical mystery", "world history", "documentary"],
+            "description": description + "\n\n#Shorts #History #Mystery #WorldHistory #Animation",
+            "tags": ["shorts", "history facts", "historical mystery", "animated history", "documentary"],
             "categoryId": "27",
             "defaultLanguage": "en",
             "defaultAudioLanguage": "en"
@@ -98,46 +102,47 @@ def upload_short_video(video_path, title, description, hook_comment):
     print("Short Published Live! Video ID:", vid_id)
     post_first_comment(vid_id, hook_comment)
 
+
 def plan_short(perf_insights):
-    prompt = f"""
-    You are a viral global English YouTube Shorts creator (history, mysteries, dark secrets, lost civilizations).
-    Channel Analytics Feedback: {perf_insights}
-    Already covered Shorts (DO NOT REPEAT): {past_shorts[-40:]}
-    
-    Create ONE high-retention 45-second English YouTube Short script split into 5 fast-paced visual scenes (~115 words total).
-    Start with an instant 3-second shock hook. End with a mind-blowing twist.
-    Do NOT use double quotes inside narration or hook_comment.
-    Return ONLY valid JSON:
-    {{
-        "topic": "Short topic name",
-        "yt_title": "Viral Curiosity English Title #Shorts",
-        "yt_description": "Engaging 2-line English description",
-        "hook_comment": "A short intriguing question for viewers to debate in the comments",
-        "scenes": [
-            {{
-                "narration": "Fast-paced English narration...",
-                "visual_desc": "Vertical 9:16 dramatic historical movie still, high contrast, 4k lighting"
-            }}
-        ]
-    }}
-    Generate exactly 5 scenes.
-    """
-    for _ in range(3):
+    prompt = (
+        f"You are a viral global English YouTube Shorts creator making 2D animated history and mystery storytelling videos (like Kurzgesagt, Infographics Show, Oversimplified).\n"
+        f"Channel Analytics Feedback: {perf_insights}\n"
+        f"Already covered Shorts (DO NOT REPEAT): {past_shorts[-40:]}\n\n"
+        "Create ONE high-retention 45-second English YouTube Short script split into 5 fast-paced visual scenes (~115 words total).\n"
+        "Start with an instant 3-second shock hook. End with a mind-blowing twist.\n"
+        "Write out all abbreviations in full words (write miles instead of mi, B.C. instead of BC).\n"
+        "Do NOT use double quotes inside narration or hook_comment.\n"
+        "Return ONLY valid JSON:\n"
+        "{\n"
+        '  "topic": "Short topic name",\n'
+        '  "yt_title": "Viral Curiosity English Title #Shorts",\n'
+        '  "yt_description": "Engaging 2-line English description",\n'
+        '  "hook_comment": "A short intriguing question for viewers to debate in the comments",\n'
+        '  "scenes": [\n'
+        '    {"narration": "Fast-paced English narration...", "visual_desc": "2D animated cartoon illustration of specific character or scene, bold outlines, vibrant colors, expressive characters, vertical 9:16"}\n'
+        "  ]\n"
+        "}\n"
+        "Generate exactly 5 scenes with clear characters and actions in visual_desc."
+    )
+    for attempt in range(5):
         try:
             res = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
+                model="gemini-2.5-flash",
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json")
             )
             return json.loads(res.text)
         except Exception as e:
-            print("Retrying Short plan:", e)
-            time.sleep(2)
+            wait_sec = 12 * (attempt + 1)
+            print(f"Retrying Short plan (attempt {attempt + 1}): {e} -> waiting {wait_sec}s...")
+            time.sleep(wait_sec)
     raise RuntimeError("Failed to plan Short")
+
 
 async def make_audio(text, out_mp3):
     communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="+4%")
     await communicate.save(out_mp3)
+
 
 def get_duration(file_path):
     cmd = [
@@ -146,57 +151,76 @@ def get_duration(file_path):
     ]
     return float(subprocess.check_output(cmd).decode().strip())
 
-def create_offline_cinematic_backdrop(out_jpg):
-    w, h = 720, 1280
-    img = Image.new("RGB", (w, h), (10, 14, 26))
-    draw = ImageDraw.Draw(img)
-    palettes = [
-        ((15, 22, 42), (65, 35, 20)),
-        ((20, 14, 32), (55, 20, 30)),
-        ((12, 26, 30), (45, 55, 25)),
-        ((25, 18, 15), (70, 45, 15))
-    ]
-    c1, c2 = random.choice(palettes)
-    for y in range(h):
-        ratio = y / h
-        r = int(c1[0] * (1 - ratio) + c2[0] * ratio)
-        g = int(c1[1] * (1 - ratio) + c2[1] * ratio)
-        b = int(c1[2] * (1 - ratio) + c2[2] * ratio)
-        draw.line([(0, y), (w, y)], fill=(r, g, b))
-    for _ in range(45):
-        px = random.randint(40, w - 40)
-        py = random.randint(80, h - 80)
-        rad = random.randint(2, 6)
-        draw.ellipse((px - rad, py - rad, px + rad, py + rad), fill=(215, 175, 75))
-    img.save(out_jpg, "JPEG", quality=92)
+
+def generate_imagen_cartoon(prompt, out_jpg):
+    try:
+        result = client.models.generate_images(
+            model="imagen-3.0-generate-002",
+            prompt=prompt + ", 2D vector cartoon animation style, vibrant colors, crisp clean lines, no text",
+            config=types.GenerateImagesConfig(
+                number_of_images=1,
+                output_mime_type="image/jpeg",
+                aspect_ratio="9:16",
+            )
+        )
+        for generated_image in result.generated_images:
+            img = Image.open(BytesIO(generated_image.image.image_bytes)).convert("RGB")
+            img = img.resize((720, 1280), Image.Resampling.LANCZOS)
+            img.save(out_jpg, "JPEG", quality=92)
+            print("Generated 2D Cartoon via Imagen 3!")
+            return True
+    except Exception as e:
+        print("Imagen 3 fallback note:", e)
+    return False
+
 
 def download_vertical_image(prompt, out_jpg):
-    encoded = urllib.parse.quote(prompt + ", vertical 9:16 movie frame, dramatic lighting, ultra detailed, 4k")
-    base_img_url = "https://image." + "pollinations.ai" + "/prompt/"
-    url = f"{base_img_url}{encoded}?width=720&height=1280&nologo=true&seed={random.randint(1, 99999)}"
-    for _ in range(2):
-        try:
-            r = requests.get(url, timeout=30)
-            if r.status_code == 200 and len(r.content) > 4000:
-                with open(out_jpg, "wb") as f:
-                    f.write(r.content)
-                return True
-        except Exception:
-            time.sleep(1)
-    print("Image API slow/busy -> generating offline cinematic backdrop...")
-    create_offline_cinematic_backdrop(out_jpg)
-    return True
+    cartoon_prompt = (
+        f"{prompt}, 2D cartoon animation style, flat shaded vector illustration, "
+        "expressive characters, vibrant colors, clean line art, vertical 9:16, no text"
+    )
+    encoded = urllib.parse.quote(cartoon_prompt)
+    url = f"https://image.pollinations.ai/prompt/{encoded}?width=720&height=1280&model=flux&nologo=true&seed={random.randint(1, 999999)}"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    }
 
-def render_vertical_vfx(img_path, duration, out_mp4):
+    for attempt in range(3):
+        try:
+            r = requests.get(url, headers=headers, timeout=45)
+            if r.status_code == 200 and len(r.content) > 15000 and "image" in r.headers.get("Content-Type", ""):
+                img = Image.open(BytesIO(r.content)).convert("RGB")
+                img = img.resize((720, 1280), Image.Resampling.LANCZOS)
+                img.save(out_jpg, "JPEG", quality=92)
+                print(f"Downloaded 2D Cartoon image successfully (attempt {attempt + 1})!")
+                return True
+        except Exception as e:
+            print(f"Pollinations retry {attempt + 1}:", e)
+            time.sleep(3)
+
+    if generate_imagen_cartoon(prompt, out_jpg):
+        return True
+
+    raise RuntimeError("Could not generate cartoon image from any provider.")
+
+
+def render_vertical_vfx(img_path, duration, out_mp4, scene_idx=0):
     frames = int(duration * 25)
-    motion = f"zoompan=z='min(zoom+0.002,1.35)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25"
-    vfx_filter = f"scale=1080:1920,{motion},vignette=PI/4,eq=contrast=1.1:saturation=1.18,format=yuv420p"
+    effects = [
+        f"zoompan=z='min(zoom+0.0025,1.35)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='1.25':x='if(eq(on,1),0,min(x+2,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='1.25':x='if(eq(on,1),iw-iw/zoom,max(x-2,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='max(1.35-0.0025*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+    ]
+    motion = effects[scene_idx % len(effects)]
+    vfx_filter = f"scale=1440:2560,{motion},eq=contrast=1.08:saturation=1.22,format=yuv420p"
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-i", img_path,
         "-vf", vfx_filter, "-t", str(duration),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out_mp4
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-an", out_mp4
     ]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
 
 def main():
     meta_file = "latest_long_meta.json"
@@ -222,7 +246,7 @@ def main():
     os.makedirs("work_short", exist_ok=True)
     perf_insights = analyze_channel_performance()
     plan = plan_short(perf_insights)
-    print("Building Standalone English Short:", plan["topic"])
+    print("Building 2D Cartoon English Short:", plan["topic"])
 
     bgm_file = "work_short/bgm.m4a"
     subprocess.run([
@@ -241,10 +265,10 @@ def main():
         dur = get_duration(aud_f) + 0.2
 
         download_vertical_image(sc["visual_desc"], img_f)
-        render_vertical_vfx(img_f, dur, vid_f)
+        render_vertical_vfx(img_f, dur, vid_f, scene_idx=idx)
         subprocess.run([
             "ffmpeg", "-y", "-i", vid_f, "-i", aud_f,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
             "-c:a", "aac", "-b:a", "128k", "-shortest", clp_f
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         clip_files.append(clp_f)
@@ -271,4 +295,6 @@ def main():
     with open(SHORTS_HISTORY, "w", encoding="utf-8") as f:
         json.dump(past_shorts, f, ensure_ascii=False, indent=2)
 
-main()
+
+if __name__ == "__main__":
+    main()
