@@ -127,7 +127,7 @@ def plan_short(perf_insights):
     for attempt in range(5):
         try:
             res = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
+                model="gemini-2.5-flash",
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json")
             )
@@ -152,55 +152,45 @@ def get_duration(file_path):
     return float(subprocess.check_output(cmd).decode().strip())
 
 
-def generate_gemini_cartoon_9x16(prompt, out_jpg):
-    try:
-        res = client.models.generate_content(
-            model="gemini-2.5-flash-image",
-            contents=prompt + ", 2D vector cartoon animation style, vibrant colors, crisp clean lines, vertical 9:16 portrait, no text",
-            config=types.GenerateContentConfig(
-                response_modalities=["IMAGE"],
-            )
-        )
-        for part in res.candidates[0].content.parts:
-            if part.inline_data is not None:
-                img = Image.open(BytesIO(part.inline_data.data)).convert("RGB")
-                img = img.resize((720, 1280), Image.Resampling.LANCZOS)
-                img.save(out_jpg, "JPEG", quality=92)
-                print("Generated 2D Cartoon via Gemini Image!")
-                return True
-    except Exception as e:
-        print("Gemini Image fallback note:", e)
-    return False
-
-
 def download_vertical_image(prompt, out_jpg):
-    cartoon_prompt = (
+    clean_prompt = urllib.parse.quote(
         f"{prompt}, 2D cartoon animation style, flat shaded vector illustration, "
         "expressive characters, vibrant colors, clean line art, vertical 9:16, no text"
     )
-    encoded = urllib.parse.quote(cartoon_prompt)
-    url = f"https://image.pollinations.ai/prompt/{encoded}?width=720&height=1280&model=flux&nologo=true&seed={random.randint(1, 999999)}"
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     }
 
-    for attempt in range(3):
+    models = ["flux", "turbo", "flux"]
+    for attempt, mdl in enumerate(models):
         try:
-            r = requests.get(url, headers=headers, timeout=45)
-            if r.status_code == 200 and len(r.content) > 15000 and "image" in r.headers.get("Content-Type", ""):
+            seed = random.randint(1, 9999999)
+            url = f"https://image.pollinations.ai/prompt/{clean_prompt}?width=720&height=1280&model={mdl}&nologo=true&seed={seed}"
+            r = requests.get(url, headers=headers, timeout=50)
+            if r.status_code == 200 and len(r.content) > 5000 and "image" in r.headers.get("Content-Type", ""):
                 img = Image.open(BytesIO(r.content)).convert("RGB")
                 img = img.resize((720, 1280), Image.Resampling.LANCZOS)
                 img.save(out_jpg, "JPEG", quality=92)
-                print(f"Downloaded 2D Cartoon image successfully (attempt {attempt + 1})!")
+                print(f"Downloaded 2D Cartoon image successfully ({mdl}, attempt {attempt + 1})!")
                 return True
         except Exception as e:
-            print(f"Pollinations retry {attempt + 1}:", e)
-            time.sleep(3)
+            print(f"Pollinations ({mdl}) retry {attempt + 1}:", e)
+        time.sleep(4)
 
-    if generate_gemini_cartoon_9x16(prompt, out_jpg):
-        return True
+    try:
+        seed = random.randint(1, 9999999)
+        url = f"https://image.pollinations.ai/prompt/{clean_prompt}?width=720&height=1280&nologo=true&seed={seed}"
+        r = requests.get(url, headers=headers, timeout=50)
+        if r.status_code == 200 and len(r.content) > 5000:
+            img = Image.open(BytesIO(r.content)).convert("RGB")
+            img = img.resize((720, 1280), Image.Resampling.LANCZOS)
+            img.save(out_jpg, "JPEG", quality=92)
+            print("Downloaded 2D Cartoon image via default endpoint!")
+            return True
+    except Exception as e:
+        print("Default endpoint note:", e)
 
-    raise RuntimeError("Could not generate cartoon image from any provider.")
+    return False
 
 
 def render_vertical_vfx(img_path, duration, out_mp4, scene_idx=0):
@@ -254,6 +244,7 @@ def main():
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
     clip_files = list()
+    last_good_img = "work_short/last_good.jpg"
     for idx, sc in enumerate(plan["scenes"][:5]):
         aud_f = f"work_short/aud_{idx}.mp3"
         img_f = f"work_short/img_{idx}.jpg"
@@ -263,7 +254,13 @@ def main():
         asyncio.run(make_audio(sc["narration"], aud_f))
         dur = get_duration(aud_f) + 0.2
 
-        download_vertical_image(sc["visual_desc"], img_f)
+        if download_vertical_image(sc["visual_desc"], img_f):
+            Image.open(img_f).save(last_good_img, "JPEG")
+        elif os.path.exists(last_good_img):
+            Image.open(last_good_img).save(img_f, "JPEG")
+        else:
+            Image.new("RGB", (720, 1280), (20, 25, 45)).save(img_f, "JPEG")
+
         render_vertical_vfx(img_f, dur, vid_f, scene_idx=idx)
         subprocess.run([
             "ffmpeg", "-y", "-i", vid_f, "-i", aud_f,

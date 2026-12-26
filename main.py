@@ -42,7 +42,7 @@ def call_gemini_with_retry(prompt, use_json=True, max_retries=5):
         try:
             config = types.GenerateContentConfig(response_mime_type="application/json") if use_json else None
             res = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
+                model="gemini-2.5-flash",
                 contents=prompt,
                 config=config
             )
@@ -164,50 +164,41 @@ def create_ambient_bgm(bgm_path):
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
-def generate_gemini_cartoon_16x9(prompt, out_jpg):
-    try:
-        res = client.models.generate_content(
-            model="gemini-2.5-flash-image",
-            contents=prompt + ", 2D vector cartoon animation style, vibrant colors, crisp clean line art, widescreen 16:9, no text",
-            config=types.GenerateContentConfig(
-                response_modalities=["IMAGE"],
-            )
-        )
-        for part in res.candidates[0].content.parts:
-            if part.inline_data is not None:
-                img = Image.open(BytesIO(part.inline_data.data)).convert("RGB")
-                img = img.resize((1280, 720), Image.Resampling.LANCZOS)
-                img.save(out_jpg, "JPEG", quality=92)
-                return True
-    except Exception as e:
-        print("Gemini Image note:", e)
-    return False
-
-
 def download_cartoon_image(prompt, out_jpg):
-    cartoon_prompt = (
+    clean_prompt = urllib.parse.quote(
         f"{prompt}, 2D cartoon animation style, flat shaded vector illustration, "
         "expressive characters, vibrant colors, clean line art, widescreen 16:9, no text"
     )
-    encoded = urllib.parse.quote(cartoon_prompt)
-    url = f"https://image.pollinations.ai/prompt/{encoded}?width=1280&height=720&model=flux&nologo=true&seed={random.randint(1, 999999)}"
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     }
 
-    for attempt in range(3):
+    models = ["flux", "turbo", "flux"]
+    for attempt, mdl in enumerate(models):
         try:
-            r = requests.get(url, headers=headers, timeout=45)
-            if r.status_code == 200 and len(r.content) > 15000 and "image" in r.headers.get("Content-Type", ""):
+            seed = random.randint(1, 9999999)
+            url = f"https://image.pollinations.ai/prompt/{clean_prompt}?width=1280&height=720&model={mdl}&nologo=true&seed={seed}"
+            r = requests.get(url, headers=headers, timeout=50)
+            if r.status_code == 200 and len(r.content) > 5000 and "image" in r.headers.get("Content-Type", ""):
                 img = Image.open(BytesIO(r.content)).convert("RGB")
                 img = img.resize((1280, 720), Image.Resampling.LANCZOS)
                 img.save(out_jpg, "JPEG", quality=92)
                 return True
-        except Exception:
-            time.sleep(3)
+        except Exception as e:
+            print(f"Pollinations ({mdl}) retry {attempt + 1}:", e)
+        time.sleep(4)
 
-    if generate_gemini_cartoon_16x9(prompt, out_jpg):
-        return True
+    try:
+        seed = random.randint(1, 9999999)
+        url = f"https://image.pollinations.ai/prompt/{clean_prompt}?width=1280&height=720&nologo=true&seed={seed}"
+        r = requests.get(url, headers=headers, timeout=50)
+        if r.status_code == 200 and len(r.content) > 5000:
+            img = Image.open(BytesIO(r.content)).convert("RGB")
+            img = img.resize((1280, 720), Image.Resampling.LANCZOS)
+            img.save(out_jpg, "JPEG", quality=92)
+            return True
+    except Exception as e:
+        print("Default endpoint note:", e)
 
     return False
 
@@ -386,8 +377,7 @@ def main():
             elif os.path.exists(last_good_img):
                 Image.open(last_good_img).save(img_f, "JPEG")
             else:
-                os.remove(aud_f)
-                continue
+                Image.new("RGB", (1280, 720), (20, 25, 45)).save(img_f, "JPEG")
 
             render_cartoon_vfx(img_f, dur, vid_only, scene_idx=s_idx)
             os.remove(img_f)
