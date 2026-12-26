@@ -209,8 +209,8 @@ def download_cartoon_image(prompt, out_jpg):
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     }
+    base_host = "https://pollinations.ai"
 
     models = ["flux", "turbo", "flux"]
     for attempt, mdl in enumerate(models):
         try:
-            seed = random.randint(1, 9999999)
