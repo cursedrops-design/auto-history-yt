@@ -18,7 +18,7 @@ from googleapiclient.http import MediaFileUpload
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 client = genai.Client(api_key=GEMINI_KEY)
 
-TOKEN_URL = "https://googleapis.com"
+TOKEN_URL = "https://" + "https://googleapis.com"
 creds = Credentials(
     token=None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
@@ -225,12 +225,13 @@ def download_vertical_image(prompt, out_jpg):
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     }
+    base_host = "https://" + "image.pollinations.ai/prompt/"
 
     models = ["flux", "turbo", "flux"]
     for attempt, mdl in enumerate(models):
         try:
             seed = random.randint(1, 9999999)
-            url = f"https://pollinations.ai{clean_prompt}?width=720&height=1280&model={mdl}&nologo=true&seed={seed}"
+            url = base_host + clean_prompt + f"?width=720&height=1280&model={mdl}&nologo=true&seed={seed}"
             r = requests.get(url, headers=headers, timeout=50)
             if r.status_code == 200 and len(r.content) > 5000 and "image" in r.headers.get("Content-Type", ""):
                 img = Image.open(BytesIO(r.content)).convert("RGB")
@@ -243,4 +244,3 @@ def download_vertical_image(prompt, out_jpg):
         time.sleep(3)
 
     try:
-        seed = random.randint(1, 9999999)
