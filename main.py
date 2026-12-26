@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 import edge_tts
 from PIL import Image, ImageDraw, ImageFont
+from huggingface_hub import InferenceClient
 from google import genai
 from google.genai import types
 from google.oauth2.credentials import Credentials
@@ -19,7 +20,14 @@ from googleapiclient.http import MediaFileUpload
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 client = genai.Client(api_key=GEMINI_KEY)
 
+HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
+hf_client = InferenceClient(token=HF_TOKEN) if HF_TOKEN else None
+
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+HF_VIDEO_MODELS = [
+    "Wan-AI/Wan2.2-TI2V-5B",
+    "Lightricks/LTX-Video"
+]
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 creds = Credentials(
@@ -95,8 +103,8 @@ def plan_movie_documentary(recent_titles, top_performers, low_performers, num_ch
         f"Already covered topics (DO NOT REPEAT): {past_topics}\n"
         f"Highest Performing Videos: {top_performers}\n"
         f"Lowest Performing Videos: {low_performers}\n\n"
-        f"Pick ONE colossal, deeply researched, real historical, ancient mystery, or geopolitical epic for a {approx_hours}-hour ({num_chapters}-chapter) 4-ACT MOVIE DOCUMENTARY.\n"
-        "Include real historical names, dates, secret conspiracies, and shocking twists so the audience never gets bored.\n"
+        f"Pick ONE colossal, deeply researched, OBSCURE historical conspiracy, forbidden ancient mystery, or untold geopolitical epic for a {approx_hours}-hour ({num_chapters}-chapter) 4-ACT MOVIE DOCUMENTARY.\n"
+        "NEVER pick overdone topics like Titanic, Cleopatra, or King Midas. Include real historical names, dates, and shocking twists.\n"
         "Structure the chapters across 4 dramatic cinema acts:\n"
         "- Act 1 (Chapters 1-10): The Cold Open & The Hidden Spark\n"
         "- Act 2 (Chapters 11-22): Escalation, Betrayal & Secret Alliances\n"
@@ -104,12 +112,13 @@ def plan_movie_documentary(recent_titles, top_performers, low_performers, num_ch
         "- Act 4 (Chapters 35+): The Shocking Truth & Immortal Legacy\n"
         "Return ONLY valid JSON:\n"
         "{\n"
-        '  "topic": "Epic Topic Name",\n'
+        '  "topic": "Epic Obscure Topic Name",\n'
         '  "yt_title": "High-CTR Curiosity-Gap English Movie Title",\n'
         '  "thumb_text": "3-4 WORDS IN CAPS",\n'
         '  "thumb_prompt": "IMAX 3D cinematic movie poster art without text, colossal scale, dramatic lighting, volumetric fog, 16:9",\n'
         '  "yt_description": "Compelling movie synopsis in English (chapters will be appended automatically)",\n'
         '  "pinned_question": "Thought-provoking question about this movie to spark debate in comments",\n'
+        '  "visual_anchor": "Consistent 3D animated movie art style, dramatic rim lighting, volumetric mist, rich textures",\n'
         '  "chapters": ["Act I - Chapter 1: Title", "Act I - Chapter 2: Title"]\n'
         "}\n"
         f"Generate all {num_chapters} thrilling chapter titles."
@@ -126,12 +135,12 @@ def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters):
     hook_instruction = ""
     if ch_num == 1:
         hook_instruction = (
-            "CRITICAL FOR SCENES 1-4: Start with an explosive 60-second FIRST-PERSON MOVIE TRAILER COLD OPEN! "
-            "Have a main character speak directly from the middle of the deadliest clash or darkest betrayal before rewinding."
+            "CRITICAL FOR SCENES 1-4: Start with an explosive 60-second MOVIE TRAILER COLD OPEN! "
+            "Drop the viewer straight into the deadliest clash or darkest betrayal before rewinding."
         )
     elif ch_num < total_chapters:
         hook_instruction = (
-            "CRITICAL FOR SCENE 20: End this chapter with a spine-chilling MOVIE CLIFFHANGER or character warning "
+            "CRITICAL FOR SCENE 20: End this chapter with a spine-chilling MOVIE CLIFFHANGER "
             "so the viewer cannot stop watching!"
         )
 
@@ -141,30 +150,30 @@ def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters):
         f"{hook_instruction}\n"
         "Write an intense, fast-paced, cinema-style English movie script (~650 words, ~4.8 mins spoken) split into 20 punchy visual scenes.\n"
         "RULES:\n"
-        "1. Use real historical/mythological details, dramatic pauses (...), and zero fluff or repetition.\n"
-        "2. Alternate speakers frequently between 'narrator', 'hero', and 'villain' character dialogues so the movie feels alive.\n"
+        "1. Keep a 100 percent consistent narrative POV—never confuse 'I' and 'he' for the same person.\n"
+        "2. Use real historical/mythological details, natural dramatic pauses (...), and zero fluff.\n"
         "3. Tag each scene's 'emotion' as 'suspense', 'action', or 'reveal'.\n"
-        "4. Write out all abbreviations in full words (write miles instead of mi, B.C. instead of BC). Capitalize sentences properly. Do NOT use double quotes inside text.\n"
+        "4. Write out all abbreviations in full words (miles, B.C.). Capitalize sentences properly. Do NOT use double quotes inside text.\n"
         "Return ONLY valid JSON list of 20 objects:\n"
-        '[{"speaker": "narrator", "emotion": "suspense", "text": "Punchy cinema line...", "visual_desc": "IMAX 3D animated movie frame, colossal scale, dramatic rim lighting, atmospheric mist, stylized Unreal Engine 5 art, 16:9"}]'
+        '[{"emotion": "suspense", "text": "Punchy cinema line...", "visual_desc": "IMAX 3D animated movie frame, colossal scale, dramatic rim lighting, atmospheric mist, stylized Unreal Engine 5 art, 16:9"}]'
     )
     raw = call_gemini_with_retry(prompt, use_json=True)
     return json.loads(raw)
 
 
-async def make_dramatic_audio(text, speaker, emotion, out_mp3):
-    voice_profiles = {
-        "narrator": ("en-US-ChristopherNeural", "+3%", "-2Hz"),
-        "hero": ("en-US-GuyNeural", "+6%", "+4Hz"),
-        "villain": ("en-US-EricNeural", "+2%", "-9Hz"),
-    }
-    voice, base_rate, pitch = voice_profiles.get(speaker, ("en-US-ChristopherNeural", "+3%", "-2Hz"))
+async def make_human_audio(text, emotion, out_mp3):
     if emotion == "action":
-        rate = "+9%"
-    elif emotion == "suspense":
-        rate = "-2%"
+        voice = "en-US-AndrewMultilingualNeural"
+        rate = "+6%"
+        pitch = "+1Hz"
+    elif emotion == "reveal":
+        voice = "en-US-BrianMultilingualNeural"
+        rate = "+0%"
+        pitch = "-2Hz"
     else:
-        rate = base_rate
+        voice = "en-US-BrianMultilingualNeural"
+        rate = "-3%"
+        pitch = "-3Hz"
 
     communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
     await communicate.save(out_mp3)
@@ -237,6 +246,31 @@ def get_cinematic_bgm(bgm_path, whoosh_path, boom_path):
         "-af", "lowpass=f=150",
         "-c:a", "aac", "-b:a", "96k", boom_path
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+def generate_ai_video_clip(prompt, duration, out_mp4, scene_idx=0):
+    if hf_client is not None:
+        full_prompt = (
+            f"{prompt}, 3D animated cinema movie scene, Unreal Engine 5 stylized render, "
+            "smooth cinematic camera motion, dramatic rim lighting, volumetric fog, widescreen 16:9"
+        )
+        for mdl in HF_VIDEO_MODELS:
+            try:
+                video_bytes = hf_client.text_to_video(full_prompt, model=mdl)
+                raw_ai_vid = f"work/raw_ai_{scene_idx}.mp4"
+                with open(raw_ai_vid, "wb") as f:
+                    f.write(video_bytes)
+                subprocess.run([
+                    "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_ai_vid,
+                    "-t", str(duration),
+                    "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=25,eq=contrast=1.12:saturation=1.22,format=yuv420p",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out_mp4
+                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                os.remove(raw_ai_vid)
+                return True
+            except Exception:
+                pass
+    return False
 
 
 def download_cinematic_image(prompt, out_jpg):
@@ -445,6 +479,8 @@ def main():
         get_cinematic_bgm(bgm_file, whoosh_file, boom_file)
 
     last_good_img = "work/last_good.jpg"
+    visual_anchor = plan.get("visual_anchor", "3D animated cinema movie style, dramatic lighting, volumetric fog")
+
     for ch_idx, ch_title in enumerate(chapters, 1):
         ch_mp4 = f"work/chapter_{ch_idx}.mp4"
         if ch_mp4 in completed_chapters and os.path.exists(ch_mp4):
@@ -465,14 +501,9 @@ def main():
             text_line = sc.get("text", sc.get("narration", "")).strip()
             if text_line:
                 text_line = text_line[0].upper() + text_line[1:]
-            speaker = sc.get("speaker", "narrator")
-            if s_idx == 0 and speaker == "narrator":
-                speaker = "villain"
-            elif s_idx % 4 == 1 and speaker == "narrator":
-                speaker = "hero"
             emotion = sc.get("emotion", "action" if s_idx == 0 else "suspense")
 
-            asyncio.run(make_dramatic_audio(text_line, speaker, emotion, aud_f))
+            asyncio.run(make_human_audio(text_line, emotion, aud_f))
             dur = get_duration(aud_f) + 0.22
 
             if s_idx == 0 or s_idx == len(scenes) - 1:
@@ -492,15 +523,19 @@ def main():
                     "ffmpeg", "-y", "-i", aud_f, "-c:a", "aac", "-b:a", "128k", aud_sfx_f
                 ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
-            if download_cinematic_image(sc["visual_desc"], img_f):
-                Image.open(img_f).save(last_good_img, "JPEG")
-            elif os.path.exists(last_good_img):
-                Image.open(last_good_img).save(img_f, "JPEG")
-            else:
-                Image.new("RGB", (1280, 720), (15, 20, 35)).save(img_f, "JPEG")
-
-            render_cinematic_vfx(img_f, dur, vid_only, scene_idx=s_idx)
-            os.remove(img_f)
+            scene_prompt = f"{visual_anchor}. {sc['visual_desc']}"
+            # Use real AI moving video for dramatic Cold Open & Chapter Cliffhangers (scenes 0, 1, 19) to preserve free HF quota
+            use_ai_video = (s_idx in (0, 1, len(scenes) - 1))
+            if not (use_ai_video and generate_ai_video_clip(scene_prompt, dur, vid_only, scene_idx=s_idx)):
+                if download_cinematic_image(scene_prompt, img_f):
+                    Image.open(img_f).save(last_good_img, "JPEG")
+                elif os.path.exists(last_good_img):
+                    Image.open(last_good_img).save(img_f, "JPEG")
+                else:
+                    Image.new("RGB", (1280, 720), (15, 20, 35)).save(img_f, "JPEG")
+                render_cinematic_vfx(img_f, dur, vid_only, scene_idx=s_idx)
+                if os.path.exists(img_f):
+                    os.remove(img_f)
 
             subprocess.run([
                 "ffmpeg", "-y", "-i", vid_only, "-i", aud_sfx_f,

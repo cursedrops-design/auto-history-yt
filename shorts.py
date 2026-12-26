@@ -9,6 +9,7 @@ from io import BytesIO
 import requests
 import edge_tts
 from PIL import Image
+from huggingface_hub import InferenceClient
 from google import genai
 from google.genai import types
 from google.oauth2.credentials import Credentials
@@ -18,7 +19,15 @@ from googleapiclient.http import MediaFileUpload
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 client = genai.Client(api_key=GEMINI_KEY)
 
+HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
+hf_client = InferenceClient(token=HF_TOKEN) if HF_TOKEN else None
+
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+HF_VIDEO_MODELS = [
+    "Wan-AI/Wan2.2-TI2V-5B",
+    "Lightricks/LTX-Video",
+    "tencent/HunyuanVideo"
+]
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 creds = Credentials(
@@ -64,7 +73,7 @@ def analyze_channel_performance():
         pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=20).execute()
         vid_ids = [item["snippet"]["resourceId"]["videoId"] for item in pl_res.get("items", [])]
         if not vid_ids:
-            return "Focus on shocking first-person mythological and historical secrets."
+            return "Focus on obscure, mind-blowing real historical mysteries and dark mythology secrets."
         stats_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
         perf_list = []
         for v in stats_res.get("items", []):
@@ -76,7 +85,7 @@ def analyze_channel_performance():
         return f"Top performing titles (views, likes, title): {perf_list[:5]}"
     except Exception as e:
         print("Analytics read note:", e)
-        return "Focus on shocking first-person mythological and historical secrets."
+        return "Focus on obscure, mind-blowing real historical mysteries and dark mythology secrets."
 
 
 def post_first_comment(video_id, comment_text):
@@ -122,43 +131,46 @@ def upload_short_video(video_path, title, description, hook_comment):
 
 def plan_short(perf_insights):
     prompt = (
-        "You are an ultra-viral Reels and YouTube Shorts storyteller whose videos get 100 percent watch retention.\n"
+        "You are an elite viral storyteller whose Shorts achieve 100 percent watch retention.\n"
         f"Channel Analytics Feedback: {perf_insights}\n"
-        f"Already covered Shorts (DO NOT REPEAT): {past_shorts[-50:]}\n\n"
-        "Create ONE high-retention 42-second English YouTube Short split into 12 FAST-PACED scenes (~105 words total, STRICTLY 7 to 9 words per scene).\n"
-        "MANDATORY VIRAL FORMULA (LIKE TOP MYTHOLOGY & HISTORY REELS):\n"
-        "1. SCENE 1 MUST BE A FIRST-PERSON DIRECT CHALLENGE HOOK: A character speaking directly to 'you' with a shocking claim that triggers an instant 'Why?' (Example style: 'I steal your ancestors sacred food... and a cursed king forced me to do it!'). NEVER start with 'In the year...' or a boring documentary intro.\n"
-        "2. MULTI-CHARACTER INTERRUPTS: You MUST alternate speakers! Use 'villain' or 'hero' in at least 4 scenes (including Scene 1 and Scene 12) and 'narrator' in the middle scenes so the voice energy keeps shifting dramatically.\n"
-        "3. DEEP REAL MYSTERY: Reveal a genuine, fascinating mythological or historical secret with real names and a mind-blowing twist at Scene 11-12.\n"
-        "4. SHORT PUNCHY LINES: Keep every single scene between 7 and 9 words so visuals cut every 3 seconds. Use '...' for dramatic pauses. Write out abbreviations (miles, B.C.). Do NOT use double quotes inside text.\n"
+        f"Already covered Shorts (DO NOT REPEAT): {past_shorts[-60:]}\n\n"
+        "Create ONE gripping 42-second English YouTube Short split into 10 FAST-PACED scenes (~100 words total, 8 to 11 words per scene).\n"
+        "STRICT QUALITY RULES:\n"
+        "1. BANNED CLICHE TOPICS: NEVER pick King Midas, Titanic, Cleopatra, Medusa, Zeus, Achilles, or basic school-textbook myths. Pick an OBSCURE, deeply intriguing real historical event, forbidden ancient ritual, or lesser-known dark myth that 99 percent of people have never heard of.\n"
+        "2. CONSISTENT POV (NO I/HE CONFUSION): Write the ENTIRE script in a single, tight, consistent perspective—either 100 percent gripping second-person/third-person storytelling OR 100 percent first-person character confession. NEVER switch randomly between 'I' and 'he' for the same person!\n"
+        "3. INSTANT 3-SECOND CURIOSITY HOOK (Scene 1): Open with a shocking, specific question or claim that forces the viewer to stop scrolling (e.g., 'Why did Roman emperors drink liquid lead every single night?' or 'In 1518, four hundred people danced until their hearts exploded.').\n"
+        "4. CHARACTER & VISUAL ANCHOR: Define a consistent 'visual_anchor' (e.g., '3D animated cinema movie style, pale Roman emperor in purple silk robes inside a candlelit marble palace, dramatic rim lighting, volumetric fog') and include that exact character/setting consistency in every scene's 'visual_desc' along with specific motion (e.g., 'camera pushing in as he raises a golden goblet').\n"
+        "5. NATURAL HUMAN PACING: Use commas and ellipses (...) naturally so the voice breathes and pauses dramatically. Write out abbreviations in full words (miles, B.C.). Do NOT use double quotes inside text.\n"
         "Return ONLY valid JSON:\n"
         "{\n"
-        '  "topic": "Specific myth or historical secret name",\n'
-        '  "yt_title": "Shocking Curiosity English Title #Shorts",\n'
-        '  "yt_description": "Intriguing 2-line description about this secret",\n'
-        '  "hook_comment": "A short debate question for comments",\n'
+        '  "topic": "Specific obscure mystery name",\n'
+        '  "yt_title": "Curiosity-Gap English Title #Shorts",\n'
+        '  "yt_description": "2-line intriguing description of this real mystery",\n'
+        '  "hook_comment": "A short intriguing question for comments",\n'
+        '  "visual_anchor": "Consistent 3D animated character and environment style description",\n'
         '  "scenes": [\n'
-        '    {"speaker": "villain", "emotion": "action", "text": "Seven to nine punchy words with pause...", "visual_desc": "3D animated cinema movie frame, dramatic character close-up, glowing eyes, volumetric fog, epic lighting, vertical 9:16"}\n'
+        '    {"emotion": "suspense", "text": "Eight to eleven punchy words with natural pause...", "visual_desc": "Specific character action and camera motion matching visual_anchor, vertical 9:16"}\n'
         "  ]\n"
         "}\n"
-        "Generate exactly 12 scenes. Speaker MUST alternate between 'villain', 'hero', and 'narrator'."
+        "Generate exactly 10 scenes. Emotion must be 'suspense', 'action', or 'reveal'."
     )
     return generate_gemini_json(prompt)
 
 
-async def make_dramatic_audio(text, speaker, emotion, out_mp3):
-    voice_profiles = {
-        "narrator": ("en-US-ChristopherNeural", "+6%", "-2Hz"),
-        "hero": ("en-US-GuyNeural", "+10%", "+5Hz"),
-        "villain": ("en-US-EricNeural", "+4%", "-10Hz"),
-    }
-    voice, base_rate, pitch = voice_profiles.get(speaker, ("en-US-ChristopherNeural", "+6%", "-2Hz"))
+async def make_human_audio(text, emotion, out_mp3):
+    # BrianMultilingualNeural and AndrewMultilingualNeural are the most natural, non-robotic voices in edge-tts
     if emotion == "action":
-        rate = "+13%"
-    elif emotion == "suspense":
-        rate = "+1%"
+        voice = "en-US-AndrewMultilingualNeural"
+        rate = "+8%"
+        pitch = "+1Hz"
+    elif emotion == "reveal":
+        voice = "en-US-BrianMultilingualNeural"
+        rate = "+0%"
+        pitch = "-2Hz"
     else:
-        rate = base_rate
+        voice = "en-US-BrianMultilingualNeural"
+        rate = "-3%"
+        pitch = "-3Hz"
 
     communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
     await communicate.save(out_mp3)
@@ -196,9 +208,37 @@ def build_viral_popup_subtitles(scenes_with_times, srt_path):
                 idx += 1
 
 
+def generate_ai_video_clip(prompt, duration, out_mp4, scene_idx=0):
+    # Try Free Hugging Face Inference API for real moving 3D AI video clips first
+    if hf_client is not None:
+        full_prompt = (
+            f"{prompt}, 3D animated cinema movie scene, Unreal Engine 5 stylized render, "
+            "smooth cinematic camera motion, dramatic rim lighting, volumetric fog, high detail, vertical 9:16"
+        )
+        for mdl in HF_VIDEO_MODELS:
+            try:
+                print(f"Generating real AI moving video via HuggingFace ({mdl}) for scene {scene_idx + 1}...")
+                video_bytes = hf_client.text_to_video(full_prompt, model=mdl)
+                raw_ai_vid = f"work_short/raw_ai_{scene_idx}.mp4"
+                with open(raw_ai_vid, "wb") as f:
+                    f.write(video_bytes)
+                # Loop/trim and scale cleanly to 1080x1920 vertical 25fps matching audio duration
+                subprocess.run([
+                    "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_ai_vid,
+                    "-t", str(duration),
+                    "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=25,eq=contrast=1.12:saturation=1.22,format=yuv420p",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-an", out_mp4
+                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                print(f"Real AI video clip ready for scene {scene_idx + 1}!")
+                return True
+            except Exception as e:
+                print(f"HF Video ({mdl}) fallback note:", e)
+    return False
+
+
 def download_cinematic_image(prompt, out_jpg):
     clean_prompt = urllib.parse.quote(
-        f"{prompt}, 3D animated cinema movie frame, stylized Unreal Engine 5 art, "
+        f"{prompt}, 3D animated cinema movie frame, Unreal Engine 5 stylized art, "
         "expressive character emotion, dramatic rim lighting, atmospheric mist, vertical 9:16, no text, no watermark"
     )
     headers = {
@@ -221,8 +261,25 @@ def download_cinematic_image(prompt, out_jpg):
     return False
 
 
+def render_vertical_vfx(img_path, duration, out_mp4, scene_idx=0):
+    frames = int(duration * 25)
+    effects = [
+        f"zoompan=z='min(zoom+0.004,1.40)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='1.30':x='if(eq(on,1),0,min(x+3.5,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='1.30':x='if(eq(on,1),iw-iw/zoom,max(x-3.5,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+        f"zoompan=z='max(1.40-0.004*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
+    ]
+    motion = effects[scene_idx % len(effects)]
+    vfx_filter = f"scale=1440:2560,{motion},eq=contrast=1.14:saturation=1.26,fade=t=in:st=0:d=0.10,format=yuv420p"
+    cmd = [
+        "ffmpeg", "-y", "-loop", "1", "-i", img_path,
+        "-vf", vfx_filter, "-t", str(duration),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-an", out_mp4
+    ]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
 def get_cinematic_bgm(bgm_path, whoosh_path, boom_path):
-    # Check if user uploaded a custom bgm.mp3 in repo, else fetch royalty-free cinematic suspense music, else synthesize orchestral pulse
     if os.path.exists("bgm.mp3"):
         subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", "bgm.mp3", "-t", "70", "-c:a", "aac", "-b:a", "128k", bgm_path],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -242,7 +299,7 @@ def get_cinematic_bgm(bgm_path, whoosh_path, boom_path):
                         f.write(r.content)
                     subprocess.run([
                         "ffmpeg", "-y", "-ss", "15", "-i", raw_music, "-t", "70",
-                        "-af", "volume=0.35,afade=t=in:ss=0:d=1",
+                        "-af", "volume=0.32,afade=t=in:ss=0:d=1",
                         "-c:a", "aac", "-b:a", "128k", bgm_path
                     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
                     downloaded = True
@@ -274,24 +331,6 @@ def get_cinematic_bgm(bgm_path, whoosh_path, boom_path):
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
-def render_vertical_vfx(img_path, duration, out_mp4, scene_idx=0):
-    frames = int(duration * 25)
-    effects = [
-        f"zoompan=z='min(zoom+0.0042,1.42)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='1.32':x='if(eq(on,1),0,min(x+4.0,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='1.32':x='if(eq(on,1),iw-iw/zoom,max(x-4.0,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-        f"zoompan=z='max(1.42-0.0042*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
-    ]
-    motion = effects[scene_idx % len(effects)]
-    vfx_filter = f"scale=1440:2560,{motion},eq=contrast=1.15:saturation=1.28,fade=t=in:st=0:d=0.10,format=yuv420p"
-    cmd = [
-        "ffmpeg", "-y", "-loop", "1", "-i", img_path,
-        "-vf", vfx_filter, "-t", str(duration),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-an", out_mp4
-    ]
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-
-
 def main():
     meta_file = "latest_long_meta.json"
     trailer_file = "latest_trailer_short.mp4"
@@ -316,7 +355,7 @@ def main():
     os.makedirs("work_short", exist_ok=True)
     perf_insights = analyze_channel_performance()
     plan = plan_short(perf_insights)
-    print("Building High-Retention Viral Reel Short:", plan["topic"])
+    print("Building AI-Video + Human-Voice Short:", plan["topic"])
 
     bgm_file = "work_short/bgm.m4a"
     whoosh_file = "work_short/whoosh.m4a"
@@ -327,7 +366,8 @@ def main():
     scenes_timeline = []
     current_time = 0.0
     last_good_img = "work_short/last_good.jpg"
-    scenes_list = plan["scenes"][:12]
+    visual_anchor = plan.get("visual_anchor", "3D animated cinema movie style, dramatic lighting, volumetric fog")
+    scenes_list = plan["scenes"][:10]
 
     for idx, sc in enumerate(scenes_list):
         aud_f = f"work_short/aud_{idx}.mp3"
@@ -339,15 +379,10 @@ def main():
         text_line = sc.get("text", sc.get("narration", "")).strip()
         if text_line:
             text_line = text_line[0].upper() + text_line[1:]
-        speaker = sc.get("speaker", "narrator")
-        if idx == 0 and speaker == "narrator":
-            speaker = "villain"
-        elif idx % 3 == 1 and speaker == "narrator":
-            speaker = "hero"
         emotion = sc.get("emotion", "action" if idx == 0 else "suspense")
 
-        asyncio.run(make_dramatic_audio(text_line, speaker, emotion, aud_f))
-        dur = get_duration(aud_f) + 0.12
+        asyncio.run(make_human_audio(text_line, emotion, aud_f))
+        dur = get_duration(aud_f) + 0.14
 
         sfx_to_use = boom_file if (idx == 0 or idx == len(scenes_list) - 1) else whoosh_file
         subprocess.run([
@@ -356,14 +391,17 @@ def main():
             "-map", "[aout]", "-c:a", "aac", "-b:a", "128k", aud_sfx_f
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
-        if download_cinematic_image(sc["visual_desc"], img_f):
-            Image.open(img_f).save(last_good_img, "JPEG")
-        elif os.path.exists(last_good_img):
-            Image.open(last_good_img).save(img_f, "JPEG")
-        else:
-            Image.new("RGB", (720, 1280), (15, 20, 35)).save(img_f, "JPEG")
+        scene_prompt = f"{visual_anchor}. {sc['visual_desc']}"
+        # Try real AI moving video first; fallback to consistent 3D image + VFX
+        if not generate_ai_video_clip(scene_prompt, dur, vid_f, scene_idx=idx):
+            if download_cinematic_image(scene_prompt, img_f):
+                Image.open(img_f).save(last_good_img, "JPEG")
+            elif os.path.exists(last_good_img):
+                Image.open(last_good_img).save(img_f, "JPEG")
+            else:
+                Image.new("RGB", (720, 1280), (15, 20, 35)).save(img_f, "JPEG")
+            render_vertical_vfx(img_f, dur, vid_f, scene_idx=idx)
 
-        render_vertical_vfx(img_f, dur, vid_f, scene_idx=idx)
         subprocess.run([
             "ffmpeg", "-y", "-i", vid_f, "-i", aud_sfx_f,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",

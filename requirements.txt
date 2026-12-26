@@ -3,5 +3,6 @@ google-api-python-client
 google-auth
 google-auth-oauthlib
 edge-tts
-Pillow
 requests
+Pillow
+huggingface_hub
