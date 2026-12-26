@@ -9,7 +9,7 @@ from io import BytesIO
 from datetime import datetime, timedelta, timezone
 import requests
 import edge_tts
-from PIL import Image, ImageDraw, ImageFont, ImageEnhance
+from PIL import Image, ImageDraw, ImageFont
 from google import genai
 from google.genai import types
 from google.oauth2.credentials import Credentials
@@ -30,14 +30,16 @@ creds = Credentials(
 youtube = build("youtube", "v3", credentials=creds)
 
 HISTORY_FILE = "uploaded_topics.json"
+CHECKPOINT_FILE = "work/checkpoint.json"
+
 if os.path.exists(HISTORY_FILE):
     with open(HISTORY_FILE, "r", encoding="utf-8") as f:
         past_topics = json.load(f)
 else:
-    past_topics = list()
+    past_topics = []
 
 
-def call_gemini_with_retry(prompt, use_json=True, max_retries=6):
+def call_gemini_with_retry(prompt, use_json=True, max_retries=5):
     for attempt in range(max_retries):
         try:
             config = types.GenerateContentConfig(response_mime_type="application/json") if use_json else None
@@ -59,111 +61,96 @@ def analyze_channel_performance():
         ch_res = youtube.channels().list(part="contentDetails,snippet", mine=True).execute()
         uploads_id = ch_res["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
         pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=20).execute()
-        items = pl_res.get("items", list())
+        items = pl_res.get("items", [])
         vid_ids = [it["snippet"]["resourceId"]["videoId"] for it in items if "resourceId" in it["snippet"]]
 
-        stats_list = list()
+        stats_list = []
         if vid_ids:
             v_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
-            for v in v_res.get("items", list()):
+            for v in v_res.get("items", []):
                 st = v.get("statistics", {})
-                views = int(st.get("viewCount", 0))
-                likes = int(st.get("likeCount", 0))
                 stats_list.append({
                     "title": v["snippet"]["title"],
-                    "views": views,
-                    "likes": likes
+                    "views": int(st.get("viewCount", 0)),
+                    "likes": int(st.get("likeCount", 0))
                 })
         stats_list.sort(key=lambda x: x["views"], reverse=True)
         recent_titles = [it["snippet"]["title"] for it in items]
-        top_performers = stats_list[:5]
-        low_performers = stats_list[-3:] if len(stats_list) > 5 else list()
-        return recent_titles, top_performers, low_performers
+        return recent_titles, stats_list[:5], (stats_list[-3:] if len(stats_list) > 5 else [])
     except Exception as e:
         print("Channel analytics note:", e)
-        return list(), list(), list()
+        return [], [], []
 
 
-def plan_documentary(recent_titles, top_performers, low_performers, num_chapters):
+def plan_movie_documentary(recent_titles, top_performers, low_performers, num_chapters):
     approx_hours = round((num_chapters * 4.8) / 60, 1)
     prompt = (
-        f"You are a Hollywood thriller trailer director and viral YouTube documentary strategist (like LEMMiNO, MagnatesMedia, Kurzgesagt).\n"
+        "You are an Academy-Award-level English 3D cinematic documentary movie director and YouTube retention strategist.\n"
         f"Recent channel videos: {recent_titles}\n"
         f"Already covered topics (DO NOT REPEAT): {past_topics}\n"
-        f"Highest Performing Videos: {top_performers}\n\n"
-        f"Pick ONE massive, multi-layered historical mystery, lost civilization, or geopolitical thriller that genuinely has enough real events, characters, conspiracies, and scientific investigations to fill a {approx_hours}-hour ({num_chapters} chapters) documentary WITHOUT repeating facts.\n"
-        f"Divide the {num_chapters} chapters into 4 distinct cinematic ACTS:\n"
-        f"- Act 1 (First 25%): The Cold Open & The Core Mystery\n"
-        f"- Act 2 (Next 25%): Deep Historical Context, Betrayals & Rival Empires\n"
-        f"- Act 3 (Next 25%): Forgotten Clues, Eyewitnesses & Cover-ups\n"
-        f"- Act 4 (Final 25%): Modern Science, DNA/Satellite Evidence & Shocking Theories\n"
-        f"CRITICAL FOR THUMBNAIL: 'thumb_prompt' MUST describe a dramatic close-up of ONE shocked/mysterious main character or glowing ancient artifact on the LEFT/CENTER, dark moody background on the RIGHT, movie poster lighting, high contrast, vibrant colors, NO TEXT.\n"
-        f"Return ONLY valid JSON:\n"
+        f"Highest Performing Videos: {top_performers}\n"
+        f"Lowest Performing Videos: {low_performers}\n\n"
+        f"Pick ONE colossal, suspenseful historical, ancient mystery, or geopolitical epic for a {approx_hours}-hour ({num_chapters}-chapter) 4-ACT MOVIE DOCUMENTARY.\n"
+        "Structure the chapters across 4 dramatic cinema acts:\n"
+        "- Act 1 (Chapters 1-10): The Cold Open & The Hidden Spark\n"
+        "- Act 2 (Chapters 11-22): Escalation, Betrayal & Secret Alliances\n"
+        "- Act 3 (Chapters 23-34): The Darkest Hour & Cataclysm\n"
+        "- Act 4 (Chapters 35+): The Shocking Truth & Immortal Legacy\n"
+        "Return ONLY valid JSON:\n"
         "{\n"
         '  "topic": "Epic Topic Name",\n'
-        '  "yt_title": "High-CTR Curiosity-Gap English YouTube Title",\n'
-        '  "thumb_text_top": "2-3 HOOK WORDS",\n'
-        '  "thumb_text_bottom": "2-3 SHOCK WORDS",\n'
-        '  "thumb_prompt": "Cinematic 2D graphic novel movie poster art, dramatic lighting, close up of mysterious figure...",\n'
-        '  "yt_description": "Detailed SEO description in English",\n'
-        '  "pinned_question": "An intriguing English question about this story to spark viewer comments",\n'
-        '  "chapters": ["Chapter 1: ...", "Chapter 2: ..."]\n'
+        '  "yt_title": "High-CTR Curiosity-Gap English Movie Title",\n'
+        '  "thumb_text": "3-4 WORDS IN CAPS",\n'
+        '  "thumb_prompt": "IMAX 3D cinematic movie poster art without text, colossal scale, dramatic lighting, volumetric fog, 16:9",\n'
+        '  "yt_description": "Compelling movie synopsis in English (chapters will be appended automatically)",\n'
+        '  "pinned_question": "Thought-provoking question about this movie to spark debate in comments",\n'
+        '  "chapters": ["Act I - Chapter 1: Title", "Act I - Chapter 2: Title"]\n'
         "}\n"
-        f"Generate all {num_chapters} unique, chronological chapter titles."
+        f"Generate all {num_chapters} thrilling chapter titles."
     )
-    for _ in range(4):
-        try:
-            raw = call_gemini_with_retry(prompt, use_json=True)
-            data = json.loads(raw)
-            if len(data.get("chapters", list())) >= 30:
-                return data
-        except Exception as e:
-            print("Plan parse retry:", e)
-    raise RuntimeError("Failed to plan mega-documentary")
+    for _ in range(3):
+        raw = call_gemini_with_retry(prompt, use_json=True)
+        data = json.loads(raw)
+        if len(data.get("chapters", [])) >= 20:
+            return data
+    raise RuntimeError("Failed to plan movie documentary")
 
 
-def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters, story_so_far):
-    pacing_rule = (
-        "MOVIE TRAILER RETENTION RULES:\n"
-        "- Split into 24 FAST-PACED micro-scenes (~26 words per scene, 9-11 seconds each) so visuals change constantly and viewers never get bored.\n"
-        "- NEVER repeat facts, dates, or events already covered in 'Story Covered So Far'. Advance the plot with new twists, characters, and evidence.\n"
-        "- Use punchy, dramatic thriller narration. Write abbreviations in full (miles instead of mi, B.C. instead of BC) and spell tricky names phonetically so TTS pronounces them accurately.\n"
-    )
+def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters):
+    hook_instruction = ""
     if ch_num == 1:
-        hook_instruction = "START WITH A 45-SECOND HOLLYWOOD TRAILER COLD OPEN: Drop the viewer straight into the deadliest climax or shocking discovery before rewinding to how it began."
+        hook_instruction = (
+            "CRITICAL FOR SCENES 1-3: Start with an explosive 60-second IMAX MOVIE TRAILER COLD OPEN! "
+            "Drop the viewer straight into the deadliest clash, darkest betrayal, or shocking climax before rewinding."
+        )
     elif ch_num < total_chapters:
-        hook_instruction = "END SCENE 24 WITH A GRIPPING CLIFFHANGER or unanswered mystery that forces the viewer to keep watching."
-    else:
-        hook_instruction = "END WITH A HAUNTING FINAL TWIST that leaves a lasting impression."
+        hook_instruction = (
+            "CRITICAL FOR SCENE 18: End this chapter with a spine-chilling MOVIE CLIFFHANGER or open loop "
+            "so the viewer cannot stop watching!"
+        )
 
     prompt = (
-        f"Topic: {topic}\n"
+        f"Movie Topic: {topic}\n"
         f"Chapter {ch_num} of {total_chapters}: {chapter_title}\n"
-        f"Story Covered So Far (DO NOT REPEAT THIS): {story_so_far[-1800:]}\n"
         f"{hook_instruction}\n"
-        f"{pacing_rule}\n"
-        "Do NOT use double quotes inside narration text.\n"
-        "Return ONLY valid JSON object:\n"
-        "{\n"
-        '  "chapter_summary": "2-sentence summary of new plot points covered in this chapter",\n'
-        '  "scenes": [\n'
-        '    {"narration": "Short punchy trailer-style narration...", "visual_desc": "Dramatic 2D graphic novel scene, dynamic camera angle, cinematic shadows, vibrant colors, 16:9"}\n'
-        "  ]\n"
-        "}"
+        "Write an intense, fast-paced, cinema-style English movie script (~650 words, ~4.8 mins spoken) split into 18 dynamic visual scenes.\n"
+        "Mix 'narrator' with expressive 'hero' and 'villain' character dialogues so it plays like a real movie, never repetitive.\n"
+        "Write out all abbreviations in full words (write miles instead of mi, B.C. instead of BC). Do NOT use double quotes inside text.\n"
+        "Return ONLY valid JSON list of 18 objects:\n"
+        '[{"speaker": "narrator", "text": "Dramatic cinema line...", "visual_desc": "IMAX 3D animated movie frame, colossal scale, dramatic rim lighting, atmospheric mist, photorealistic textures, 16:9"}]'
     )
-    for _ in range(4):
-        try:
-            raw = call_gemini_with_retry(prompt, use_json=True)
-            parsed = json.loads(raw)
-            if "scenes" in parsed and len(parsed["scenes"]) >= 12:
-                return parsed["scenes"], parsed.get("chapter_summary", chapter_title)
-        except Exception as e:
-            print(f"Scene JSON retry on ch {ch_num}:", e)
-    raise RuntimeError(f"Failed scenes for chapter {ch_num}")
+    raw = call_gemini_with_retry(prompt, use_json=True)
+    return json.loads(raw)
 
 
-async def make_audio(text, out_mp3):
-    communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="+6%")
+async def make_expressive_audio(text, speaker, out_mp3):
+    voice_map = {
+        "narrator": ("en-US-ChristopherNeural", "+2%", "+0Hz"),
+        "hero": ("en-US-GuyNeural", "+3%", "+4Hz"),
+        "villain": ("en-US-EricNeural", "+0%", "-7Hz"),
+    }
+    voice, rate, pitch = voice_map.get(speaker, ("en-US-ChristopherNeural", "+2%", "+0Hz"))
+    communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
     await communicate.save(out_mp3)
 
 
@@ -175,48 +162,45 @@ def get_duration(file_path):
     return float(subprocess.check_output(cmd).decode().strip())
 
 
-def format_timestamp(seconds):
-    total_sec = int(seconds)
-    hrs = total_sec // 3600
-    mins = (total_sec % 3600) // 60
-    secs = total_sec % 60
+def format_yt_timestamp(seconds):
+    hrs = int(seconds // 3600)
+    mins = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
     if hrs > 0:
-        return f"{hrs}:{mins:02d}:{secs:02d}"
-    return f"{mins}:{secs:02d}"
+        return f"{hrs:02d}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
 
 
-def create_cinematic_bgm(bgm_path):
-    print("Generating cinematic dark-thriller BGM...")
-    filter_complex = (
-        "sine=f=55:d=18000[s1];"
-        "sine=f=82.41:d=18000[s2];"
-        "sine=f=110:d=18000,tremolo=f=0.4:d=0.7[s3];"
-        "[s1][s2][s3]amix=inputs=3:weights=1.0 0.6 0.4,lowpass=f=180,aecho=0.8:0.9:120:0.5,volume=0.14[out]"
-    )
-    cmd = [
-        "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
-        "-filter_complex", filter_complex, "-map", "[out]",
-        "-t", "18000", "-c:a", "aac", "-b:a", "96k", bgm_path
-    ]
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+def create_sound_design(bgm_path, whoosh_path):
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "lavfi",
+        "-i", "anoisesrc=d=18000:c=pink:r=44100:a=0.05",
+        "-af", "lowpass=f=185,aecho=0.8:0.88:70:0.45,volume=0.45",
+        "-c:a", "aac", "-b:a", "96k", bgm_path
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "lavfi",
+        "-i", "anoisesrc=d=0.4:c=brown:r=44100:a=0.3",
+        "-af", "afade=t=in:ss=0:d=0.06,afade=t=out:st=0.14:d=0.26,lowpass=f=400",
+        "-c:a", "aac", "-b:a", "96k", whoosh_path
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
-def download_cartoon_image(prompt, out_jpg):
+def download_cinematic_image(prompt, out_jpg):
     clean_prompt = urllib.parse.quote(
-        f"{prompt}, 2D graphic novel animation style, dramatic chiaroscuro lighting, "
-        "expressive characters, rich vibrant colors, clean bold outlines, widescreen 16:9, no text"
+        f"{prompt}, IMAX 3D cinematic movie still, Unreal Engine 5 hyper-detailed render, "
+        "dramatic rim lighting, volumetric fog, epic scale, widescreen 16:9, no text, no watermark"
     )
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     }
-    base_host = "https://image.pollinations.ai/prompt/"
-
     models = ["flux", "turbo", "flux"]
     for attempt, mdl in enumerate(models):
         try:
             seed = random.randint(1, 9999999)
-            url = base_host + clean_prompt + f"?width=1280&height=720&model={mdl}&nologo=true&seed={seed}"
-            r = requests.get(url, headers=headers, timeout=50)
+            url = f"https://image.pollinations.ai/prompt/{clean_prompt}?width=1280&height=720&model={mdl}&nologo=true&seed={seed}"
+            r = requests.get(url, headers=headers, timeout=55)
             if r.status_code == 200 and len(r.content) > 5000 and "image" in r.headers.get("Content-Type", ""):
                 img = Image.open(BytesIO(r.content)).convert("RGB")
                 img = img.resize((1280, 720), Image.Resampling.LANCZOS)
@@ -225,94 +209,56 @@ def download_cartoon_image(prompt, out_jpg):
         except Exception as e:
             print(f"Pollinations ({mdl}) retry {attempt + 1}:", e)
         time.sleep(3)
-
-    try:
-        seed = random.randint(1, 9999999)
-        url = base_host + clean_prompt + f"?width=1280&height=720&nologo=true&seed={seed}"
-        r = requests.get(url, headers=headers, timeout=50)
-        if r.status_code == 200 and len(r.content) > 5000:
-            img = Image.open(BytesIO(r.content)).convert("RGB")
-            img = img.resize((1280, 720), Image.Resampling.LANCZOS)
-            img.save(out_jpg, "JPEG", quality=92)
-            return True
-    except Exception as e:
-        print("Default endpoint note:", e)
-
     return False
 
 
 def generate_thumbnail(plan, out_thumb):
     raw_img = "work/raw_thumb.jpg"
-    if download_cartoon_image(plan["thumb_prompt"], raw_img):
+    if download_cinematic_image(plan["thumb_prompt"], raw_img):
         img = Image.open(raw_img).convert("RGBA").resize((1280, 720))
     else:
         img = Image.new("RGBA", (1280, 720), (15, 20, 35, 255))
 
-    rgb_temp = img.convert("RGB")
-    rgb_temp = ImageEnhance.Contrast(rgb_temp).enhance(1.30)
-    rgb_temp = ImageEnhance.Color(rgb_temp).enhance(1.35)
-    img = rgb_temp.convert("RGBA")
-
-    gradient = Image.new("RGBA", (1280, 720), (0, 0, 0, 0))
-    g_draw = ImageDraw.Draw(gradient)
-    for y in range(720):
-        alpha_y = int(max(0, (y - 340) / 380) * 215)
-        g_draw.line([(0, y), (1280, y)], fill=(5, 5, 10, alpha_y))
-    for x in range(650):
-        alpha_x = int(((650 - x) / 650) * 140)
-        g_draw.line([(x, 0), (x, 720)], fill=(5, 5, 10, alpha_x))
-
-    img = Image.alpha_composite(img, gradient)
-
-    border = Image.new("RGBA", (1280, 720), (0, 0, 0, 0))
-    b_draw = ImageDraw.Draw(border)
-    b_draw.rectangle([(0, 0), (1279, 719)], outline=(220, 20, 40, 220), width=10)
-    img = Image.alpha_composite(img, border).convert("RGB")
+    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    draw.rectangle([(0, 515), (1280, 720)], fill=(0, 0, 0, 205))
+    img = Image.alpha_composite(img, overlay).convert("RGB")
 
     draw = ImageDraw.Draw(img)
     try:
-        font_big = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 84)
-        font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 64)
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 78)
     except Exception:
-        font_big = ImageFont.load_default()
-        font_sub = ImageFont.load_default()
+        font = ImageFont.load_default()
 
-    top_txt = plan.get("thumb_text_top", "THEY VANISHED").upper()
-    bot_txt = plan.get("thumb_text_bottom", "WITHOUT A TRACE").upper()
-
-    def draw_stroked_text(pos, text, font, fill_color):
-        x, y = pos
-        for dx in range(-5, 6):
-            for dy in range(-5, 6):
-                draw.text((x + dx, y + dy), text, font=font, fill=(0, 0, 0))
-        draw.text((x, y), text, font=font, fill=fill_color)
-
-    draw_stroked_text((55, 480), top_txt, font_sub, (255, 255, 255))
-    draw_stroked_text((55, 560), bot_txt, font_big, (255, 210, 0))
-
+    text = plan.get("thumb_text", "THE UNTOLD EPIC").upper()
+    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+    text_width = right - left
+    x = max(40, (1280 - text_width) // 2)
+    draw.text((x + 4, 580), text, font=font, fill=(0, 0, 0))
+    draw.text((x, 576), text, font=font, fill=(255, 215, 0))
     img.save(out_thumb, "JPEG", quality=95)
 
 
-def render_cartoon_vfx(img_path, duration, out_mp4, scene_idx=0):
+def render_cinematic_vfx(img_path, duration, out_mp4, scene_idx=0):
     frames = int(duration * 25)
     effects = [
-        f"zoompan=z='min(zoom+0.0028,1.38)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='1.26':x='if(eq(on,1),0,min(x+2.4,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='1.26':x='if(eq(on,1),iw-iw/zoom,max(x-2.4,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='max(1.38-0.0028*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='min(zoom+0.0022,1.35)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='1.24':x='if(eq(on,1),0,min(x+1.8,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='1.24':x='if(eq(on,1),iw-iw/zoom,max(x-1.8,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='max(1.35-0.0022*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
     ]
     motion = effects[scene_idx % len(effects)]
-    vfx_filter = f"scale=1920:1080,{motion},eq=contrast=1.10:saturation=1.24,format=yuv420p"
+    vfx_filter = f"scale=1920:1080,{motion},eq=contrast=1.12:saturation=1.24,format=yuv420p"
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-i", img_path,
         "-vf", vfx_filter, "-t", str(duration),
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-an", out_mp4
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out_mp4
     ]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
 def create_trailer_short(final_video, out_short):
-    print("Extracting 50s vertical trailer Short from Cold Open...")
+    print("Extracting 50s vertical Movie Trailer Short from Cold Open...")
     vf_filter = (
         "split[original][copy];"
         "[copy]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:10[bg];"
@@ -322,7 +268,7 @@ def create_trailer_short(final_video, out_short):
     subprocess.run([
         "ffmpeg", "-y", "-ss", "00:00:02", "-i", final_video,
         "-t", "50", "-filter_complex", vf_filter,
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
         "-c:a", "aac", "-b:a", "128k", out_short
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
@@ -341,9 +287,7 @@ def post_engagement_comment(video_id, question_text):
             "snippet": {
                 "videoId": video_id,
                 "topLevelComment": {
-                    "snippet": {
-                        "textOriginal": question_text
-                    }
+                    "snippet": {"textOriginal": question_text}
                 }
             }
         }
@@ -353,18 +297,19 @@ def post_engagement_comment(video_id, question_text):
         print("Comment note:", e)
 
 
-def upload_and_save(final_video, thumb_path, plan, chapters_text):
+def upload_and_save(final_video, thumb_path, plan, chapter_timestamps):
     publish_time = get_global_prime_schedule()
-    full_desc = (
+    chapters_block = "\n".join(chapter_timestamps)
+    full_description = (
         f"{plan['yt_description']}\n\n"
-        f"CHAPTERS:\n{chapters_text}\n\n"
-        "#HistoryDocumentary #FullMovie #WorldHistory #Mystery"
+        f"MOVIE CHAPTERS:\n{chapters_block}\n\n"
+        "#HistoryDocumentary #CinematicHistory #WorldHistory #AncientMystery #FullMovie"
     )
     body = {
         "snippet": {
             "title": plan["yt_title"][:95],
-            "description": full_desc[:4900],
-            "tags": ["history documentary", "full movie documentary", "world history", "ancient mystery", "historical thriller"],
+            "description": full_description[:4900],
+            "tags": ["history documentary", "cinematic history", "world history", "ancient mystery", "full documentary movie"],
             "categoryId": "27",
             "defaultLanguage": "en",
             "defaultAudioLanguage": "en"
@@ -372,8 +317,7 @@ def upload_and_save(final_video, thumb_path, plan, chapters_text):
         "status": {
             "privacyStatus": "private",
             "publishAt": publish_time,
-            "selfDeclaredMadeForKids": False,
-            "containsSyntheticMedia": True
+            "selfDeclaredMadeForKids": False
         }
     }
     media = MediaFileUpload(final_video, chunksize=1024 * 1024 * 5, resumable=True)
@@ -390,7 +334,7 @@ def upload_and_save(final_video, thumb_path, plan, chapters_text):
     except Exception as e:
         print("Thumbnail upload note:", e)
 
-    q_text = plan.get("pinned_question", "What shocked you the most about this story? Share your thoughts below!")
+    q_text = plan.get("pinned_question", "What shocked you the most in this movie? Share your thoughts below!")
     post_engagement_comment(vid_id, q_text)
 
     past_topics.append(plan["topic"])
@@ -410,80 +354,98 @@ def upload_and_save(final_video, thumb_path, plan, chapters_text):
 
 def main():
     os.makedirs("work", exist_ok=True)
-    plan_file = "work/current_plan.json"
+    recent, top_perf, low_perf = analyze_channel_performance()
 
-    if os.path.exists(plan_file):
-        with open(plan_file, "r", encoding="utf-8") as f:
-            plan = json.load(f)
-        print(f"Resuming saved plan: {plan['topic']}")
+    if os.path.exists(CHECKPOINT_FILE):
+        with open(CHECKPOINT_FILE, "r", encoding="utf-8") as f:
+            state = json.load(f)
+        plan = state["plan"]
+        completed_chapters = state["completed_chapters"]
+        chapter_timestamps = state["chapter_timestamps"]
+        elapsed_seconds = state["elapsed_seconds"]
+        print(f"Resuming Movie Documentary from Checkpoint: {plan['topic']} ({len(completed_chapters)} chapters done)")
     else:
-        recent, top_perf, low_perf = analyze_channel_performance()
-        chapter_options = (40, 44, 48)
-        num_chapters = random.choice(chapter_options)
-        plan = plan_documentary(recent, top_perf, low_perf, num_chapters)
-        with open(plan_file, "w", encoding="utf-8") as f:
-            json.dump(plan, f, ensure_ascii=False, indent=2)
+        num_chapters = random.choice((40, 42, 44))
+        plan = plan_movie_documentary(recent, top_perf, low_perf, num_chapters)
+        completed_chapters = []
+        chapter_timestamps = []
+        elapsed_seconds = 0.0
+        with open(CHECKPOINT_FILE, "w", encoding="utf-8") as f:
+            json.dump({
+                "plan": plan,
+                "completed_chapters": completed_chapters,
+                "chapter_timestamps": chapter_timestamps,
+                "elapsed_seconds": elapsed_seconds
+            }, f, ensure_ascii=False, indent=2)
 
     chapters = plan["chapters"]
     total_ch = len(chapters)
-    print(f"Building Mega-Documentary: {plan['topic']} ({total_ch} Chapters)")
+    print(f"Building 3D Cinematic Movie: {plan['topic']} ({total_ch} Chapters)")
 
     thumb_file = "work/thumbnail.jpg"
     if not os.path.exists(thumb_file):
         generate_thumbnail(plan, thumb_file)
 
     bgm_file = "work/bgm.m4a"
-    if not os.path.exists(bgm_file):
-        create_cinematic_bgm(bgm_file)
+    whoosh_file = "work/whoosh.m4a"
+    if not os.path.exists(bgm_file) or not os.path.exists(whoosh_file):
+        create_sound_design(bgm_file, whoosh_file)
 
-    chapter_videos = list()
-    timestamp_lines = list()
-    cumulative_seconds = 0.0
     last_good_img = "work/last_good.jpg"
-    story_so_far = "Introduction not started yet."
-
     for ch_idx, ch_title in enumerate(chapters, 1):
         ch_mp4 = f"work/chapter_{ch_idx}.mp4"
-        if os.path.exists(ch_mp4) and os.path.getsize(ch_mp4) > 10000:
-            print(f"Chapter {ch_idx}/{total_ch} already rendered, skipping...")
-            timestamp_lines.append(f"{format_timestamp(cumulative_seconds)} {ch_title}")
-            cumulative_seconds += get_duration(ch_mp4)
-            chapter_videos.append(ch_mp4)
-            story_so_far += f" | Ch {ch_idx}: {ch_title}"
+        if ch_mp4 in completed_chapters and os.path.exists(ch_mp4):
             continue
 
         print(f"Building Chapter {ch_idx}/{total_ch}: {ch_title}")
-        scenes, ch_summary = generate_chapter_scenes(plan["topic"], ch_title, ch_idx, total_ch, story_so_far)
-        story_so_far += f" | Ch {ch_idx}: {ch_summary}"
+        scenes = generate_chapter_scenes(plan["topic"], ch_title, ch_idx, total_ch)
+        scene_files = []
+        chapter_duration = 0.0
 
-        scene_files = list()
         for s_idx, sc in enumerate(scenes):
             aud_f = f"work/aud_{s_idx}.mp3"
+            aud_sfx_f = f"work/aud_sfx_{s_idx}.m4a"
             vid_only = f"work/vid_{s_idx}.mp4"
             clp_f = f"work/clp_{s_idx}.mp4"
             img_f = f"work/img_{s_idx}.jpg"
 
-            asyncio.run(make_audio(sc["narration"], aud_f))
-            dur = get_duration(aud_f) + 0.15
+            text_line = sc.get("text", sc.get("narration", ""))
+            speaker = sc.get("speaker", "narrator")
+            asyncio.run(make_expressive_audio(text_line, speaker, aud_f))
+            dur = get_duration(aud_f) + 0.25
 
-            if download_cartoon_image(sc["visual_desc"], img_f):
+            if s_idx % 3 == 0:
+                subprocess.run([
+                    "ffmpeg", "-y", "-i", aud_f, "-i", whoosh_file,
+                    "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=first[aout]",
+                    "-map", "[aout]", "-c:a", "aac", "-b:a", "128k", aud_sfx_f
+                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            else:
+                subprocess.run([
+                    "ffmpeg", "-y", "-i", aud_f, "-c:a", "aac", "-b:a", "128k", aud_sfx_f
+                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+            if download_cinematic_image(sc["visual_desc"], img_f):
                 Image.open(img_f).save(last_good_img, "JPEG")
             elif os.path.exists(last_good_img):
                 Image.open(last_good_img).save(img_f, "JPEG")
             else:
-                Image.new("RGB", (1280, 720), (20, 25, 45)).save(img_f, "JPEG")
+                Image.new("RGB", (1280, 720), (15, 20, 35)).save(img_f, "JPEG")
 
-            render_cartoon_vfx(img_f, dur, vid_only, scene_idx=s_idx)
+            render_cinematic_vfx(img_f, dur, vid_only, scene_idx=s_idx)
             os.remove(img_f)
 
             subprocess.run([
-                "ffmpeg", "-y", "-i", vid_only, "-i", aud_f,
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+                "ffmpeg", "-y", "-i", vid_only, "-i", aud_sfx_f,
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                 "-c:a", "aac", "-b:a", "128k", "-shortest", clp_f
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
             scene_files.append(clp_f)
+            chapter_duration += dur
             os.remove(vid_only)
             os.remove(aud_f)
+            os.remove(aud_sfx_f)
 
         if not scene_files:
             continue
@@ -494,15 +456,24 @@ def main():
                 f.write(f"file '{os.path.abspath(sf)}'\n")
         subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-c", "copy", ch_mp4], check=True)
 
-        timestamp_lines.append(f"{format_timestamp(cumulative_seconds)} {ch_title}")
-        cumulative_seconds += get_duration(ch_mp4)
-        chapter_videos.append(ch_mp4)
-
         for sf in scene_files:
             os.remove(sf)
 
+        ts_label = format_yt_timestamp(elapsed_seconds)
+        chapter_timestamps.append(f"{ts_label} {ch_title}")
+        elapsed_seconds += chapter_duration
+        completed_chapters.append(ch_mp4)
+
+        with open(CHECKPOINT_FILE, "w", encoding="utf-8") as f:
+            json.dump({
+                "plan": plan,
+                "completed_chapters": completed_chapters,
+                "chapter_timestamps": chapter_timestamps,
+                "elapsed_seconds": elapsed_seconds
+            }, f, ensure_ascii=False, indent=2)
+
     with open("work/final_list.txt", "w") as f:
-        for cv in chapter_videos:
+        for cv in completed_chapters:
             f.write(f"file '{os.path.abspath(cv)}'\n")
     merged_video = "work/merged_raw.mp4"
     subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "work/final_list.txt", "-c", "copy", merged_video], check=True)
@@ -510,16 +481,17 @@ def main():
     final_video = "final_documentary.mp4"
     subprocess.run([
         "ffmpeg", "-y", "-i", merged_video, "-i", bgm_file,
-        "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+        "-filter_complex",
+        "[1:a][0:a]sidechaincompress=threshold=0.02:ratio=6:attack=50:release=300[ducked];"
+        "[0:a][ducked]amix=inputs=2:duration=first[aout]",
         "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", final_video
     ], check=True)
 
     create_trailer_short(final_video, "latest_trailer_short.mp4")
-    chapters_text = "\n".join(timestamp_lines)
-    upload_and_save(final_video, thumb_file, plan, chapters_text)
+    upload_and_save(final_video, thumb_file, plan, chapter_timestamps)
 
-    if os.path.exists(plan_file):
-        os.remove(plan_file)
+    if os.path.exists(CHECKPOINT_FILE):
+        os.remove(CHECKPOINT_FILE)
 
 
 if __name__ == "__main__":
