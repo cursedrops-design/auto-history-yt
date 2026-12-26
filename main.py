@@ -10,6 +10,7 @@ import requests
 import edge_tts
 from PIL import Image, ImageDraw, ImageFont
 from google import genai
+from google.genai import types
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
@@ -34,6 +35,7 @@ if os.path.exists(HISTORY_FILE):
 else:
     past_topics = list()
 
+
 def analyze_channel():
     try:
         ch_res = youtube.channels().list(part="contentDetails,snippet", mine=True).execute()
@@ -44,28 +46,29 @@ def analyze_channel():
         print("Channel read note:", e)
         return list()
 
-from google.genai import types
 
-def plan_documentary(recent_titles):
+def plan_documentary(recent_titles, num_chapters):
+    approx_hours = round((num_chapters * 4.8) / 60, 1)
     prompt = f"""
-    You are a viral global English documentary creator (like MagnatesMedia, Lemmino, Kurzgesagt).
+    You are a viral global English movie-style documentary director (like MagnatesMedia, Lemmino, Dan Carlin).
     Recent channel videos: {recent_titles}
     Already covered topics (DO NOT REPEAT): {past_topics}
     
-    Pick ONE gripping historical, geopolitical, or mystery topic for a 1-hour (12 chapters) worldwide English documentary.
+    Pick ONE epic, suspenseful historical, geopolitical, or mystery topic for a {approx_hours}-hour ({num_chapters} chapters) worldwide English documentary.
+    Structure the chapters like a thrilling cinema screenplay so viewers stay hooked from start to finish.
     Return ONLY valid JSON:
     {{
         "topic": "Topic name",
         "yt_title": "High-CTR Curiosity-Gap English YouTube Title",
         "thumb_text": "3-4 WORDS IN CAPS FOR THUMBNAIL",
-        "thumb_prompt": "Dramatic cinematic YouTube thumbnail art without text, high contrast, glowing rim light, 16:9",
-        "yt_description": "Detailed SEO description in English",
+        "thumb_prompt": "Dramatic cinematic movie poster art without text, high contrast, glowing rim light, 16:9",
+        "yt_description": "Detailed SEO description in English with chapters overview",
         "chapters": [
-            "Chapter 1 title", "Chapter 2 title", "Chapter 3 title", "Chapter 4 title",
-            "Chapter 5 title", "Chapter 6 title", "Chapter 7 title", "Chapter 8 title",
-            "Chapter 9 title", "Chapter 10 title", "Chapter 11 title", "Chapter 12 title"
+            "Chapter 1: The Cold Open & The Spark",
+            "Chapter 2 title"
         ]
     }}
+    Generate exactly {num_chapters} thrilling chapter titles inside the chapters list.
     """
     for _ in range(3):
         try:
@@ -74,17 +77,33 @@ def plan_documentary(recent_titles):
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json")
             )
-            return json.loads(res.text)
+            data = json.loads(res.text)
+            if len(data.get("chapters", list())) >= 10:
+                return data
         except Exception as e:
             print("Retrying plan:", e)
             time.sleep(2)
     raise RuntimeError("Failed to plan documentary")
 
-def generate_chapter_scenes(topic, chapter_title, ch_num):
+
+def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters):
+    hook_instruction = ""
+    if ch_num == 1:
+        hook_instruction = """
+        CRITICAL FOR SCENE 1 & 2: Start with a high-tension, dramatic 45-second MOVIE TRAILER COLD OPEN!
+        Drop the viewer right into the deadliest battle, darkest secret, or shocking climax before rewinding to how it all began.
+        """
+    elif ch_num < total_chapters:
+        hook_instruction = """
+        CRITICAL FOR THE FINAL SCENE (SCENE 15): End this chapter with a gripping MOVIE-STYLE CLIFFHANGER or unanswered mystery that forces the viewer to keep watching the next chapter!
+        """
+
     prompt = f"""
     Topic: {topic}
-    Chapter {ch_num}: {chapter_title}
-    Write an engaging, storytelling English narration (~600 words, ~4.5 mins spoken) split into 15 scenes.
+    Chapter {ch_num} of {total_chapters}: {chapter_title}
+    {hook_instruction}
+    Write an immersive, thriller-paced, cinematic English narration (~650 words, ~4.8 mins spoken) split into 15 scenes.
+    Keep the tone intense, mysterious, and engaging—like a blockbuster historical thriller—never boring or textbook-like.
     Do NOT use double quotes inside narration text.
     For each scene, choose type:
     - "motion": for timelines, battles, strategy, maps, numbers
@@ -93,14 +112,14 @@ def generate_chapter_scenes(topic, chapter_title, ch_num):
     Return ONLY valid JSON list:
     [
         {{
-            "type": "motion",
-            "narration": "English storytelling narration...",
-            "visual_desc": "Timeline 1945 with glowing flight path map and radar sweep"
+            "type": "cinematic",
+            "narration": "English thriller storytelling narration...",
+            "visual_desc": "Dramatic wide shot of ancient fortress burning under storm clouds, cinematic lighting"
         }},
         {{
-            "type": "cinematic",
+            "type": "motion",
             "narration": "English storytelling narration...",
-            "visual_desc": "Five TBM Avenger torpedo bombers flying over calm ocean at sunset, cinematic lighting"
+            "visual_desc": "Tactical battle map with glowing red and gold troop movement arrows"
         }}
     ]
     """
@@ -117,27 +136,34 @@ def generate_chapter_scenes(topic, chapter_title, ch_num):
             time.sleep(2)
     return list()
 
+
 async def make_audio(text, out_mp3):
     communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="-3%")
     await communicate.save(out_mp3)
 
+
 def get_duration(file_path):
-    cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", file_path]
+    cmd = [
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", file_path
+    ]
     return float(subprocess.check_output(cmd).decode().strip())
+
 
 def create_ambient_bgm(bgm_path):
     cmd = [
         "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "anoisesrc=d=3900:c=pink:r=44100:a=0.04",
-        "-af", "lowpass=f=220,aecho=0.8:0.88:60:0.4,volume=0.35",
+        "-i", "anoisesrc=d=15000:c=pink:r=44100:a=0.04",
+        "-af", "lowpass=f=210,aecho=0.8:0.88:60:0.4,volume=0.35",
         "-c:a", "aac", "-b:a", "96k", bgm_path
     ]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
+
 def download_image(prompt, out_jpg):
-    encoded = urllib.parse.quote(prompt + ", epic documentary illustration, layered depth, 4k, dramatic lighting")
+    encoded = urllib.parse.quote(prompt + ", epic movie still, layered depth, 4k, dramatic chiaroscuro lighting")
     base_img_url = "https://image." + "pollinations.ai" + "/prompt/"
-    url = f"{base_img_url}{encoded}?width=1280&height=720&nologo=true&seed={random.randint(1,99999)}"
+    url = f"{base_img_url}{encoded}?width=1280&height=720&nologo=true&seed={random.randint(1, 99999)}"
     for _ in range(3):
         try:
             r = requests.get(url, timeout=45)
@@ -149,24 +175,25 @@ def download_image(prompt, out_jpg):
             time.sleep(2)
     return False
 
+
 def generate_thumbnail(plan, out_thumb):
     raw_img = "work/raw_thumb.jpg"
     if download_image(plan["thumb_prompt"], raw_img):
         img = Image.open(raw_img).convert("RGBA").resize((1280, 720))
     else:
         img = Image.new("RGBA", (1280, 720), (15, 20, 35, 255))
-    
+
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     draw.rectangle([(0, 520), (1280, 720)], fill=(0, 0, 0, 195))
     img = Image.alpha_composite(img, overlay).convert("RGB")
-    
+
     draw = ImageDraw.Draw(img)
     try:
         font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 76)
     except Exception:
         font = ImageFont.load_default()
-        
+
     text = plan.get("thumb_text", "THE UNTOLD STORY").upper()
     bbox = draw.textbbox((0, 0), text, font=font)
     w = bbox[2] - bbox[0]
@@ -174,6 +201,7 @@ def generate_thumbnail(plan, out_thumb):
     draw.text((x + 4, 584), text, font=font, fill=(0, 0, 0))
     draw.text((x, 580), text, font=font, fill=(255, 215, 0))
     img.save(out_thumb, "JPEG", quality=95)
+
 
 def render_manim_animation(visual_desc, duration, out_mp4):
     prompt = f"""
@@ -199,11 +227,15 @@ def render_manim_animation(visual_desc, duration, out_mp4):
                 if file == "AutoScene.mp4":
                     rendered = os.path.join(root, file)
         if os.path.exists(rendered):
-            subprocess.run(["ffmpeg", "-y", "-i", rendered, "-vf", "scale=1280:720", "-t", str(duration), "-an", out_mp4], check=True)
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", rendered, "-vf", "scale=1280:720", "-t", str(duration), "-an", out_mp4],
+                check=True
+            )
             return True
     except Exception as e:
         print("Manim fallback to cinematic:", e)
     return False
+
 
 def render_cinematic_vfx(img_path, duration, out_mp4):
     frames = int(duration * 25)
@@ -215,13 +247,42 @@ def render_cinematic_vfx(img_path, duration, out_mp4):
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out_mp4
     ]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+def create_trailer_short(final_video, out_short):
+    print("Extracting 50s vertical trailer Short from Cold Open...")
+    vf_filter = (
+        "split[original][copy];"
+        "[copy]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:10[bg];"
+        "[original]scale=1080:-2[fg];"
+        "[bg][fg]overlay=(W-w)/2:(H-h)/2"
+    )
+    subprocess.run([
+        "ffmpeg", "-y", "-ss", "00:00:02", "-i", final_video,
+        "-t", "50", "-filter_complex", vf_filter,
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-c:a", "aac", "-b:a", "128k", out_short
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+def get_global_prime_schedule():
+    now_utc = datetime.now(timezone.utc)
+    target = now_utc.replace(hour=14, minute=30, second=0, microsecond=0)
+    if now_utc >= target - timedelta(minutes=15):
+        target += timedelta(days=1)
+    return target.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def upload_and_save(final_video, thumb_path, plan):
-    publish_time = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    publish_time = get_global_prime_schedule()
     body = {
         "snippet": {
             "title": plan["yt_title"][:95],
-            "description": plan["yt_description"] + "\n\n#History #Documentary #WorldHistory",
-            "categoryId": "27"
+            "description": plan["yt_description"] + "\n\n#HistoryDocumentary #FullMovie #WorldHistory #Mystery",
+            "tags": ["history documentary", "full documentary", "world history", "ancient mystery", "historical thriller"],
+            "categoryId": "27",
+            "defaultLanguage": "en",
+            "defaultAudioLanguage": "en"
         },
         "status": {
             "privacyStatus": "private",
@@ -230,13 +291,13 @@ def upload_and_save(final_video, thumb_path, plan):
             "containsSyntheticMedia": True
         }
     }
-    media = MediaFileUpload(final_video, chunksize=1024*1024*5, resumable=True)
+    media = MediaFileUpload(final_video, chunksize=1024 * 1024 * 5, resumable=True)
     req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
     response = None
     while response is None:
         status, response = req.next_chunk()
     vid_id = response["id"]
-    print("Uploaded and Scheduled for +24h! Video ID:", vid_id)
+    print(f"Uploaded and Scheduled for Global Prime Time ({publish_time})! Video ID:", vid_id)
 
     try:
         youtube.thumbnails().set(videoId=vid_id, media_body=MediaFileUpload(thumb_path)).execute()
@@ -248,11 +309,27 @@ def upload_and_save(final_video, thumb_path, plan):
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(past_topics, f, ensure_ascii=False, indent=2)
 
+    latest_meta = {
+        "video_id": vid_id,
+        "topic": plan["topic"],
+        "yt_title": plan["yt_title"],
+        "trailer_used": False,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    with open("latest_long_meta.json", "w", encoding="utf-8") as f:
+        json.dump(latest_meta, f, ensure_ascii=False, indent=2)
+
+
 def main():
     os.makedirs("work", exist_ok=True)
     recent = analyze_channel()
-    plan = plan_documentary(recent)
-    print("Selected English Topic:", plan["topic"])
+
+    chapter_options = (15, 24, 32, 40)
+    num_chapters = random.choice(chapter_options)
+    plan = plan_documentary(recent, num_chapters)
+    chapters = plan["chapters"][:num_chapters]
+    total_ch = len(chapters)
+    print(f"Selected English Movie-Documentary Topic: {plan['topic']} ({total_ch} Chapters)")
 
     thumb_file = "work/thumbnail.jpg"
     generate_thumbnail(plan, thumb_file)
@@ -261,9 +338,9 @@ def main():
     create_ambient_bgm(bgm_file)
 
     chapter_videos = list()
-    for ch_idx, ch_title in enumerate(plan["chapters"], 1):
-        print(f"Building Chapter {ch_idx}/12: {ch_title}")
-        scenes = generate_chapter_scenes(plan["topic"], ch_title, ch_idx)
+    for ch_idx, ch_title in enumerate(chapters, 1):
+        print(f"Building Chapter {ch_idx}/{total_ch}: {ch_title}")
+        scenes = generate_chapter_scenes(plan["topic"], ch_title, ch_idx, total_ch)
         scene_files = list()
         for s_idx, sc in enumerate(scenes):
             aud_f = f"work/aud_{s_idx}.mp3"
@@ -317,6 +394,8 @@ def main():
         "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", final_video
     ], check=True)
 
+    create_trailer_short(final_video, "latest_trailer_short.mp4")
     upload_and_save(final_video, thumb_file, plan)
+
 
 main()
