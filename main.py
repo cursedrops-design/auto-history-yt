@@ -9,6 +9,7 @@ from io import BytesIO
 from datetime import datetime, timedelta, timezone
 import requests
 import edge_tts
+from gtts import gTTS
 from PIL import Image, ImageDraw, ImageFont
 from huggingface_hub import InferenceClient
 from google import genai
@@ -162,21 +163,33 @@ def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters):
 
 
 async def make_human_audio(text, emotion, out_mp3):
+    clean_text = text.strip() or "The mystery only deepened from that moment."
     if emotion == "action":
-        voice = "en-US-AndrewMultilingualNeural"
-        rate = "+6%"
-        pitch = "+1Hz"
+        voices = ["en-US-AndrewMultilingualNeural", "en-US-GuyNeural", "en-GB-RyanNeural", "en-US-ChristopherNeural"]
+        rate, pitch = "+5%", "+1Hz"
     elif emotion == "reveal":
-        voice = "en-US-BrianMultilingualNeural"
-        rate = "+0%"
-        pitch = "-2Hz"
+        voices = ["en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-US-SteffanNeural", "en-US-EricNeural"]
+        rate, pitch = "+0%", "-2Hz"
     else:
-        voice = "en-US-BrianMultilingualNeural"
-        rate = "-3%"
-        pitch = "-3Hz"
+        voices = ["en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-GB-RyanNeural", "en-US-EricNeural"]
+        rate, pitch = "-2%", "-2Hz"
 
-    communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
-    await communicate.save(out_mp3)
+    for attempt in range(8):
+        v = voices[attempt % len(voices)]
+        try:
+            comm = edge_tts.Communicate(clean_text, v, rate=rate, pitch=pitch, max_retries=3, retry_delay=2.0)
+            await comm.save(out_mp3)
+            if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 500:
+                await asyncio.sleep(0.45)
+                return
+        except Exception as e:
+            wait_s = min(2 * (attempt + 1), 12)
+            print(f"TTS retry ({v}, attempt {attempt + 1}): {e} -> waiting {wait_s}s...")
+            await asyncio.sleep(wait_s)
+
+    print("Switching to gTTS fallback for this line...")
+    tts = gTTS(text=clean_text, lang="en", slow=False)
+    tts.save(out_mp3)
 
 
 def get_duration(file_path):
@@ -524,7 +537,6 @@ def main():
                 ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
             scene_prompt = f"{visual_anchor}. {sc['visual_desc']}"
-            # Use real AI moving video for dramatic Cold Open & Chapter Cliffhangers (scenes 0, 1, 19) to preserve free HF quota
             use_ai_video = (s_idx in (0, 1, len(scenes) - 1))
             if not (use_ai_video and generate_ai_video_clip(scene_prompt, dur, vid_only, scene_idx=s_idx)):
                 if download_cinematic_image(scene_prompt, img_f):

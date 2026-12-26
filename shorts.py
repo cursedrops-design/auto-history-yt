@@ -8,6 +8,7 @@ import subprocess
 from io import BytesIO
 import requests
 import edge_tts
+from gtts import gTTS
 from PIL import Image
 from huggingface_hub import InferenceClient
 from google import genai
@@ -138,8 +139,8 @@ def plan_short(perf_insights):
         "STRICT QUALITY RULES:\n"
         "1. BANNED CLICHE TOPICS: NEVER pick King Midas, Titanic, Cleopatra, Medusa, Zeus, Achilles, or basic school-textbook myths. Pick an OBSCURE, deeply intriguing real historical event, forbidden ancient ritual, or lesser-known dark myth that 99 percent of people have never heard of.\n"
         "2. CONSISTENT POV (NO I/HE CONFUSION): Write the ENTIRE script in a single, tight, consistent perspective—either 100 percent gripping second-person/third-person storytelling OR 100 percent first-person character confession. NEVER switch randomly between 'I' and 'he' for the same person!\n"
-        "3. INSTANT 3-SECOND CURIOSITY HOOK (Scene 1): Open with a shocking, specific question or claim that forces the viewer to stop scrolling (e.g., 'Why did Roman emperors drink liquid lead every single night?' or 'In 1518, four hundred people danced until their hearts exploded.').\n"
-        "4. CHARACTER & VISUAL ANCHOR: Define a consistent 'visual_anchor' (e.g., '3D animated cinema movie style, pale Roman emperor in purple silk robes inside a candlelit marble palace, dramatic rim lighting, volumetric fog') and include that exact character/setting consistency in every scene's 'visual_desc' along with specific motion (e.g., 'camera pushing in as he raises a golden goblet').\n"
+        "3. INSTANT 3-SECOND CURIOSITY HOOK (Scene 1): Open with a shocking, specific question or claim that forces the viewer to stop scrolling.\n"
+        "4. CHARACTER & VISUAL ANCHOR: Define a consistent 'visual_anchor' and include that exact character/setting consistency in every scene's 'visual_desc' along with specific motion.\n"
         "5. NATURAL HUMAN PACING: Use commas and ellipses (...) naturally so the voice breathes and pauses dramatically. Write out abbreviations in full words (miles, B.C.). Do NOT use double quotes inside text.\n"
         "Return ONLY valid JSON:\n"
         "{\n"
@@ -158,22 +159,33 @@ def plan_short(perf_insights):
 
 
 async def make_human_audio(text, emotion, out_mp3):
-    # BrianMultilingualNeural and AndrewMultilingualNeural are the most natural, non-robotic voices in edge-tts
+    clean_text = text.strip() or "Listen closely to what happened next."
     if emotion == "action":
-        voice = "en-US-AndrewMultilingualNeural"
-        rate = "+8%"
-        pitch = "+1Hz"
+        voices = ["en-US-AndrewMultilingualNeural", "en-US-GuyNeural", "en-GB-RyanNeural", "en-US-ChristopherNeural"]
+        rate, pitch = "+6%", "+1Hz"
     elif emotion == "reveal":
-        voice = "en-US-BrianMultilingualNeural"
-        rate = "+0%"
-        pitch = "-2Hz"
+        voices = ["en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-US-SteffanNeural", "en-US-EricNeural"]
+        rate, pitch = "+0%", "-2Hz"
     else:
-        voice = "en-US-BrianMultilingualNeural"
-        rate = "-3%"
-        pitch = "-3Hz"
+        voices = ["en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-GB-RyanNeural", "en-US-EricNeural"]
+        rate, pitch = "-2%", "-2Hz"
 
-    communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
-    await communicate.save(out_mp3)
+    for attempt in range(8):
+        v = voices[attempt % len(voices)]
+        try:
+            comm = edge_tts.Communicate(clean_text, v, rate=rate, pitch=pitch, max_retries=3, retry_delay=2.0)
+            await comm.save(out_mp3)
+            if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 500:
+                await asyncio.sleep(0.4)
+                return
+        except Exception as e:
+            wait_s = min(2 * (attempt + 1), 12)
+            print(f"TTS retry ({v}, attempt {attempt + 1}): {e} -> waiting {wait_s}s...")
+            await asyncio.sleep(wait_s)
+
+    print("Switching to gTTS fallback for this line...")
+    tts = gTTS(text=clean_text, lang="en", slow=False)
+    tts.save(out_mp3)
 
 
 def get_duration(file_path):
@@ -209,7 +221,6 @@ def build_viral_popup_subtitles(scenes_with_times, srt_path):
 
 
 def generate_ai_video_clip(prompt, duration, out_mp4, scene_idx=0):
-    # Try Free Hugging Face Inference API for real moving 3D AI video clips first
     if hf_client is not None:
         full_prompt = (
             f"{prompt}, 3D animated cinema movie scene, Unreal Engine 5 stylized render, "
@@ -222,7 +233,6 @@ def generate_ai_video_clip(prompt, duration, out_mp4, scene_idx=0):
                 raw_ai_vid = f"work_short/raw_ai_{scene_idx}.mp4"
                 with open(raw_ai_vid, "wb") as f:
                     f.write(video_bytes)
-                # Loop/trim and scale cleanly to 1080x1920 vertical 25fps matching audio duration
                 subprocess.run([
                     "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_ai_vid,
                     "-t", str(duration),
@@ -392,7 +402,6 @@ def main():
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
         scene_prompt = f"{visual_anchor}. {sc['visual_desc']}"
-        # Try real AI moving video first; fallback to consistent 3D image + VFX
         if not generate_ai_video_clip(scene_prompt, dur, vid_f, scene_idx=idx):
             if download_cinematic_image(scene_prompt, img_f):
                 Image.open(img_f).save(last_good_img, "JPEG")
