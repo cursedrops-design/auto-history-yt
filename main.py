@@ -35,34 +35,56 @@ if os.path.exists(HISTORY_FILE):
 else:
     past_topics = list()
 
-
-def analyze_channel():
+def analyze_channel_performance():
     try:
         ch_res = youtube.channels().list(part="contentDetails,snippet", mine=True).execute()
         uploads_id = ch_res["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
-        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=10).execute()
-        return [item["snippet"]["title"] for item in pl_res.get("items", list())]
+        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=20).execute()
+        items = pl_res.get("items", list())
+        vid_ids = [it["snippet"]["resourceId"]["videoId"] for it in items if "resourceId" in it["snippet"]]
+        
+        stats_list = list()
+        if vid_ids:
+            v_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
+            for v in v_res.get("items", list()):
+                st = v.get("statistics", {})
+                views = int(st.get("viewCount", 0))
+                likes = int(st.get("likeCount", 0))
+                stats_list.append({
+                    "title": v["snippet"]["title"],
+                    "views": views,
+                    "likes": likes
+                })
+        stats_list.sort(key=lambda x: x["views"], reverse=True)
+        recent_titles = [it["snippet"]["title"] for it in items]
+        top_performers = stats_list[:5]
+        low_performers = stats_list[-3:] if len(stats_list) > 5 else list()
+        return recent_titles, top_performers, low_performers
     except Exception as e:
-        print("Channel read note:", e)
-        return list()
+        print("Channel analytics note:", e)
+        return list(), list(), list()
 
-
-def plan_documentary(recent_titles, num_chapters):
+def plan_documentary(recent_titles, top_performers, low_performers, num_chapters):
     approx_hours = round((num_chapters * 4.8) / 60, 1)
     prompt = f"""
-    You are a viral global English movie-style documentary director (like MagnatesMedia, Lemmino, Dan Carlin).
+    You are a viral global English movie-style documentary director and YouTube SEO strategist (like MagnatesMedia, Lemmino, Dan Carlin).
     Recent channel videos: {recent_titles}
     Already covered topics (DO NOT REPEAT): {past_topics}
     
-    Pick ONE epic, suspenseful historical, geopolitical, or mystery topic for a {approx_hours}-hour ({num_chapters} chapters) worldwide English documentary.
+    SELF-LEARNING ANALYTICS DATA FROM THIS CHANNEL:
+    - Highest Performing Videos (Study what worked best in title, curiosity gap & theme): {top_performers}
+    - Lowest Performing Videos (Avoid weak angles or boring phrasing): {low_performers}
+    
+    Using insights from the highest-performing videos above, pick ONE epic, suspenseful historical, geopolitical, or mystery topic for a {approx_hours}-hour ({num_chapters} chapters) worldwide English documentary.
     Structure the chapters like a thrilling cinema screenplay so viewers stay hooked from start to finish.
     Return ONLY valid JSON:
     {{
         "topic": "Topic name",
-        "yt_title": "High-CTR Curiosity-Gap English YouTube Title",
+        "yt_title": "High-CTR Curiosity-Gap English YouTube Title inspired by top performers",
         "thumb_text": "3-4 WORDS IN CAPS FOR THUMBNAIL",
         "thumb_prompt": "Dramatic cinematic movie poster art without text, high contrast, glowing rim light, 16:9",
         "yt_description": "Detailed SEO description in English with chapters overview",
+        "pinned_question": "An intriguing, thought-provoking English question about this story to spark viewer comments",
         "chapters": [
             "Chapter 1: The Cold Open & The Spark",
             "Chapter 2 title"
@@ -84,7 +106,6 @@ def plan_documentary(recent_titles, num_chapters):
             print("Retrying plan:", e)
             time.sleep(2)
     raise RuntimeError("Failed to plan documentary")
-
 
 def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters):
     hook_instruction = ""
@@ -136,11 +157,9 @@ def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters):
             time.sleep(2)
     return list()
 
-
 async def make_audio(text, out_mp3):
     communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="-3%")
     await communicate.save(out_mp3)
-
 
 def get_duration(file_path):
     cmd = [
@@ -148,7 +167,6 @@ def get_duration(file_path):
         "-of", "default=noprint_wrappers=1:nokey=1", file_path
     ]
     return float(subprocess.check_output(cmd).decode().strip())
-
 
 def create_ambient_bgm(bgm_path):
     cmd = [
@@ -158,7 +176,6 @@ def create_ambient_bgm(bgm_path):
         "-c:a", "aac", "-b:a", "96k", bgm_path
     ]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-
 
 def download_image(prompt, out_jpg):
     encoded = urllib.parse.quote(prompt + ", epic movie still, layered depth, 4k, dramatic chiaroscuro lighting")
@@ -174,7 +191,6 @@ def download_image(prompt, out_jpg):
         except Exception:
             time.sleep(2)
     return False
-
 
 def generate_thumbnail(plan, out_thumb):
     raw_img = "work/raw_thumb.jpg"
@@ -201,7 +217,6 @@ def generate_thumbnail(plan, out_thumb):
     draw.text((x + 4, 584), text, font=font, fill=(0, 0, 0))
     draw.text((x, 580), text, font=font, fill=(255, 215, 0))
     img.save(out_thumb, "JPEG", quality=95)
-
 
 def render_manim_animation(visual_desc, duration, out_mp4):
     prompt = f"""
@@ -236,7 +251,6 @@ def render_manim_animation(visual_desc, duration, out_mp4):
         print("Manim fallback to cinematic:", e)
     return False
 
-
 def render_cinematic_vfx(img_path, duration, out_mp4):
     frames = int(duration * 25)
     motion = f"zoompan=z='min(zoom+0.0015,1.35)':x='iw/2-(iw/zoom/2)+sin(on/20)*15':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25"
@@ -247,7 +261,6 @@ def render_cinematic_vfx(img_path, duration, out_mp4):
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out_mp4
     ]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-
 
 def create_trailer_short(final_video, out_short):
     print("Extracting 50s vertical trailer Short from Cold Open...")
@@ -264,7 +277,6 @@ def create_trailer_short(final_video, out_short):
         "-c:a", "aac", "-b:a", "128k", out_short
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
-
 def get_global_prime_schedule():
     now_utc = datetime.now(timezone.utc)
     target = now_utc.replace(hour=14, minute=30, second=0, microsecond=0)
@@ -272,6 +284,22 @@ def get_global_prime_schedule():
         target += timedelta(days=1)
     return target.strftime("%Y-%m-%dT%H:%M:%SZ")
 
+def post_engagement_comment(video_id, question_text):
+    try:
+        comment_body = {
+            "snippet": {
+                "videoId": video_id,
+                "topLevelComment": {
+                    "snippet": {
+                        "textOriginal": question_text
+                    }
+                }
+            }
+        }
+        youtube.commentThreads().insert(part="snippet", body=comment_body).execute()
+        print("Posted first engagement comment successfully!")
+    except Exception as e:
+        print("Comment note (may require full youtube.force-ssl scope):", e)
 
 def upload_and_save(final_video, thumb_path, plan):
     publish_time = get_global_prime_schedule()
@@ -305,6 +333,9 @@ def upload_and_save(final_video, thumb_path, plan):
     except Exception as e:
         print("Thumbnail upload note:", e)
 
+    q_text = plan.get("pinned_question", "What shocked you the most about this story? Share your thoughts below!")
+    post_engagement_comment(vid_id, q_text)
+
     past_topics.append(plan["topic"])
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(past_topics, f, ensure_ascii=False, indent=2)
@@ -319,14 +350,13 @@ def upload_and_save(final_video, thumb_path, plan):
     with open("latest_long_meta.json", "w", encoding="utf-8") as f:
         json.dump(latest_meta, f, ensure_ascii=False, indent=2)
 
-
 def main():
     os.makedirs("work", exist_ok=True)
-    recent = analyze_channel()
+    recent, top_perf, low_perf = analyze_channel_performance()
 
     chapter_options = (15, 24, 32, 40)
     num_chapters = random.choice(chapter_options)
-    plan = plan_documentary(recent, num_chapters)
+    plan = plan_documentary(recent, top_perf, low_perf, num_chapters)
     chapters = plan["chapters"][:num_chapters]
     total_ch = len(chapters)
     print(f"Selected English Movie-Documentary Topic: {plan['topic']} ({total_ch} Chapters)")
@@ -396,6 +426,5 @@ def main():
 
     create_trailer_short(final_video, "latest_trailer_short.mp4")
     upload_and_save(final_video, thumb_file, plan)
-
 
 main()

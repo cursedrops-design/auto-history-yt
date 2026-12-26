@@ -33,8 +33,46 @@ if os.path.exists(SHORTS_HISTORY):
 else:
     past_shorts = list()
 
+def analyze_shorts_performance():
+    try:
+        ch_res = youtube.channels().list(part="contentDetails", mine=True).execute()
+        uploads_id = ch_res["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
+        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=25).execute()
+        items = pl_res.get("items", list())
+        vid_ids = [it["snippet"]["resourceId"]["videoId"] for it in items if "resourceId" in it["snippet"]]
+        
+        shorts_stats = list()
+        if vid_ids:
+            v_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
+            for v in v_res.get("items", list()):
+                title = v["snippet"]["title"]
+                if "#short" in title.lower():
+                    views = int(v.get("statistics", {}).get("viewCount", 0))
+                    shorts_stats.append({"title": title, "views": views})
+        shorts_stats.sort(key=lambda x: x["views"], reverse=True)
+        return shorts_stats[:5], shorts_stats[-3:] if len(shorts_stats) > 5 else list()
+    except Exception as e:
+        print("Shorts analytics note:", e)
+        return list(), list()
 
-def upload_short_video(video_path, title, description):
+def post_engagement_comment(video_id, question_text):
+    try:
+        comment_body = {
+            "snippet": {
+                "videoId": video_id,
+                "topLevelComment": {
+                    "snippet": {
+                        "textOriginal": question_text
+                    }
+                }
+            }
+        }
+        youtube.commentThreads().insert(part="snippet", body=comment_body).execute()
+        print("Posted engagement comment on Short!")
+    except Exception as e:
+        print("Short comment note:", e)
+
+def upload_short_video(video_path, title, description, question_text=""):
     body = {
         "snippet": {
             "title": title[:95],
@@ -55,13 +93,19 @@ def upload_short_video(video_path, title, description):
     response = None
     while response is None:
         status, response = req.next_chunk()
-    print("Short Published Live! Video ID:", response["id"])
+    vid_id = response["id"]
+    print("Short Published Live! Video ID:", vid_id)
+    if question_text:
+        post_engagement_comment(vid_id, question_text)
 
-
-def plan_short():
+def plan_short(top_shorts, low_shorts):
     prompt = f"""
-    You are a viral global English YouTube Shorts creator (history, mysteries, dark secrets, lost civilizations).
+    You are a viral global English YouTube Shorts creator and SEO strategist (history, mysteries, dark secrets, lost civilizations).
     Already covered Shorts (DO NOT REPEAT): {past_shorts[-40:]}
+    
+    SELF-LEARNING ANALYTICS FROM THIS CHANNEL:
+    - Top Performing Shorts (Replicate this curiosity hook & pacing): {top_shorts}
+    - Lowest Performing Shorts (Avoid these weak styles): {low_shorts}
     
     Create ONE high-retention 45-second English YouTube Short script split into 5 fast-paced visual scenes (~115 words total).
     Start with an instant 3-second shock hook. End with a mind-blowing twist.
@@ -71,6 +115,7 @@ def plan_short():
         "topic": "Short topic name",
         "yt_title": "Viral Curiosity English Title #Shorts",
         "yt_description": "Engaging 2-line English description",
+        "pinned_question": "Short engaging English question to boost comments",
         "scenes": [
             {{
                 "narration": "Fast-paced English narration...",
@@ -93,11 +138,9 @@ def plan_short():
             time.sleep(2)
     raise RuntimeError("Failed to plan Short")
 
-
 async def make_audio(text, out_mp3):
     communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="+4%")
     await communicate.save(out_mp3)
-
 
 def get_duration(file_path):
     cmd = [
@@ -105,7 +148,6 @@ def get_duration(file_path):
         "-of", "default=noprint_wrappers=1:nokey=1", file_path
     ]
     return float(subprocess.check_output(cmd).decode().strip())
-
 
 def download_vertical_image(prompt, out_jpg):
     encoded = urllib.parse.quote(prompt + ", vertical 9:16 movie frame, dramatic lighting, ultra detailed, 4k")
@@ -122,7 +164,6 @@ def download_vertical_image(prompt, out_jpg):
             time.sleep(2)
     return False
 
-
 def render_vertical_vfx(img_path, duration, out_mp4):
     frames = int(duration * 25)
     motion = f"zoompan=z='min(zoom+0.002,1.35)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25"
@@ -133,7 +174,6 @@ def render_vertical_vfx(img_path, duration, out_mp4):
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out_mp4
     ]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-
 
 def main():
     meta_file = "latest_long_meta.json"
@@ -149,14 +189,16 @@ def main():
                 f"Watch the full movie-length documentary on our channel: https://youtu.be/{meta['video_id']}\n\n"
                 f"Discover the full untold story of {meta['topic']}."
             )
-            upload_short_video(trailer_file, title, desc)
+            q_text = f"Full movie documentary is live on our channel! Would you survive {meta['topic']}?"
+            upload_short_video(trailer_file, title, desc, q_text)
             meta["trailer_used"] = True
             with open(meta_file, "w", encoding="utf-8") as f:
                 json.dump(meta, f, ensure_ascii=False, indent=2)
             return
 
     os.makedirs("work_short", exist_ok=True)
-    plan = plan_short()
+    top_shorts, low_shorts = analyze_shorts_performance()
+    plan = plan_short(top_shorts, low_shorts)
     print("Building Standalone English Short:", plan["topic"])
 
     bgm_file = "work_short/bgm.m4a"
@@ -199,11 +241,11 @@ def main():
         "-t", "58", final_short
     ], check=True)
 
-    upload_short_video(final_short, plan["yt_title"], plan["yt_description"])
+    q_text = plan.get("pinned_question", "Did you know this hidden piece of history? Comment below!")
+    upload_short_video(final_short, plan["yt_title"], plan["yt_description"], q_text)
 
     past_shorts.append(plan["topic"])
     with open(SHORTS_HISTORY, "w", encoding="utf-8") as f:
         json.dump(past_shorts, f, ensure_ascii=False, indent=2)
-
 
 main()
