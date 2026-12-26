@@ -127,7 +127,7 @@ def plan_short(perf_insights):
     for attempt in range(5):
         try:
             res = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json")
             )
@@ -152,25 +152,24 @@ def get_duration(file_path):
     return float(subprocess.check_output(cmd).decode().strip())
 
 
-def generate_imagen_cartoon(prompt, out_jpg):
+def generate_gemini_cartoon_9x16(prompt, out_jpg):
     try:
-        result = client.models.generate_images(
-            model="imagen-3.0-generate-002",
-            prompt=prompt + ", 2D vector cartoon animation style, vibrant colors, crisp clean lines, no text",
-            config=types.GenerateImagesConfig(
-                number_of_images=1,
-                output_mime_type="image/jpeg",
-                aspect_ratio="9:16",
+        res = client.models.generate_content(
+            model="gemini-2.5-flash-image",
+            contents=prompt + ", 2D vector cartoon animation style, vibrant colors, crisp clean lines, vertical 9:16 portrait, no text",
+            config=types.GenerateContentConfig(
+                response_modalities=["IMAGE"],
             )
         )
-        for generated_image in result.generated_images:
-            img = Image.open(BytesIO(generated_image.image.image_bytes)).convert("RGB")
-            img = img.resize((720, 1280), Image.Resampling.LANCZOS)
-            img.save(out_jpg, "JPEG", quality=92)
-            print("Generated 2D Cartoon via Imagen 3!")
-            return True
+        for part in res.candidates[0].content.parts:
+            if part.inline_data is not None:
+                img = Image.open(BytesIO(part.inline_data.data)).convert("RGB")
+                img = img.resize((720, 1280), Image.Resampling.LANCZOS)
+                img.save(out_jpg, "JPEG", quality=92)
+                print("Generated 2D Cartoon via Gemini Image!")
+                return True
     except Exception as e:
-        print("Imagen 3 fallback note:", e)
+        print("Gemini Image fallback note:", e)
     return False
 
 
@@ -198,7 +197,7 @@ def download_vertical_image(prompt, out_jpg):
             print(f"Pollinations retry {attempt + 1}:", e)
             time.sleep(3)
 
-    if generate_imagen_cartoon(prompt, out_jpg):
+    if generate_gemini_cartoon_9x16(prompt, out_jpg):
         return True
 
     raise RuntimeError("Could not generate cartoon image from any provider.")
