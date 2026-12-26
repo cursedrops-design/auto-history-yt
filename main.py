@@ -252,4 +252,4 @@ def generate_aihorde_image(prompt, out_jpg, width=1024, height=576):
     except Exception as e:
         print("AI Horde note:", e)
     return False
-
+    
