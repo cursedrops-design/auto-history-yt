@@ -126,12 +126,12 @@ def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters):
     hook_instruction = ""
     if ch_num == 1:
         hook_instruction = (
-            "CRITICAL FOR SCENES 1-3: Start with an explosive 60-second IMAX MOVIE TRAILER COLD OPEN! "
-            "Drop the viewer straight into the deadliest clash, darkest betrayal, or shocking climax before rewinding."
+            "CRITICAL FOR SCENES 1-4: Start with an explosive 60-second FIRST-PERSON MOVIE TRAILER COLD OPEN! "
+            "Have a main character speak directly from the middle of the deadliest clash or darkest betrayal before rewinding."
         )
     elif ch_num < total_chapters:
         hook_instruction = (
-            "CRITICAL FOR SCENE 18: End this chapter with a spine-chilling MOVIE CLIFFHANGER or open loop "
+            "CRITICAL FOR SCENE 20: End this chapter with a spine-chilling MOVIE CLIFFHANGER or character warning "
             "so the viewer cannot stop watching!"
         )
 
@@ -139,35 +139,32 @@ def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters):
         f"Movie Topic: {topic}\n"
         f"Chapter {ch_num} of {total_chapters}: {chapter_title}\n"
         f"{hook_instruction}\n"
-        "Write an intense, deeply detailed, cinema-style English movie script (~650 words, ~4.8 mins spoken) split into 18 dynamic visual scenes.\n"
+        "Write an intense, fast-paced, cinema-style English movie script (~650 words, ~4.8 mins spoken) split into 20 punchy visual scenes.\n"
         "RULES:\n"
         "1. Use real historical/mythological details, dramatic pauses (...), and zero fluff or repetition.\n"
-        "2. Mix 'narrator' with expressive 'hero' and 'villain' character dialogues, and tag each scene's 'emotion' as 'suspense', 'action', or 'reveal'.\n"
-        "3. Write out all abbreviations in full words (write miles instead of mi, B.C. instead of BC). Capitalize sentences properly. Do NOT use double quotes inside text.\n"
-        "Return ONLY valid JSON list of 18 objects:\n"
-        '[{"speaker": "narrator", "emotion": "suspense", "text": "Dramatic cinema line...", "visual_desc": "IMAX 3D animated movie frame, colossal scale, dramatic rim lighting, atmospheric mist, photorealistic textures, 16:9"}]'
+        "2. Alternate speakers frequently between 'narrator', 'hero', and 'villain' character dialogues so the movie feels alive.\n"
+        "3. Tag each scene's 'emotion' as 'suspense', 'action', or 'reveal'.\n"
+        "4. Write out all abbreviations in full words (write miles instead of mi, B.C. instead of BC). Capitalize sentences properly. Do NOT use double quotes inside text.\n"
+        "Return ONLY valid JSON list of 20 objects:\n"
+        '[{"speaker": "narrator", "emotion": "suspense", "text": "Punchy cinema line...", "visual_desc": "IMAX 3D animated movie frame, colossal scale, dramatic rim lighting, atmospheric mist, stylized Unreal Engine 5 art, 16:9"}]'
     )
     raw = call_gemini_with_retry(prompt, use_json=True)
     return json.loads(raw)
 
 
 async def make_dramatic_audio(text, speaker, emotion, out_mp3):
-    base_voices = {
-        "narrator": "en-US-ChristopherNeural",
-        "hero": "en-US-GuyNeural",
-        "villain": "en-US-EricNeural",
+    voice_profiles = {
+        "narrator": ("en-US-ChristopherNeural", "+3%", "-2Hz"),
+        "hero": ("en-US-GuyNeural", "+6%", "+4Hz"),
+        "villain": ("en-US-EricNeural", "+2%", "-9Hz"),
     }
-    emotion_tuning = {
-        "suspense": ("-4%", "-5Hz"),
-        "action": ("+8%", "+3Hz"),
-        "reveal": ("+0%", "-3Hz"),
-    }
-    voice = base_voices.get(speaker, "en-US-ChristopherNeural")
-    rate, pitch = emotion_tuning.get(emotion, ("+0%", "-2Hz"))
-    if speaker == "villain":
-        pitch = "-9Hz"
-    elif speaker == "hero":
-        pitch = "+4Hz"
+    voice, base_rate, pitch = voice_profiles.get(speaker, ("en-US-ChristopherNeural", "+3%", "-2Hz"))
+    if emotion == "action":
+        rate = "+9%"
+    elif emotion == "suspense":
+        rate = "-2%"
+    else:
+        rate = base_rate
 
     communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
     await communicate.save(out_mp3)
@@ -190,25 +187,53 @@ def format_yt_timestamp(seconds):
     return f"{mins:02d}:{secs:02d}"
 
 
-def create_epic_orchestral_audio(bgm_path, whoosh_path, boom_path):
-    # Deep cinematic harmonic drone chord (D1 + A1 + F2) for long thriller atmosphere
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "aevalsrc=0.16*sin(2*PI*36.71*t)+0.12*sin(2*PI*55.00*t)+0.09*sin(2*PI*87.31*t)*(0.6+0.4*sin(2*PI*0.25*t)):s=44100:d=18000",
-        "-af", "lowpass=f=300,aecho=0.8:0.88:90:0.5,volume=0.45",
-        "-c:a", "aac", "-b:a", "96k", bgm_path
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+def get_cinematic_bgm(bgm_path, whoosh_path, boom_path):
+    if os.path.exists("bgm.mp3"):
+        subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", "bgm.mp3", "-t", "18000", "-c:a", "aac", "-b:a", "96k", bgm_path],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    else:
+        music_urls = [
+            "https://upload.wikimedia.org/wikipedia/commons/c/c8/Gustav_Holst_-_The_Planets%2C_Op._32_-_I._Mars%2C_the_Bringer_of_War.ogg",
+            "https://upload.wikimedia.org/wikipedia/commons/5/5b/Modest_Mussorgsky_-_Night_on_Bald_Mountain.ogg",
+            "https://upload.wikimedia.org/wikipedia/commons/4/4e/In_the_Hall_of_the_Mountain_King_%28Grieg%29.ogg"
+        ]
+        downloaded = False
+        for m_url in random.sample(music_urls, len(music_urls)):
+            try:
+                r = requests.get(m_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+                if r.status_code == 200 and len(r.content) > 50000:
+                    raw_music = "work/raw_music.ogg"
+                    with open(raw_music, "wb") as f:
+                        f.write(r.content)
+                    subprocess.run([
+                        "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_music, "-t", "18000",
+                        "-af", "volume=0.28",
+                        "-c:a", "aac", "-b:a", "96k", bgm_path
+                    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                    downloaded = True
+                    print("Loaded real orchestral thriller score for full movie!")
+                    break
+            except Exception as e:
+                print("Music fetch note:", e)
+
+        if not downloaded:
+            subprocess.run([
+                "ffmpeg", "-y", "-f", "lavfi",
+                "-i", "aevalsrc=0.16*sin(2*PI*36.71*t)+0.12*sin(2*PI*55.00*t)+0.09*sin(2*PI*87.31*t)*(0.6+0.4*sin(2*PI*0.25*t)):s=44100:d=18000",
+                "-af", "lowpass=f=300,aecho=0.8:0.88:90:0.5,volume=0.45",
+                "-c:a", "aac", "-b:a", "96k", bgm_path
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "anoisesrc=d=0.4:c=pink:r=44100:a=0.35",
-        "-af", "bandpass=f=750:width_type=h:w=550,afade=t=in:ss=0:d=0.08,afade=t=out:st=0.15:d=0.25",
+        "-i", "anoisesrc=d=0.38:c=pink:r=44100:a=0.38",
+        "-af", "bandpass=f=780:width_type=h:w=550,afade=t=in:ss=0:d=0.07,afade=t=out:st=0.14:d=0.24",
         "-c:a", "aac", "-b:a", "96k", whoosh_path
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "aevalsrc=0.65*sin(2*PI*(65-40*t)*t)*exp(-4.0*t):s=44100:d=0.9",
+        "-i", "aevalsrc=0.68*sin(2*PI*(65-40*t)*t)*exp(-4.0*t):s=44100:d=0.9",
         "-af", "lowpass=f=150",
         "-c:a", "aac", "-b:a", "96k", boom_path
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -269,13 +294,13 @@ def generate_thumbnail(plan, out_thumb):
 def render_cinematic_vfx(img_path, duration, out_mp4, scene_idx=0):
     frames = int(duration * 25)
     effects = [
-        f"zoompan=z='min(zoom+0.0022,1.35)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='1.24':x='if(eq(on,1),0,min(x+1.8,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='1.24':x='if(eq(on,1),iw-iw/zoom,max(x-1.8,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='max(1.35-0.0022*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='min(zoom+0.0024,1.36)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='1.25':x='if(eq(on,1),0,min(x+2.0,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='1.25':x='if(eq(on,1),iw-iw/zoom,max(x-2.0,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
+        f"zoompan=z='max(1.36-0.0024*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
     ]
     motion = effects[scene_idx % len(effects)]
-    vfx_filter = f"scale=1920:1080,{motion},eq=contrast=1.14:saturation=1.25,fade=t=in:st=0:d=0.15,format=yuv420p"
+    vfx_filter = f"scale=1920:1080,{motion},eq=contrast=1.14:saturation=1.26,fade=t=in:st=0:d=0.14,format=yuv420p"
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-i", img_path,
         "-vf", vfx_filter, "-t", str(duration),
@@ -417,7 +442,7 @@ def main():
     whoosh_file = "work/whoosh.m4a"
     boom_file = "work/boom.m4a"
     if not os.path.exists(bgm_file) or not os.path.exists(whoosh_file) or not os.path.exists(boom_file):
-        create_epic_orchestral_audio(bgm_file, whoosh_file, boom_file)
+        get_cinematic_bgm(bgm_file, whoosh_file, boom_file)
 
     last_good_img = "work/last_good.jpg"
     for ch_idx, ch_title in enumerate(chapters, 1):
@@ -441,10 +466,14 @@ def main():
             if text_line:
                 text_line = text_line[0].upper() + text_line[1:]
             speaker = sc.get("speaker", "narrator")
-            emotion = sc.get("emotion", "suspense")
+            if s_idx == 0 and speaker == "narrator":
+                speaker = "villain"
+            elif s_idx % 4 == 1 and speaker == "narrator":
+                speaker = "hero"
+            emotion = sc.get("emotion", "action" if s_idx == 0 else "suspense")
 
             asyncio.run(make_dramatic_audio(text_line, speaker, emotion, aud_f))
-            dur = get_duration(aud_f) + 0.25
+            dur = get_duration(aud_f) + 0.22
 
             if s_idx == 0 or s_idx == len(scenes) - 1:
                 subprocess.run([
