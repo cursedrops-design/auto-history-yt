@@ -7,6 +7,7 @@ import asyncio
 import subprocess
 import requests
 import edge_tts
+from PIL import Image, ImageDraw
 from google import genai
 from google.genai import types
 from google.oauth2.credentials import Credentials
@@ -33,46 +34,46 @@ if os.path.exists(SHORTS_HISTORY):
 else:
     past_shorts = list()
 
-def analyze_shorts_performance():
+def analyze_channel_performance():
     try:
         ch_res = youtube.channels().list(part="contentDetails", mine=True).execute()
         uploads_id = ch_res["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
-        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=25).execute()
-        items = pl_res.get("items", list())
-        vid_ids = [it["snippet"]["resourceId"]["videoId"] for it in items if "resourceId" in it["snippet"]]
-        
-        shorts_stats = list()
-        if vid_ids:
-            v_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
-            for v in v_res.get("items", list()):
-                title = v["snippet"]["title"]
-                if "#short" in title.lower():
-                    views = int(v.get("statistics", {}).get("viewCount", 0))
-                    shorts_stats.append({"title": title, "views": views})
-        shorts_stats.sort(key=lambda x: x["views"], reverse=True)
-        return shorts_stats[:5], shorts_stats[-3:] if len(shorts_stats) > 5 else list()
+        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=20).execute()
+        vid_ids = [item["snippet"]["resourceId"]["videoId"] for item in pl_res.get("items", list())]
+        if not vid_ids:
+            return "No past videos yet."
+        stats_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
+        perf_list = list()
+        for v in stats_res.get("items", list()):
+            title = v["snippet"]["title"]
+            views = int(v.get("statistics", dict()).get("viewCount", 0))
+            likes = int(v.get("statistics", dict()).get("likeCount", 0))
+            perf_list.append((views, likes, title))
+        perf_list.sort(reverse=True)
+        top_5 = perf_list[:5]
+        return f"Top performing titles (views, likes, title): {top_5}"
     except Exception as e:
-        print("Shorts analytics note:", e)
-        return list(), list()
+        print("Analytics read note:", e)
+        return "Focus on high-curiosity global history hooks."
 
-def post_engagement_comment(video_id, question_text):
+def post_first_comment(video_id, comment_text):
     try:
-        comment_body = {
+        body = {
             "snippet": {
                 "videoId": video_id,
                 "topLevelComment": {
                     "snippet": {
-                        "textOriginal": question_text
+                        "textOriginal": comment_text
                     }
                 }
             }
         }
-        youtube.commentThreads().insert(part="snippet", body=comment_body).execute()
-        print("Posted engagement comment on Short!")
+        youtube.commentThreads().insert(part="snippet", body=body).execute()
+        print("Posted first engagement comment successfully!")
     except Exception as e:
-        print("Short comment note:", e)
+        print("Comment note (skipped safely):", e)
 
-def upload_short_video(video_path, title, description, question_text=""):
+def upload_short_video(video_path, title, description, hook_comment):
     body = {
         "snippet": {
             "title": title[:95],
@@ -95,27 +96,23 @@ def upload_short_video(video_path, title, description, question_text=""):
         status, response = req.next_chunk()
     vid_id = response["id"]
     print("Short Published Live! Video ID:", vid_id)
-    if question_text:
-        post_engagement_comment(vid_id, question_text)
+    post_first_comment(vid_id, hook_comment)
 
-def plan_short(top_shorts, low_shorts):
+def plan_short(perf_insights):
     prompt = f"""
-    You are a viral global English YouTube Shorts creator and SEO strategist (history, mysteries, dark secrets, lost civilizations).
+    You are a viral global English YouTube Shorts creator (history, mysteries, dark secrets, lost civilizations).
+    Channel Analytics Feedback: {perf_insights}
     Already covered Shorts (DO NOT REPEAT): {past_shorts[-40:]}
-    
-    SELF-LEARNING ANALYTICS FROM THIS CHANNEL:
-    - Top Performing Shorts (Replicate this curiosity hook & pacing): {top_shorts}
-    - Lowest Performing Shorts (Avoid these weak styles): {low_shorts}
     
     Create ONE high-retention 45-second English YouTube Short script split into 5 fast-paced visual scenes (~115 words total).
     Start with an instant 3-second shock hook. End with a mind-blowing twist.
-    Do NOT use double quotes inside narration.
+    Do NOT use double quotes inside narration or hook_comment.
     Return ONLY valid JSON:
     {{
         "topic": "Short topic name",
         "yt_title": "Viral Curiosity English Title #Shorts",
         "yt_description": "Engaging 2-line English description",
-        "pinned_question": "Short engaging English question to boost comments",
+        "hook_comment": "A short intriguing question for viewers to debate in the comments",
         "scenes": [
             {{
                 "narration": "Fast-paced English narration...",
@@ -149,20 +146,46 @@ def get_duration(file_path):
     ]
     return float(subprocess.check_output(cmd).decode().strip())
 
+def create_offline_cinematic_backdrop(out_jpg):
+    w, h = 720, 1280
+    img = Image.new("RGB", (w, h), (10, 14, 26))
+    draw = ImageDraw.Draw(img)
+    palettes = [
+        ((15, 22, 42), (65, 35, 20)),
+        ((20, 14, 32), (55, 20, 30)),
+        ((12, 26, 30), (45, 55, 25)),
+        ((25, 18, 15), (70, 45, 15))
+    ]
+    c1, c2 = random.choice(palettes)
+    for y in range(h):
+        ratio = y / h
+        r = int(c1[0] * (1 - ratio) + c2[0] * ratio)
+        g = int(c1[1] * (1 - ratio) + c2[1] * ratio)
+        b = int(c1[2] * (1 - ratio) + c2[2] * ratio)
+        draw.line([(0, y), (w, y)], fill=(r, g, b))
+    for _ in range(45):
+        px = random.randint(40, w - 40)
+        py = random.randint(80, h - 80)
+        rad = random.randint(2, 6)
+        draw.ellipse((px - rad, py - rad, px + rad, py + rad), fill=(215, 175, 75))
+    img.save(out_jpg, "JPEG", quality=92)
+
 def download_vertical_image(prompt, out_jpg):
     encoded = urllib.parse.quote(prompt + ", vertical 9:16 movie frame, dramatic lighting, ultra detailed, 4k")
     base_img_url = "https://image." + "pollinations.ai" + "/prompt/"
     url = f"{base_img_url}{encoded}?width=720&height=1280&nologo=true&seed={random.randint(1, 99999)}"
-    for _ in range(3):
+    for _ in range(2):
         try:
-            r = requests.get(url, timeout=45)
+            r = requests.get(url, timeout=30)
             if r.status_code == 200 and len(r.content) > 4000:
                 with open(out_jpg, "wb") as f:
                     f.write(r.content)
                 return True
         except Exception:
-            time.sleep(2)
-    return False
+            time.sleep(1)
+    print("Image API slow/busy -> generating offline cinematic backdrop...")
+    create_offline_cinematic_backdrop(out_jpg)
+    return True
 
 def render_vertical_vfx(img_path, duration, out_mp4):
     frames = int(duration * 25)
@@ -189,16 +212,16 @@ def main():
                 f"Watch the full movie-length documentary on our channel: https://youtu.be/{meta['video_id']}\n\n"
                 f"Discover the full untold story of {meta['topic']}."
             )
-            q_text = f"Full movie documentary is live on our channel! Would you survive {meta['topic']}?"
-            upload_short_video(trailer_file, title, desc, q_text)
+            hook_c = f"Would you survive this chapter of {meta['topic']}? Watch the full documentary on our channel!"
+            upload_short_video(trailer_file, title, desc, hook_c)
             meta["trailer_used"] = True
             with open(meta_file, "w", encoding="utf-8") as f:
                 json.dump(meta, f, ensure_ascii=False, indent=2)
             return
 
     os.makedirs("work_short", exist_ok=True)
-    top_shorts, low_shorts = analyze_shorts_performance()
-    plan = plan_short(top_shorts, low_shorts)
+    perf_insights = analyze_channel_performance()
+    plan = plan_short(perf_insights)
     print("Building Standalone English Short:", plan["topic"])
 
     bgm_file = "work_short/bgm.m4a"
@@ -217,14 +240,14 @@ def main():
         asyncio.run(make_audio(sc["narration"], aud_f))
         dur = get_duration(aud_f) + 0.2
 
-        if download_vertical_image(sc["visual_desc"], img_f):
-            render_vertical_vfx(img_f, dur, vid_f)
-            subprocess.run([
-                "ffmpeg", "-y", "-i", vid_f, "-i", aud_f,
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                "-c:a", "aac", "-b:a", "128k", "-shortest", clp_f
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            clip_files.append(clp_f)
+        download_vertical_image(sc["visual_desc"], img_f)
+        render_vertical_vfx(img_f, dur, vid_f)
+        subprocess.run([
+            "ffmpeg", "-y", "-i", vid_f, "-i", aud_f,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "128k", "-shortest", clp_f
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        clip_files.append(clp_f)
 
     with open("work_short/list.txt", "w") as f:
         for cf in clip_files:
@@ -241,8 +264,8 @@ def main():
         "-t", "58", final_short
     ], check=True)
 
-    q_text = plan.get("pinned_question", "Did you know this hidden piece of history? Comment below!")
-    upload_short_video(final_short, plan["yt_title"], plan["yt_description"], q_text)
+    hook_comment = plan.get("hook_comment", "What do you think really happened here? Drop your thoughts below!")
+    upload_short_video(final_short, plan["yt_title"], plan["yt_description"], hook_comment)
 
     past_shorts.append(plan["topic"])
     with open(SHORTS_HISTORY, "w", encoding="utf-8") as f:
