@@ -1,48 +1,35 @@
-name: Auto Global Long Documentary
-
+name: Long Movie-Style Documentary
 on:
   schedule:
-    - cron: '0 8 */3 * *'
+    - cron: "0 5 */3 * *"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-and-upload-movie:
+  build-documentary:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 90
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-
-      - name: Install system dependencies (FFmpeg & Fonts)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-dejavu-core
-
-      - name: Install Python packages
-        run: |
-          pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Generate and Upload Movie Documentary
+          python-version: "3.11"
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+      - name: Generate Documentary, Thumbnail & Trailer
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
-          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
-          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python main.py
-
-      - name: Save uploaded history & trailer
-        run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-          git add uploaded_topics.json latest_long_meta.json latest_trailer_short.mp4 || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update movie history" && git push)
+      - name: Upload Documentary Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-documentary-bundle
+          path: |
+            out_documentary.mp4
+            out_thumbnail.jpg
+            out_trailer_short.mp4
+            chapters.txt
