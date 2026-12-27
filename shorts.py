@@ -1,7 +1,7 @@
 import os
 import json
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageEnhance
 from moviepy.editor import (
     VideoFileClip, ImageClip, AudioFileClip, CompositeAudioClip,
     concatenate_videoclips, CompositeVideoClip, vfx
@@ -13,28 +13,63 @@ from utils import (
 
 CHECKPOINT_FILE = "short_checkpoint.json"
 
-def create_caption_overlay(text, duration, size=(1080, 1920)):
+def create_atrangi_caption_overlay(caption_text, highlight_word, duration, size=(1080, 1920)):
+    """
+    Exact caption style from the reference reel:
+    - Lower-third dark purple vignette gradient so text pops 100% clearly
+    - Rounded white & bright yellow bold font with thick dark purple/black stroke + drop shadow
+    """
     img = Image.new("RGBA", size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
+
+    # Bottom gradient bar for crisp caption contrast
+    for y in range(int(size[1] * 0.65), size[1]):
+        alpha = int(210 * ((y - size[1] * 0.65) / (size[1] * 0.35)))
+        draw.line([(0, y), (size[0], y)], fill=(18, 5, 32, alpha))
+
     try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 82)
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 84)
     except Exception:
         font = ImageFont.load_default()
 
-    words = text.upper().split()
-    lines = [" ".join(words[i:i+3]) for i in range(0, len(words), 3)]
-    y = int(size[1] * 0.68)
+    words = caption_text.split()
+    hl = (highlight_word or "").strip(".,!?").lower()
 
-    for idx, line in enumerate(lines):
-        bbox = draw.textbbox((0, 0), line, font=font)
-        w = bbox[2] - bbox[0]
-        x = (size[0] - w) // 2
-        fill_color = (255, 230, 0, 255) if idx == 0 else (255, 255, 255, 255)
-        for dx in [-4, 0, 4]:
-            for dy in [-4, 0, 4]:
-                draw.text((x + dx, y + dy), line, font=font, fill=(0, 0, 0, 255))
-        draw.text((x, y), line, font=font, fill=fill_color)
-        y += 95
+    # Measure total width to center the line with mixed yellow/white words
+    word_widths = []
+    space_w = draw.textbbox((0, 0), " ", font=font)[2]
+    for w in words:
+        bbox = draw.textbbox((0, 0), w, font=font)
+        word_widths.append(bbox[2] - bbox[0])
+
+    total_w = sum(word_widths) + space_w * max(0, len(words) - 1)
+    # Wrap into 2 lines if too wide
+    if total_w > size[0] - 100 and len(words) > 2:
+        mid = len(words) // 2
+        lines = [words[:mid], words[mid:]]
+    else:
+        lines = [words]
+
+    y = int(size[1] * 0.74)
+    for line_words in lines:
+        l_widths = [draw.textbbox((0, 0), w, font=font)[2] for w in line_words]
+        l_total = sum(l_widths) + space_w * max(0, len(line_words) - 1)
+        x = (size[0] - l_total) // 2
+
+        for w, ww in zip(line_words, l_widths):
+            clean_w = w.strip(".,!?").lower()
+            is_hl = (hl and clean_w == hl) or (not hl and w == line_words[0])
+            fill_color = (255, 225, 0, 255) if is_hl else (255, 255, 255, 255)
+
+            # Drop shadow
+            draw.text((x + 4, y + 7), w, font=font, fill=(10, 0, 20, 230))
+            # Thick outline
+            for dx in range(-5, 6, 2):
+                for dy in range(-5, 6, 2):
+                    draw.text((x + dx, y + dy), w, font=font, fill=(20, 5, 35, 255))
+            draw.text((x, y), w, font=font, fill=fill_color)
+            x += ww + space_w
+        y += 100
 
     return ImageClip(np.array(img)).set_duration(duration)
 
@@ -52,7 +87,7 @@ def build_short():
     voice_clips = []
     beat_times = []
     current_time = 0.0
-    first_visual_img = None
+    char_base = script.get("character_base", "Cute expressive cartoon mascot with big glossy eyes")
 
     for idx, scene in enumerate(script["scenes"]):
         audio_path = f"short_voice_{idx}.mp3"
@@ -60,37 +95,34 @@ def build_short():
             generate_voiceover(scene["narration"], audio_path, is_long=False)
 
         v_audio = AudioFileClip(audio_path)
-        dur = v_audio.duration + 0.15
+        dur = max(v_audio.duration + 0.08, 1.8)
         voice_clips.append(v_audio.set_start(current_time))
 
-        media_path, media_type = generate_3d_visual(scene["visual_prompt"], idx, prefix="short", is_vertical=True)
+        full_visual_prompt = f"{char_base}. {scene['visual_prompt']}"
+        media_path, media_type = generate_3d_visual(full_visual_prompt, idx, prefix="short", is_vertical=True)
 
-        if idx == 0:
-            if media_type == "video":
-                tmp_clip = VideoFileClip(media_path)
-                tmp_clip.save_frame("short_first_raw.png", t=0.1)
-                first_visual_img = "short_first_raw.png"
-                tmp_clip.close()
-            else:
-                first_visual_img = media_path
+        # Enhance color vibrancy to match the reference reel
+        pil_img = Image.open(media_path).convert("RGB").resize((1160, 2060), Image.Resampling.LANCZOS)
+        pil_img = ImageEnhance.Color(pil_img).enhance(1.25)
+        pil_img = ImageEnhance.Contrast(pil_img).enhance(1.12)
+        enhanced_path = f"enh_short_{idx}.png"
+        pil_img.save(enhanced_path)
 
-        if media_type == "video":
-            clip = VideoFileClip(media_path).without_audio().resize((1080, 1920))
-            if clip.duration < dur:
-                clip = clip.fx(vfx.loop, duration=dur)
-            else:
-                clip = clip.subclip(0, dur)
+        # Dynamic alternating motion (Punch-in zoom on even scenes, subtle bounce/pan on odd scenes)
+        base = ImageClip(enhanced_path)
+        if idx % 2 == 0:
+            clip = base.resize(lambda t: 1.0 + 0.07 * (t / dur)).set_position("center").set_duration(dur)
         else:
-            base = ImageClip(media_path).resize((1180, 2100))
-            clip = base.resize(lambda t: 1.0 + 0.04 * (t / dur)).set_position("center").set_duration(dur)
+            clip = base.resize(lambda t: 1.07 - 0.06 * (t / dur)).set_position(
+                lambda t: ("center", int(-30 + 18 * np.sin(2 * np.pi * t / dur)))
+            ).set_duration(dur)
 
-        caption_clip = create_caption_overlay(scene["caption"], dur)
+        caption_clip = create_atrangi_caption_overlay(
+            scene.get("caption", ""),
+            scene.get("highlight_word", ""),
+            dur
+        )
         scene_comp = CompositeVideoClip([clip, caption_clip], size=(1080, 1920)).set_duration(dur)
-
-        if idx == 0 and first_visual_img:
-            hook_frame_path = create_high_ctr_thumbnail(first_visual_img, script["thumbnail_text"], "short_hook_frame.jpg", is_vertical=True)
-            hook_clip = ImageClip(hook_frame_path).set_duration(0.55)
-            scene_comp = CompositeVideoClip([scene_comp, hook_clip], size=(1080, 1920)).set_duration(dur)
 
         clips.append(scene_comp)
         current_time += dur
@@ -99,9 +131,10 @@ def build_short():
     final_video = concatenate_videoclips(clips, method="compose")
     total_dur = final_video.duration
 
-    sfx_wav = create_sound_design(total_dur, beat_times, "short_sfx.wav")
-    bg_audio = AudioFileClip(sfx_wav).volumex(0.28)
-    full_voice = CompositeAudioClip(voice_clips).volumex(1.25)
+    # Upbeat rhythmic background music + pop/whoosh SFX on every scene cut
+    sfx_wav = create_sound_design(total_dur, beat_times, "short_sfx.wav", upbeat=True)
+    bg_audio = AudioFileClip(sfx_wav).volumex(0.30)
+    full_voice = CompositeAudioClip(voice_clips).volumex(1.30)
 
     final_audio = CompositeAudioClip([bg_audio, full_voice]).set_duration(total_dur)
     final_video = final_video.set_audio(final_audio)

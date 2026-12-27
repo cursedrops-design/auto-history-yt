@@ -49,36 +49,39 @@ def generate_unique_script(mode="short"):
 
     if mode == "short":
         prompt = f"""
-        You are an elite viral YouTube Shorts & Instagram Reels storyteller (like dark history / untold mythology mystery reels).
-        Generate a 100% NEW, untold, shocking true historical or ancient mythological mystery script in English.
+        You are the viral creator behind "Atrangi Gatha" style animated mythology & history reels, adapted for a GLOBAL ENGLISH audience.
+        Generate a 100% NEW, untold, witty, first-person animated storytelling script in crisp, engaging English where the MAIN HISTORICAL/MYTHOLOGICAL CREATURE, ARTIFACT, OR CHARACTER speaks directly to the viewer in 1st person ("I", "me")!
         STRICT RULE: Do NOT use or repeat any of these past topics: [{used_str}].
 
-        Style Rules:
-        - First 3 seconds MUST be a jaw-dropping First-Person / Curiosity-Gap Hook.
-        - Consistent 2nd/1st person immersive POV throughout.
-        - Fast-paced, 55-65 seconds total length (~130-150 words).
-        - Break into 8 to 10 short, punchy visual scenes (5-7 seconds each).
+        Style & Structure Rules (Exact Viral Formula):
+        1. **First-Person Mascot/Character POV (0-4s Shocking Hook):** The main character/creature speaks directly to the viewer with a hilarious/shocking claim + unexpected twist (e.g., "I eat your grandfather's sacred feast... and the reason is a 10-headed Demon King! How? Let me tell you...").
+        2. **Fast-Paced Micro-Scenes:** Break into 14 to 18 ultra-short, punchy visual beats (2.5 to 4 seconds each, ~55-65 seconds total, ~140-165 words).
+        3. **Rhythmic Storytelling + Relatable Modern Twist:** Explain the real ancient myth/history with punchy rhythm, then connect it to a relatable modern friend/life situation so viewers want to share it with a friend!
+        4. **Interactive CTA:** End with a clever question asking viewers to tag/share with that one friend and comment.
+        5. **Visual Art Direction:** Every visual_prompt MUST specify: "Vibrant 2D/2.5D stylized vector cartoon character illustration, bold dark outlines, expressive big glossy eyes, glowing radial mandala background, rich jewel-tone colors (purple, gold, crimson, teal), flat-shaded Indian/ancient folk-modern animation art style, no text".
 
         Return ONLY valid JSON in this exact format:
         {{
           "topic_id": "unique_slug_name",
-          "title": "Viral Catchy Title #shorts",
-          "description": "Engaging 2-line description with hashtags #history #mystery #untold",
-          "tags": ["history", "mystery", "ancient", "untoldstory", "shorts"],
-          "thumbnail_text": "3 WORD SHOCK HOOK",
+          "title": "Viral Catchy Character POV Title #shorts",
+          "description": "Engaging 2-line description with hashtags #mythology #history #animatedstory #shorts",
+          "tags": ["mythology", "history", "animatedstory", "ancienthistory", "shorts"],
+          "thumbnail_text": "3 WORD HOOK",
+          "character_base": "Consistent description of the main cute/expressive mascot character so it looks identical across every scene",
           "scenes": [
             {{
-              "narration": "Exact spoken line for this 6-8 sec scene.",
-              "caption": "BOLD 3-5 WORD POPUP CAPTION",
-              "visual_prompt": "Hyper-realistic 3D Unreal Engine 5 cinematic shot, dark moody lighting, volumetric fog, 8k, dramatic shadows, [describe specific historical scene]"
+              "narration": "Short punchy spoken line (6-12 words).",
+              "caption": "2-4 WORD PUNCHY CAPTION",
+              "highlight_word": "ONE_KEY_WORD_IN_YELLOW",
+              "visual_prompt": "Vibrant stylized vector cartoon illustration, bold outlines, expressive big eyes, glowing mandala background, [describe exact character pose, expression, and props]"
             }}
           ]
         }}
         """
     else:
         prompt = f"""
-        You are an award-winning Netflix/YouTube thriller documentary director.
-        Generate a deep, immersive, 4-Act movie-style documentary script on an untold historical or ancient mystery.
+        You are an award-winning thriller documentary & stylized animated history director.
+        Generate a deep, immersive, 4-Act movie-style documentary script in English on an untold historical or ancient mythological mystery.
         STRICT RULE: Do NOT use or repeat any of these past topics: [{used_str}].
 
         Structure Rules:
@@ -89,21 +92,21 @@ def generate_unique_script(mode="short"):
         - Act 4: The Final Revelation & Haunting Conclusion
         - End every Act with a gripping suspense cliffhanger.
         - Total length: ~1300 to 1600 words (around 9-11 minutes video).
-        - Break into 32 to 38 detailed visual scenes across the Cold Open and 4 Acts.
+        - Break into 35 to 42 detailed visual scenes across the Cold Open and 4 Acts.
 
         Return ONLY valid JSON in this exact format:
         {{
           "topic_id": "unique_doc_slug",
           "title": "Movie-Style Compelling Documentary Title",
           "description": "Detailed thriller documentary summary.",
-          "tags": ["documentary", "ancienthistory", "mystery", "unexplained", "historydocumentary"],
+          "tags": ["documentary", "ancienthistory", "mystery", "mythology", "historydocumentary"],
           "thumbnail_text": "4 WORD MOVIE HOOK",
-          "thumbnail_prompt": "Dramatic IMAX movie poster background, ancient dark temple/artifact glowing in shadows, hyper-detailed 3D render, no text",
+          "thumbnail_prompt": "Dramatic IMAX movie poster background, ancient dark temple and glowing artifact, hyper-detailed stylized 3D illustration, no text",
           "scenes": [
             {{
               "act": "Cold Open",
               "narration": "Detailed storytelling narration for this scene (35-50 words).",
-              "visual_prompt": "Cinematic 3D Unreal Engine 5 animation, dramatic lighting, volumetric rays, [describe specific historical scene]"
+              "visual_prompt": "Cinematic stylized 3D & rich illustrated animation, dramatic golden and moody lighting, volumetric rays, [describe specific historical scene]"
             }}
           ]
         }}
@@ -128,10 +131,11 @@ def generate_unique_script(mode="short"):
     raise last_error
 
 async def _generate_edge_tts(text, output_path, voice="en-US-BrianMultilingualNeural"):
-    communicate = edge_tts.Communicate(text, voice, rate="+3%", pitch="-2Hz")
+    communicate = edge_tts.Communicate(text, voice, rate="+8%", pitch="+1Hz")
     await communicate.save(output_path)
 
 def generate_voiceover(text, output_path, is_long=False):
+    # Energetic expressive storyteller voice for Shorts; deep narrator for Long Docs
     voice = "en-US-AndrewMultilingualNeural" if is_long else "en-US-BrianMultilingualNeural"
     try:
         asyncio.run(_generate_edge_tts(text, output_path, voice=voice))
@@ -152,7 +156,7 @@ def is_valid_image(path):
             im.verify()
         with Image.open(path) as im:
             extrema = im.convert("L").getextrema()
-            if extrema[1] - extrema[0] < 15:
+            if extrema[1] - extrema[0] < 20:
                 return False
         return True
     except Exception:
@@ -171,45 +175,21 @@ def is_valid_video(path):
 
 def generate_3d_visual(prompt, idx, prefix="scene", is_vertical=True):
     """
-    Multi-tier visual generator that GUARANTEES real, high-resolution, vibrant 3D visuals
-    and never falls back to a blank screen.
+    Generates vibrant, stylized vector/3D illustrated visuals matching high-retention
+    animated storytelling reels. Never falls back to blank screens.
     """
     headers = {"Authorization": f"Bearer {HF_TOKEN}"} if HF_TOKEN else {}
     vid_path = f"temp_{prefix}_{idx}.mp4"
     img_path = f"temp_{prefix}_{idx}.png"
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
 
-    clean_prompt = f"Unreal Engine 5 3D cinematic render, hyper-realistic, dramatic golden and moody lighting, rich colors, intricate textures, volumetric fog, 8k masterpiece, {prompt}"
+    clean_prompt = f"Vibrant stylized 2D/3D vector cartoon illustration, bold black outlines, big glossy expressive eyes, glowing radial mandala background, rich saturated jewel colors, crisp animation frame, no text, {prompt}"
 
-    # 1. Try Hugging Face Router Text-to-Video
-    if HF_TOKEN:
-        video_models = [
-            "https://router.huggingface.co/hf-inference/models/Wan-AI/Wan2.1-T2V-14B",
-            "https://router.huggingface.co/hf-inference/models/THUDM/CogVideoX-5b"
-        ]
-        for model_url in video_models:
-            try:
-                res = requests.post(
-                    model_url,
-                    headers=headers,
-                    json={"inputs": clean_prompt},
-                    timeout=45
-                )
-                if res.status_code == 200 and len(res.content) > 50000:
-                    with open(vid_path, "wb") as f:
-                        f.write(res.content)
-                    if is_valid_video(vid_path):
-                        print(f"[Scene {idx}] Generated real 3D video via HF.")
-                        return vid_path, "video"
-            except Exception as e:
-                print(f"[Scene {idx}] HF Video skip: {e}")
-
-    # 2. Try Hugging Face Router High-Res 3D Image Models
+    # 1. Hugging Face Router High-Res Image Models (FLUX.1-schnell excels at stylized vector/cartoon art)
     if HF_TOKEN:
         img_models = [
             "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
-            "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0",
-            "https://router.huggingface.co/hf-inference/models/runwayml/stable-diffusion-v1-5"
+            "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0"
         ]
         for model_url in img_models:
             try:
@@ -223,12 +203,12 @@ def generate_3d_visual(prompt, idx, prefix="scene", is_vertical=True):
                     with open(img_path, "wb") as f:
                         f.write(res.content)
                     if is_valid_image(img_path):
-                        print(f"[Scene {idx}] Generated 3D visual via HF Image.")
+                        print(f"[Scene {idx}] Generated stylized art via HF.")
                         return img_path, "image"
             except Exception as e:
                 print(f"[Scene {idx}] HF Image skip: {e}")
 
-    # 3. Guaranteed Keyless 3D Visual Generator (Pollinations Flux/Turbo API with retries)
+    # 2. Keyless Pollinations Flux/Turbo API with retries
     encoded_prompt = urllib.parse.quote(clean_prompt[:450])
     seed = random.randint(1000, 999999)
     poll_urls = [
@@ -243,15 +223,15 @@ def generate_3d_visual(prompt, idx, prefix="scene", is_vertical=True):
                     with open(img_path, "wb") as f:
                         f.write(res.content)
                     if is_valid_image(img_path):
-                        print(f"[Scene {idx}] Generated 3D visual via Pollinations.")
+                        print(f"[Scene {idx}] Generated stylized art via Pollinations.")
                         return img_path, "image"
             except Exception as e:
                 print(f"[Scene {idx}] Pollinations retry {attempt}: {e}")
         time.sleep(2)
 
-    # 4. Wikimedia Commons Real Historical Photography Fallback (Never blank)
+    # 3. Wikimedia Commons Historical/Mythological Art Fallback
     try:
-        search_terms = " ".join(prompt.split()[:4]) + " ancient history"
+        search_terms = " ".join(prompt.split()[:4]) + " mythology art"
         wiki_url = f"https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch={urllib.parse.quote(search_terms)}&gsrnamespace=6&gsrlimit=5&prop=imageinfo&iiprop=url&format=json"
         wres = requests.get(wiki_url, headers={"User-Agent": "AutoHistoryBot/1.0"}, timeout=15).json()
         pages = wres.get("query", {}).get("pages", {})
@@ -262,69 +242,85 @@ def generate_3d_visual(prompt, idx, prefix="scene", is_vertical=True):
                 with open(img_path, "wb") as f:
                     f.write(img_data)
                 if is_valid_image(img_path):
-                    print(f"[Scene {idx}] Loaded real historical visual from Wikimedia.")
                     return img_path, "image"
-    except Exception as e:
-        print(f"[Scene {idx}] Wikimedia fallback skip: {e}")
+    except Exception:
+        pass
 
-    # 5. Procedural Cinematic Parchment/Nebula Art (Never plain black)
-    x = np.linspace(0, 4 * np.pi, w)
-    y = np.linspace(0, 4 * np.pi, h)
-    xv, yv = np.meshgrid(x, y)
-    r = ((np.sin(xv + idx) + 1) * 45 + 35).astype(np.uint8)
-    g = ((np.cos(yv + idx) + 1) * 30 + 25).astype(np.uint8)
-    b = ((np.sin(xv + yv) + 1) * 40 + 45).astype(np.uint8)
-    arr = np.stack([r, g, b], axis=-1)
-    Image.fromarray(arr).filter(ImageFilter.GaussianBlur(8)).save(img_path)
+    # 4. Vibrant Radial Mandala Gradient Fallback (Never black/blank)
+    y_grid, x_grid = np.ogrid[:h, :w]
+    cx, cy = w // 2, h // 2
+    dist = np.sqrt((x_grid - cx)**2 + (y_grid - cy)**2)
+    angle = np.arctan2(y_grid - cy, x_grid - cx)
+    rays = (np.sin(angle * 16 + idx) + 1) * 0.5
+    r = np.clip(90 + rays * 120 - dist * 0.04, 30, 245).astype(np.uint8)
+    g = np.clip(40 + rays * 80 - dist * 0.02, 20, 200).astype(np.uint8)
+    b = np.clip(140 + (1 - rays) * 90 - dist * 0.03, 50, 250).astype(np.uint8)
+    Image.fromarray(np.stack([r, g, b], axis=-1)).save(img_path)
     return img_path, "image"
 
-def create_sound_design(total_duration, beat_times, output_wav="bg_sfx.wav"):
+def create_sound_design(total_duration, beat_times, output_wav="bg_sfx.wav", upbeat=True):
     """
-    Studio-grade dark thriller soundtrack:
-    - Warm minor-chord atmospheric synth pad (A minor / D minor)
-    - Deep cinematic sub-bass pulse
-    - Filtered airy whoosh + deep trailer impact boom on scene cuts
+    Studio-grade audio design:
+    - For Shorts (upbeat=True): Catchy rhythmic percussion groove + melodic pluck + pop/whoosh transition SFX.
+    - For Long Docs (upbeat=False): Dark thriller minor synth pad + sub-bass heartbeat + cinematic boom.
     """
     sr = 44100
     t = np.linspace(0, total_duration, int(sr * total_duration), endpoint=False)
     audio = np.zeros_like(t)
 
-    # 1. Dark Cinematic Minor Pad (A1=55Hz, E2=82.41Hz, A2=110Hz, C3=130.81Hz, E3=164.81Hz)
-    pad_freqs = [55.0, 82.41, 110.0, 130.81, 164.81]
-    pad_weights = [0.16, 0.12, 0.10, 0.07, 0.06]
-    lfo = 0.75 + 0.25 * np.sin(2 * np.pi * 0.15 * t)
-    for f, w in zip(pad_freqs, pad_weights):
-        audio += w * np.sin(2 * np.pi * f * t + 0.3 * np.sin(2 * np.pi * 0.2 * t)) * lfo
-
-    # 2. Rhythmic Tension Heartbeat Pulse every 2.0 seconds
-    for pulse_time in np.arange(0.5, total_duration - 0.6, 2.0):
-        start = int(pulse_time * sr)
-        length = int(0.45 * sr)
-        pt = np.linspace(0, 0.45, length)
-        freq = np.linspace(78, 36, length)
-        env = np.sin(np.pi * np.minimum(pt / 0.08, 1.0)) * np.exp(-6.5 * pt)
-        pulse = 0.24 * np.sin(2 * np.pi * freq * pt) * env
-        audio[start:start+length] += pulse
-
-    # 3. Low-pass filter for smooth Whoosh SFX (eliminates harsh static noise)
-    b_filt, a_filt = butter(4, 900 / (0.5 * sr), btype='low')
-
-    for bt in beat_times:
-        if bt + 0.85 < total_duration:
+    if upbeat:
+        # Catchy 115 BPM upbeat rhythmic groove (Kick + Hi-Hat + Melodic Pluck)
+        beat_interval = 60.0 / 115.0
+        scale_freqs = [261.63, 311.13, 349.23, 392.00, 466.16, 523.25]  # C minor pentatonic
+        for step, bt in enumerate(np.arange(0, total_duration - 0.3, beat_interval / 2)):
             start = int(bt * sr)
-            length = int(0.85 * sr)
-            st = np.linspace(0, 0.85, length)
-            # Deep Trailer Impact Boom
-            boom_env = np.sin(np.pi * np.minimum(st / 0.05, 1.0)) * np.exp(-4.5 * st)
-            boom = 0.38 * np.sin(2 * np.pi * np.linspace(95, 30, length) * st) * boom_env
-            # Smooth Filtered Cinematic Whoosh
-            raw_noise = np.random.normal(0, 1, length)
-            smooth_noise = lfilter(b_filt, a_filt, raw_noise)
-            whoosh_env = np.sin(np.pi * st / 0.85) ** 2
-            whoosh = 0.35 * smooth_noise * whoosh_env
-            audio[start:start+length] += (boom + whoosh)
+            # Punchy Kick on every beat (even steps)
+            if step % 2 == 0:
+                klen = int(0.18 * sr)
+                kt = np.linspace(0, 0.18, klen)
+                kick = 0.28 * np.sin(2 * np.pi * np.linspace(135, 42, klen) * kt) * np.exp(-18 * kt)
+                audio[start:start+klen] += kick
+            # Crisp Hi-hat on off-beats
+            if step % 2 == 1:
+                hlen = int(0.06 * sr)
+                ht = np.linspace(0, 0.06, hlen)
+                hat = 0.08 * np.random.normal(0, 1, hlen) * np.exp(-45 * ht)
+                audio[start:start+hlen] += hat
+            # Playful marimba/synth pluck melody
+            if step % 2 == 0 or step % 4 == 3:
+                plen = int(0.25 * sr)
+                pt = np.linspace(0, 0.25, plen)
+                freq = scale_freqs[(step * 3 + (step // 4)) % len(scale_freqs)]
+                pluck = 0.14 * (np.sin(2 * np.pi * freq * pt) + 0.4 * np.sin(4 * np.pi * freq * pt)) * np.exp(-12 * pt)
+                audio[start:start+plen] += pluck
+    else:
+        # Dark Cinematic Minor Pad for Long Documentaries
+        pad_freqs = [55.0, 82.41, 110.0, 130.81, 164.81]
+        pad_weights = [0.16, 0.12, 0.10, 0.07, 0.06]
+        lfo = 0.75 + 0.25 * np.sin(2 * np.pi * 0.15 * t)
+        for f, w in zip(pad_freqs, pad_weights):
+            audio += w * np.sin(2 * np.pi * f * t + 0.3 * np.sin(2 * np.pi * 0.2 * t)) * lfo
 
-    # Normalize & soft-limit
+    # Smooth low-pass filtered Whoosh + Pop/Boom on every scene cut
+    b_filt, a_filt = butter(4, 1100 / (0.5 * sr), btype='low')
+    for idx, bt in enumerate(beat_times):
+        if bt + 0.35 < total_duration:
+            start = int(bt * sr)
+            length = int(0.35 * sr)
+            st = np.linspace(0, 0.35, length)
+            if upbeat:
+                # Cartoon Pop + Crisp Swish SFX
+                pop_freq = np.linspace(380, 760, int(0.09 * sr))
+                pop = np.zeros(length)
+                pop[:len(pop_freq)] = 0.28 * np.sin(2 * np.pi * pop_freq * st[:len(pop_freq)]) * np.exp(-22 * st[:len(pop_freq)])
+                swish = 0.22 * lfilter(b_filt, a_filt, np.random.normal(0, 1, length)) * (np.sin(np.pi * st / 0.35) ** 2)
+                audio[start:start+length] += (pop + swish)
+            else:
+                boom_env = np.sin(np.pi * np.minimum(st / 0.04, 1.0)) * np.exp(-7 * st)
+                boom = 0.35 * np.sin(2 * np.pi * np.linspace(95, 30, length) * st) * boom_env
+                swish = 0.28 * lfilter(b_filt, a_filt, np.random.normal(0, 1, length)) * (np.sin(np.pi * st / 0.35) ** 2)
+                audio[start:start+length] += (boom + swish)
+
     max_val = np.max(np.abs(audio))
     if max_val > 0:
         audio = (audio / max_val) * 0.85
@@ -335,10 +331,7 @@ def create_high_ctr_thumbnail(bg_image_path, hook_text, output_path="thumbnail.j
     size = (1080, 1920) if is_vertical else (1280, 720)
     img = Image.open(bg_image_path).convert("RGB").resize(size, Image.Resampling.LANCZOS)
     img = ImageEnhance.Contrast(img).enhance(1.25)
-    img = ImageEnhance.Color(img).enhance(1.2)
-
-    overlay = Image.new("RGBA", size, (0, 0, 0, 75))
-    img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+    img = ImageEnhance.Color(img).enhance(1.25)
 
     draw = ImageDraw.Draw(img)
     try:
@@ -349,17 +342,17 @@ def create_high_ctr_thumbnail(bg_image_path, hook_text, output_path="thumbnail.j
     words = hook_text.upper().split()
     lines = [" ".join(words[i:i+2]) for i in range(0, len(words), 2)]
 
-    y_pos = size[1] // 2 - (len(lines) * 65)
+    y_pos = int(size[1] * 0.72) if is_vertical else (size[1] // 2 - (len(lines) * 65))
     for idx, line in enumerate(lines):
         bbox = draw.textbbox((0, 0), line, font=font)
         tw = bbox[2] - bbox[0]
         x_pos = (size[0] - tw) // 2
-        color = (255, 215, 0) if idx % 2 == 0 else (255, 255, 255)
-        for dx in [-5, 0, 5]:
-            for dy in [-5, 0, 5]:
-                draw.text((x_pos + dx, y_pos + dy), line, font=font, fill=(0, 0, 0))
+        color = (255, 225, 0) if idx % 2 == 0 else (255, 255, 255)
+        for dx in range(-6, 7, 2):
+            for dy in range(-6, 7, 2):
+                draw.text((x_pos + dx, y_pos + dy), line, font=font, fill=(15, 5, 25))
         draw.text((x_pos, y_pos), line, font=font, fill=color)
-        y_pos += 130
+        y_pos += 125
 
     img.save(output_path, quality=95)
     return output_path

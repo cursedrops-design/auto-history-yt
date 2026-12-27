@@ -1,5 +1,7 @@
 import os
 import json
+import numpy as np
+from PIL import Image, ImageEnhance
 from moviepy.editor import (
     VideoFileClip, ImageClip, AudioFileClip, CompositeAudioClip,
     concatenate_videoclips, CompositeVideoClip, vfx
@@ -44,7 +46,7 @@ def build_documentary():
             generate_voiceover(scene["narration"], audio_path, is_long=True)
 
         v_audio = AudioFileClip(audio_path)
-        dur = v_audio.duration + 0.35
+        dur = max(v_audio.duration + 0.30, 3.0)
         voice_clips.append(v_audio.set_start(current_time))
 
         media_path, media_type = generate_3d_visual(scene["visual_prompt"], idx, prefix="doc", is_vertical=False)
@@ -56,8 +58,20 @@ def build_documentary():
             else:
                 clip = clip.subclip(0, dur)
         else:
-            base = ImageClip(media_path).resize((2080, 1170))
-            clip = base.resize(lambda t: 1.0 + 0.03 * (t / dur)).set_position("center").set_duration(dur)
+            # Enhance color vibrancy and contrast for cinematic look
+            pil_img = Image.open(media_path).convert("RGB").resize((2080, 1170), Image.Resampling.LANCZOS)
+            pil_img = ImageEnhance.Color(pil_img).enhance(1.22)
+            pil_img = ImageEnhance.Contrast(pil_img).enhance(1.12)
+            enh_path = f"enh_doc_{idx}.png"
+            pil_img.save(enh_path)
+
+            base = ImageClip(enh_path)
+            if idx % 2 == 0:
+                clip = base.resize(lambda t: 1.0 + 0.04 * (t / dur)).set_position("center").set_duration(dur)
+            else:
+                clip = base.resize(lambda t: 1.04 - 0.03 * (t / dur)).set_position(
+                    lambda t: ("center", int(-20 + 15 * np.sin(np.pi * t / dur)))
+                ).set_duration(dur)
 
         clips.append(clip.set_duration(dur))
         current_time += dur
@@ -66,8 +80,9 @@ def build_documentary():
     final_video = concatenate_videoclips(clips, method="compose")
     total_dur = final_video.duration
 
-    sfx_wav = create_sound_design(total_dur, beat_times, "doc_sfx.wav")
-    bg_audio = AudioFileClip(sfx_wav).volumex(0.22)
+    # Updated signature with upbeat=False for dark thriller documentary score
+    sfx_wav = create_sound_design(total_dur, beat_times, "doc_sfx.wav", upbeat=False)
+    bg_audio = AudioFileClip(sfx_wav).volumex(0.24)
     full_voice = CompositeAudioClip(voice_clips).volumex(1.25)
 
     final_audio = CompositeAudioClip([bg_audio, full_voice]).set_duration(total_dur)
@@ -77,6 +92,7 @@ def build_documentary():
     out_file = f"output/{script['topic_id']}_documentary.mp4"
     final_video.write_videofile(out_file, fps=24, codec="libx264", audio_codec="aac", threads=4)
 
+    # Generate High-CTR Movie Poster Thumbnail
     thumb_raw, thumb_type = generate_3d_visual(script["thumbnail_prompt"], 999, prefix="thumb", is_vertical=False)
     if thumb_type == "video":
         t_clip = VideoFileClip(thumb_raw)
@@ -86,6 +102,7 @@ def build_documentary():
 
     thumb_path = create_high_ctr_thumbnail(thumb_raw, script["thumbnail_text"], "output/movie_thumbnail.jpg", is_vertical=False)
 
+    # Auto YouTube Chapter Timestamps in Description
     chapters_text = "\n\nCHAPTERS:\n" + "\n".join(chapters)
     full_description = script["description"] + chapters_text
 
@@ -98,6 +115,7 @@ def build_documentary():
         is_short=False
     )
 
+    # Extract 45s Auto-Trailer Short from Cold Open
     trailer_dur = min(45, total_dur)
     trailer_clip = final_video.subclip(0, trailer_dur).resize(height=1920).crop(x_center=1706, width=1080, height=1920)
     trailer_file = f"output/{script['topic_id']}_trailer.mp4"
