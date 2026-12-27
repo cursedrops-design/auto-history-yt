@@ -1,0 +1,78 @@
+name: 0-Cost Cartoon YouTube Automation
+
+on:
+  schedule:
+    # Rozana 5 Shorts (UTC times)
+    - cron: '0 3,7,11,15,19 * * *'
+    # Har 2 din mein (alternate days) Long Documentary
+    - cron: '30 13 */2 * *'
+  workflow_dispatch:
+    inputs:
+      video_type:
+        description: 'Run shorts or long'
+        required: true
+        default: 'shorts'
+
+permissions:
+  contents: write
+
+jobs:
+  produce-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg & System Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg wget unzip libasound2 fonts-dejavu-core
+
+      - name: Install Rhubarb Lip Sync (0-Cost)
+        run: |
+          wget -q https://github.com/DanielSWolf/rhubarb-lip-sync/releases/download/v1.13.0/Rhubarb-Lip-Sync-1.13.0-Linux.zip
+          unzip -q Rhubarb-Lip-Sync-1.13.0-Linux.zip
+          sudo mv Rhubarb-Lip-Sync-1.13.0-Linux/rhubarb /usr/local/bin/
+          sudo mv Rhubarb-Lip-Sync-1.13.0-Linux/res /usr/local/bin/
+          sudo chmod +x /usr/local/bin/rhubarb
+          rm -rf Rhubarb-Lip-Sync-1.13.0-Linux*
+
+      - name: Install Python Libraries
+        run: |
+          pip install --upgrade pip
+          pip install edge-tts gTTS pillow numpy google-api-python-client google-auth-oauthlib
+
+      - name: Run Automation Script
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          if [ "${{ github.event.inputs.video_type }}" == "long" ] || [ "${{ github.event.schedule }}" == "30 13 */2 * *" ]; then
+            python main.py
+          else
+            python shorts.py
+          fi
+
+      - name: Save Topic History & Checkpoints (Zero Repetition)
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add used_topics.json
+          git commit -m "Update used topics history" || echo "No topic changes"
+          git push
+
+      - name: Upload Video & Thumbnail Artifacts (Direct Download)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rendered-youtube-files
+          path: output_deliverables/
+          retention-days: 7
