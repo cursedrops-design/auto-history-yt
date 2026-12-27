@@ -1,159 +1,92 @@
 import os
-import json
-import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageEnhance
-from moviepy.editor import (
-    VideoFileClip, ImageClip, AudioFileClip, CompositeAudioClip,
-    concatenate_videoclips, CompositeVideoClip, vfx
-)
-from utils import (
-    generate_unique_script, generate_voiceover, generate_3d_visual,
-    create_sound_design, create_high_ctr_thumbnail, upload_to_youtube, save_used_topic
+from cartoon_animator import CartoonAnimator
+from youtube_helper import (
+    load_used_topics, mark_topic_used, generate_expressive_voice,
+    add_rhythmic_sub_bass_and_ducking, concat_videos,
+    generate_high_ctr_thumbnail, upload_to_youtube
 )
 
-CHECKPOINT_FILE = "short_checkpoint.json"
+SHORTS_TOPICS = [
+    {
+        "id": "short_roanoke_1587",
+        "title": "I Found The Truth Behind The 1587 Roanoke Disappearance #shorts",
+        "scenes": [
+            ("I stepped onto Roanoke Island and realized 115 people vanished without a single grave.", "shocked"),
+            ("There were no signs of battle, no burned houses, just one word carved into a wooden post.", "secret"),
+            ("Historians hid the real reason they left their colony behind in the dead of night.", "explain")
+        ]
+    },
+    {
+        "id": "short_dyatlov_1959",
+        "title": "Why Did 9 Hikers Rip Open Their Tent From The Inside? #shorts",
+        "scenes": [
+            ("Imagine cutting your own tent open from the inside at minus thirty degrees.", "shocked"),
+            ("In 1959, nine experienced hikers ran barefoot into the freezing Ural Mountains.", "secret"),
+            ("Investigators found radiation on their clothes and classified the case for decades.", "explain")
+        ]
+    },
+    {
+        "id": "short_voynich_manuscript",
+        "title": "Nobody On Earth Can Read This 600 Year Old Book #shorts",
+        "scenes": [
+            ("I tried decoding a 600-year-old book that broke every military cryptographer on Earth.", "shocked"),
+            ("It is filled with plants that do not exist and star charts nobody recognizes.", "secret"),
+            ("Either it is the greatest hoax in history or knowledge from a lost civilization.", "explain")
+        ]
+    },
+    {
+        "id": "short_taos_hum",
+        "title": "Why Only 2 Percent Of People Hear This Low Frequency Sound #shorts",
+        "scenes": [
+            ("If you hear a low diesel engine humming at 3 AM when nothing is running, listen closely.", "secret"),
+            ("For decades, residents in Taos reported a mysterious hum that microphones cannot record.", "shocked"),
+            ("Scientists still cannot explain why only two percent of human brains pick it up.", "explain")
+        ]
+    },
+    {
+        "id": "short_mary_celeste",
+        "title": "The Ghost Ship Found With Hot Food Still On The Table #shorts",
+        "scenes": [
+            ("Boarding a ship in the middle of the Atlantic with nobody steering is terrifying.", "shocked"),
+            ("In 1872, the Mary Celeste was found with six months of food and intact cargo.", "secret"),
+            ("Every crew member vanished into thin air, and the lifeboat was completely gone.", "explain")
+        ]
+    }
+]
 
-def create_atrangi_caption_overlay(caption_text, highlight_word, duration, size=(1080, 1920)):
-    """
-    Exact caption style from the reference reel:
-    - Lower-third dark purple vignette gradient so text pops 100% clearly
-    - Rounded white & bright yellow bold font with thick dark purple/black stroke + drop shadow
-    """
-    img = Image.new("RGBA", size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
+def run_shorts():
+    used = load_used_topics()
+    selected = next((t for t in SHORTS_TOPICS if t["id"] not in used), None)
+    if not selected:
+        print("All queued Shorts topics have been used! Add new topics to SHORTS_TOPICS.")
+        return
 
-    # Bottom gradient bar for crisp caption contrast
-    for y in range(int(size[1] * 0.65), size[1]):
-        alpha = int(210 * ((y - size[1] * 0.65) / (size[1] * 0.35)))
-        draw.line([(0, y), (size[0], y)], fill=(18, 5, 32, alpha))
+    work_dir = os.path.join("build_short", selected["id"])
+    deliverables_dir = "output_deliverables"
+    os.makedirs(work_dir, exist_ok=True)
+    os.makedirs(deliverables_dir, exist_ok=True)
 
-    try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 84)
-    except Exception:
-        font = ImageFont.load_default()
+    animator = CartoonAnimator(width=1080, height=1920, fps=24)
+    scene_clips = []
 
-    words = caption_text.split()
-    hl = (highlight_word or "").strip(".,!?").lower()
+    for idx, (text, emotion) in enumerate(selected["scenes"]):
+        mp3_path = os.path.join(work_dir, f"scene_{idx}.mp3")
+        mp4_path = os.path.join(work_dir, f"scene_{idx}.mp4")
+        generate_expressive_voice(text, mp3_path, voice="en-US-BrianMultilingualNeural")
+        animator.render_scene(mp3_path, text, mp4_path, os.path.join(work_dir, f"s_{idx}"), emotion=emotion)
+        scene_clips.append(mp4_path)
 
-    # Measure total width to center the line with mixed yellow/white words
-    word_widths = []
-    space_w = draw.textbbox((0, 0), " ", font=font)[2]
-    for w in words:
-        bbox = draw.textbbox((0, 0), w, font=font)
-        word_widths.append(bbox[2] - bbox[0])
+    raw_short = os.path.join(work_dir, "raw_short.mp4")
+    final_short = os.path.join(deliverables_dir, f"{selected['id']}.mp4")
+    thumb_jpg = os.path.join(deliverables_dir, f"{selected['id']}_thumb.jpg")
 
-    total_w = sum(word_widths) + space_w * max(0, len(words) - 1)
-    # Wrap into 2 lines if too wide
-    if total_w > size[0] - 100 and len(words) > 2:
-        mid = len(words) // 2
-        lines = [words[:mid], words[mid:]]
-    else:
-        lines = [words]
+    concat_videos(scene_clips, raw_short, work_dir)
+    add_rhythmic_sub_bass_and_ducking(raw_short, final_short)
+    generate_high_ctr_thumbnail(selected["title"], thumb_jpg, is_short=True)
 
-    y = int(size[1] * 0.74)
-    for line_words in lines:
-        l_widths = [draw.textbbox((0, 0), w, font=font)[2] for w in line_words]
-        l_total = sum(l_widths) + space_w * max(0, len(line_words) - 1)
-        x = (size[0] - l_total) // 2
-
-        for w, ww in zip(line_words, l_widths):
-            clean_w = w.strip(".,!?").lower()
-            is_hl = (hl and clean_w == hl) or (not hl and w == line_words[0])
-            fill_color = (255, 225, 0, 255) if is_hl else (255, 255, 255, 255)
-
-            # Drop shadow
-            draw.text((x + 4, y + 7), w, font=font, fill=(10, 0, 20, 230))
-            # Thick outline
-            for dx in range(-5, 6, 2):
-                for dy in range(-5, 6, 2):
-                    draw.text((x + dx, y + dy), w, font=font, fill=(20, 5, 35, 255))
-            draw.text((x, y), w, font=font, fill=fill_color)
-            x += ww + space_w
-        y += 100
-
-    return ImageClip(np.array(img)).set_duration(duration)
-
-def build_short():
-    if os.path.exists(CHECKPOINT_FILE):
-        with open(CHECKPOINT_FILE, "r", encoding="utf-8") as f:
-            script = json.load(f)
-        print("Resuming Short from checkpoint...")
-    else:
-        script = generate_unique_script(mode="short")
-        with open(CHECKPOINT_FILE, "w", encoding="utf-8") as f:
-            json.dump(script, f, indent=2)
-
-    clips = []
-    voice_clips = []
-    beat_times = []
-    current_time = 0.0
-    char_base = script.get("character_base", "Cute expressive cartoon mascot with big glossy eyes")
-
-    for idx, scene in enumerate(script["scenes"]):
-        audio_path = f"short_voice_{idx}.mp3"
-        if not os.path.exists(audio_path):
-            generate_voiceover(scene["narration"], audio_path, is_long=False)
-
-        v_audio = AudioFileClip(audio_path)
-        dur = max(v_audio.duration + 0.08, 1.8)
-        voice_clips.append(v_audio.set_start(current_time))
-
-        full_visual_prompt = f"{char_base}. {scene['visual_prompt']}"
-        media_path, media_type = generate_3d_visual(full_visual_prompt, idx, prefix="short", is_vertical=True)
-
-        # Enhance color vibrancy to match the reference reel
-        pil_img = Image.open(media_path).convert("RGB").resize((1160, 2060), Image.Resampling.LANCZOS)
-        pil_img = ImageEnhance.Color(pil_img).enhance(1.25)
-        pil_img = ImageEnhance.Contrast(pil_img).enhance(1.12)
-        enhanced_path = f"enh_short_{idx}.png"
-        pil_img.save(enhanced_path)
-
-        # Dynamic alternating motion (Punch-in zoom on even scenes, subtle bounce/pan on odd scenes)
-        base = ImageClip(enhanced_path)
-        if idx % 2 == 0:
-            clip = base.resize(lambda t: 1.0 + 0.07 * (t / dur)).set_position("center").set_duration(dur)
-        else:
-            clip = base.resize(lambda t: 1.07 - 0.06 * (t / dur)).set_position(
-                lambda t: ("center", int(-30 + 18 * np.sin(2 * np.pi * t / dur)))
-            ).set_duration(dur)
-
-        caption_clip = create_atrangi_caption_overlay(
-            scene.get("caption", ""),
-            scene.get("highlight_word", ""),
-            dur
-        )
-        scene_comp = CompositeVideoClip([clip, caption_clip], size=(1080, 1920)).set_duration(dur)
-
-        clips.append(scene_comp)
-        current_time += dur
-        beat_times.append(current_time)
-
-    final_video = concatenate_videoclips(clips, method="compose")
-    total_dur = final_video.duration
-
-    # Upbeat rhythmic background music + pop/whoosh SFX on every scene cut
-    sfx_wav = create_sound_design(total_dur, beat_times, "short_sfx.wav", upbeat=True)
-    bg_audio = AudioFileClip(sfx_wav).volumex(0.30)
-    full_voice = CompositeAudioClip(voice_clips).volumex(1.30)
-
-    final_audio = CompositeAudioClip([bg_audio, full_voice]).set_duration(total_dur)
-    final_video = final_video.set_audio(final_audio)
-
-    os.makedirs("output", exist_ok=True)
-    out_file = f"output/{script['topic_id']}_short.mp4"
-    final_video.write_videofile(out_file, fps=30, codec="libx264", audio_codec="aac", threads=4)
-
-    upload_to_youtube(
-        video_path=out_file,
-        title=script["title"],
-        description=script["description"],
-        tags=script["tags"],
-        is_short=True
-    )
-
-    save_used_topic(script["title"])
-    if os.path.exists(CHECKPOINT_FILE):
-        os.remove(CHECKPOINT_FILE)
+    desc = f"{selected['title']}\n\nSubscribe for daily historical & unsolved mysteries!\n#history #mystery #shorts"
+    upload_to_youtube(final_short, thumb_jpg, selected["title"], desc, ["history", "mystery", "shorts", "animation"])
+    mark_topic_used(selected["id"])
 
 if __name__ == "__main__":
-    build_short()
+    run_shorts()

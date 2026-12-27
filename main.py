@@ -1,137 +1,150 @@
 import os
-import json
-import numpy as np
-from PIL import Image, ImageEnhance
-from moviepy.editor import (
-    VideoFileClip, ImageClip, AudioFileClip, CompositeAudioClip,
-    concatenate_videoclips, CompositeVideoClip, vfx
-)
-from utils import (
-    generate_unique_script, generate_voiceover, generate_3d_visual,
-    create_sound_design, create_high_ctr_thumbnail, upload_to_youtube, save_used_topic
+import subprocess
+from cartoon_animator import CartoonAnimator
+from youtube_helper import (
+    load_used_topics, mark_topic_used, generate_expressive_voice,
+    add_rhythmic_sub_bass_and_ducking, concat_videos,
+    generate_high_ctr_thumbnail, upload_to_youtube
 )
 
-CHECKPOINT_FILE = "doc_checkpoint.json"
+LONG_DOCUMENTARIES = [
+    {
+        "id": "doc_bronze_age_collapse",
+        "title": "The Night Civilization Vanished: Inside The 1177 BC Collapse",
+        "acts": [
+            {
+                "chapter": "Cold Open: The Burning Coastlines",
+                "voice": "en-US-AndrewMultilingualNeural",
+                "emotion": "shocked",
+                "text": "Imagine a world connected by global trade, grand palaces, and advanced writing suddenly collapsing in a single generation. In 1177 BC, thriving empires across the Mediterranean burned to ash, leaving behind desperate clay tablets begging for help that never arrived."
+            },
+            {
+                "chapter": "Act 1: The Golden Age Before The Storm",
+                "voice": "en-US-BrianMultilingualNeural",
+                "emotion": "explain",
+                "text": "For centuries, Egypt, the Hittites, and the Mycenaeans ruled a golden age of diplomacy and wealth. Ships carried tin, copper, and luxury goods across open waters. Nobody believed this interconnected world could ever fall—until the sea raiders appeared on the horizon."
+            },
+            {
+                "chapter": "Act 2: The Mystery of The Sea Peoples",
+                "voice": "en-US-AndrewMultilingualNeural",
+                "emotion": "secret",
+                "text": "Egyptian temple walls depict fierce warriors arriving by ship, destroying coastal cities one by one. Where did they come from, and why were entire armies unable to stop them? The truth was far more terrifying than a single invasion."
+            },
+            {
+                "chapter": "Act 3: Mega-Drought & The Domino Effect",
+                "voice": "en-US-BrianMultilingualNeural",
+                "emotion": "shocked",
+                "text": "Pollen samples from ancient lake beds reveal a 300-year mega-drought that starved millions. Earthquakes shattered palace walls, trade routes snapped, and rebellions erupted from within. When one empire fell, the entire system collapsed like dominoes."
+            },
+            {
+                "chapter": "Act 4: The Dark Age & Legacy",
+                "voice": "en-US-AndrewMultilingualNeural",
+                "emotion": "explain",
+                "text": "Writing vanished in Greece for four hundred years. Cities were abandoned to the wind. Yet from those ashes, new alphabets and modern civilizations eventually rose—carrying a warning for our own interconnected world today."
+            }
+        ]
+    },
+    {
+        "id": "doc_library_of_alexandria",
+        "title": "What Was Really Lost Inside The Library of Alexandria?",
+        "acts": [
+            {
+                "chapter": "Cold Open: Half a Million Scrolls",
+                "voice": "en-US-AndrewMultilingualNeural",
+                "emotion": "shocked",
+                "text": "Every ship that docked in Alexandria had its books seized and copied by royal scribes. Over half a million scrolls of ancient science, astronomy, and lost histories stood inside one building—until fire and neglect erased centuries of human genius."
+            },
+            {
+                "chapter": "Act 1: Building The Brain of The Ancient World",
+                "voice": "en-US-BrianMultilingualNeural",
+                "emotion": "explain",
+                "text": "Founded under the Ptolemaic dynasty, the Great Library was not just a storage room—it was an ancient research institute where scholars calculated the circumference of the Earth using shadows and geometry."
+            },
+            {
+                "chapter": "Act 2: The Forbidden & Lost Manuscripts",
+                "voice": "en-US-AndrewMultilingualNeural",
+                "emotion": "secret",
+                "text": "Catalogs mention hundreds of plays by Sophocles, early heliocentric theories claiming the Earth orbited the Sun, and mechanical steam blueprints that vanished before the modern era could rediscover them."
+            },
+            {
+                "chapter": "Act 3: The Slow Death of Knowledge",
+                "voice": "en-US-BrianMultilingualNeural",
+                "emotion": "shocked",
+                "text": "Contrary to popular myth, the library did not burn in a single night. Budget cuts, civil wars, Caesar's siege, and centuries of political purges slowly drained its shelves until nothing remained."
+            },
+            {
+                "chapter": "Act 4: Echoes in Modern Science",
+                "voice": "en-US-AndrewMultilingualNeural",
+                "emotion": "explain",
+                "text": "A handful of scrolls survived in distant monasteries and desert sands, reminding us how fragile human knowledge truly is when empires stop protecting truth."
+            }
+        ]
+    }
+]
+
+def get_duration(mp4_path):
+    res = subprocess.run([
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", mp4_path
+    ], capture_output=True, text=True)
+    return float(res.stdout.strip() or 0.0)
 
 def format_timestamp(seconds):
     mins = int(seconds // 60)
     secs = int(seconds % 60)
     return f"{mins:02d}:{secs:02d}"
 
-def build_documentary():
-    if os.path.exists(CHECKPOINT_FILE):
-        with open(CHECKPOINT_FILE, "r", encoding="utf-8") as f:
-            script = json.load(f)
-        print("Resuming Documentary from checkpoint...")
-    else:
-        script = generate_unique_script(mode="long")
-        with open(CHECKPOINT_FILE, "w", encoding="utf-8") as f:
-            json.dump(script, f, indent=2)
+def run_long_documentary():
+    used = load_used_topics()
+    selected = next((d for d in LONG_DOCUMENTARIES if d["id"] not in used), None)
+    if not selected:
+        print("All queued Documentary topics have been used! Add new documentaries to LONG_DOCUMENTARIES.")
+        return
 
-    clips = []
-    voice_clips = []
-    beat_times = []
-    chapters = []
-    seen_acts = set()
+    work_dir = os.path.join("build_long", selected["id"])
+    deliverables_dir = "output_deliverables"
+    os.makedirs(work_dir, exist_ok=True)
+    os.makedirs(deliverables_dir, exist_ok=True)
+
+    animator = CartoonAnimator(width=1920, height=1080, fps=24)
+    chapter_clips = []
+    timestamps_lines = ["Chapters:"]
     current_time = 0.0
 
-    for idx, scene in enumerate(script["scenes"]):
-        act_name = scene.get("act", "Chapter")
-        if act_name not in seen_acts:
-            seen_acts.add(act_name)
-            chapters.append(f"{format_timestamp(current_time)} - {act_name}")
+    for idx, act in enumerate(selected["acts"]):
+        mp3_path = os.path.join(work_dir, f"act_{idx}.mp3")
+        mp4_path = os.path.join(work_dir, f"act_{idx}.mp4")
 
-        audio_path = f"doc_voice_{idx}.mp3"
-        if not os.path.exists(audio_path):
-            generate_voiceover(scene["narration"], audio_path, is_long=True)
+        generate_expressive_voice(act["text"], mp3_path, voice=act["voice"])
+        animator.render_scene(mp3_path, act["text"], mp4_path, os.path.join(work_dir, f"a_{idx}"), emotion=act["emotion"])
 
-        v_audio = AudioFileClip(audio_path)
-        dur = max(v_audio.duration + 0.30, 3.0)
-        voice_clips.append(v_audio.set_start(current_time))
+        timestamps_lines.append(f"{format_timestamp(current_time)} - {act['chapter']}")
+        current_time += get_duration(mp4_path)
+        chapter_clips.append(mp4_path)
 
-        media_path, media_type = generate_3d_visual(scene["visual_prompt"], idx, prefix="doc", is_vertical=False)
+    raw_doc = os.path.join(work_dir, "raw_doc.mp4")
+    final_doc = os.path.join(deliverables_dir, f"{selected['id']}_FULL.mp4")
+    trailer_short = os.path.join(deliverables_dir, f"{selected['id']}_TRAILER_SHORT.mp4")
+    poster_jpg = os.path.join(deliverables_dir, f"{selected['id']}_POSTER.jpg")
 
-        if media_type == "video":
-            clip = VideoFileClip(media_path).without_audio().resize((1920, 1080))
-            if clip.duration < dur:
-                clip = clip.fx(vfx.loop, duration=dur)
-            else:
-                clip = clip.subclip(0, dur)
-        else:
-            # Enhance color vibrancy and contrast for cinematic look
-            pil_img = Image.open(media_path).convert("RGB").resize((2080, 1170), Image.Resampling.LANCZOS)
-            pil_img = ImageEnhance.Color(pil_img).enhance(1.22)
-            pil_img = ImageEnhance.Contrast(pil_img).enhance(1.12)
-            enh_path = f"enh_doc_{idx}.png"
-            pil_img.save(enh_path)
+    concat_videos(chapter_clips, raw_doc, work_dir)
+    add_rhythmic_sub_bass_and_ducking(raw_doc, final_doc)
+    generate_high_ctr_thumbnail(selected["title"], poster_jpg, is_short=False)
 
-            base = ImageClip(enh_path)
-            if idx % 2 == 0:
-                clip = base.resize(lambda t: 1.0 + 0.04 * (t / dur)).set_position("center").set_duration(dur)
-            else:
-                clip = base.resize(lambda t: 1.04 - 0.03 * (t / dur)).set_position(
-                    lambda t: ("center", int(-20 + 15 * np.sin(np.pi * t / dur)))
-                ).set_duration(dur)
+    subprocess.run([
+        "ffmpeg", "-y", "-i", chapter_clips[0],
+        "-vf", "crop=ih*9/16:ih,scale=1080:1920",
+        "-c:a", "copy", trailer_short
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
-        clips.append(clip.set_duration(dur))
-        current_time += dur
-        beat_times.append(current_time)
-
-    final_video = concatenate_videoclips(clips, method="compose")
-    total_dur = final_video.duration
-
-    # Updated signature with upbeat=False for dark thriller documentary score
-    sfx_wav = create_sound_design(total_dur, beat_times, "doc_sfx.wav", upbeat=False)
-    bg_audio = AudioFileClip(sfx_wav).volumex(0.24)
-    full_voice = CompositeAudioClip(voice_clips).volumex(1.25)
-
-    final_audio = CompositeAudioClip([bg_audio, full_voice]).set_duration(total_dur)
-    final_video = final_video.set_audio(final_audio)
-
-    os.makedirs("output", exist_ok=True)
-    out_file = f"output/{script['topic_id']}_documentary.mp4"
-    final_video.write_videofile(out_file, fps=24, codec="libx264", audio_codec="aac", threads=4)
-
-    # Generate High-CTR Movie Poster Thumbnail
-    thumb_raw, thumb_type = generate_3d_visual(script["thumbnail_prompt"], 999, prefix="thumb", is_vertical=False)
-    if thumb_type == "video":
-        t_clip = VideoFileClip(thumb_raw)
-        t_clip.save_frame("thumb_base.png", t=0.1)
-        thumb_raw = "thumb_base.png"
-        t_clip.close()
-
-    thumb_path = create_high_ctr_thumbnail(thumb_raw, script["thumbnail_text"], "output/movie_thumbnail.jpg", is_vertical=False)
-
-    # Auto YouTube Chapter Timestamps in Description
-    chapters_text = "\n\nCHAPTERS:\n" + "\n".join(chapters)
-    full_description = script["description"] + chapters_text
-
-    doc_id = upload_to_youtube(
-        video_path=out_file,
-        title=script["title"],
-        description=full_description,
-        tags=script["tags"],
-        thumbnail_path=thumb_path,
-        is_short=False
+    description = (
+        f"{selected['title']}\n\n"
+        + "\n".join(timestamps_lines)
+        + "\n\n#documentary #history #animation #unsolvedmysteries"
     )
 
-    # Extract 45s Auto-Trailer Short from Cold Open
-    trailer_dur = min(45, total_dur)
-    trailer_clip = final_video.subclip(0, trailer_dur).resize(height=1920).crop(x_center=1706, width=1080, height=1920)
-    trailer_file = f"output/{script['topic_id']}_trailer.mp4"
-    trailer_clip.write_videofile(trailer_file, fps=30, codec="libx264", audio_codec="aac", threads=4)
-
-    upload_to_youtube(
-        video_path=trailer_file,
-        title=f"{script['title'][:75]} (Trailer) #shorts",
-        description=f"Watch the full documentary on our channel! Full video: https://youtu.be/{doc_id}\n#documentary #history #shorts",
-        tags=script["tags"] + ["shorts", "trailer"],
-        is_short=True
-    )
-
-    save_used_topic(script["title"])
-    if os.path.exists(CHECKPOINT_FILE):
-        os.remove(CHECKPOINT_FILE)
+    upload_to_youtube(final_doc, poster_jpg, selected["title"], description, ["documentary", "history", "animation", "mystery"])
+    mark_topic_used(selected["id"])
 
 if __name__ == "__main__":
-    build_documentary()
+    run_long_documentary()
