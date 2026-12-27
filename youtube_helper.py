@@ -41,7 +41,7 @@ def generate_expressive_voice(text, out_mp3, voice="en-US-BrianMultilingualNeura
     return out_mp3
 
 def add_rhythmic_sub_bass_and_ducking(video_mp4, final_mp4):
-    subprocess.run([
+    res = subprocess.run([
         "ffmpeg", "-y",
         "-i", video_mp4,
         "-f", "lavfi", "-i", "sine=frequency=55:sample_rate=44100",
@@ -50,18 +50,33 @@ def add_rhythmic_sub_bass_and_ducking(video_mp4, final_mp4):
         "-map", "0:v", "-map", "[aout]",
         "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
         final_mp4
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    ], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg sub-bass mix failed:\n{res.stderr}")
     return final_mp4
 
 def concat_videos(mp4_list, output_mp4, work_dir):
+    if not mp4_list:
+        raise ValueError("concat_videos received an empty mp4_list!")
     list_file = os.path.join(work_dir, "concat_list.txt")
     with open(list_file, "w", encoding="utf-8") as f:
         for mp4 in mp4_list:
             f.write(f"file '{os.path.abspath(mp4)}'\n")
-    subprocess.run([
+    res = subprocess.run([
         "ffmpeg", "-y", "-f", "concat", "-safe", "0",
         "-i", list_file, "-c", "copy", output_mp4
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    ], capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"[Concat] Stream copy failed, retrying with re-encode: {res.stderr[:250]}")
+        res2 = subprocess.run([
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+            "-i", list_file,
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
+            "-c:a", "aac", "-b:a", "192k",
+            output_mp4
+        ], capture_output=True, text=True)
+        if res2.returncode != 0:
+            raise RuntimeError(f"FFmpeg concat failed:\n{res2.stderr}")
     return output_mp4
 
 def generate_high_ctr_thumbnail(title_text, out_jpg, is_short=False):
@@ -103,12 +118,12 @@ def generate_high_ctr_thumbnail(title_text, out_jpg, is_short=False):
     return out_jpg
 
 def upload_to_youtube(video_path, thumbnail_path, title, description, tags):
-    client_id = os.environ.get("YOUTUBE_CLIENT_ID")
-    client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET")
-    refresh_token = os.environ.get("YOUTUBE_REFRESH_TOKEN")
+    client_id = os.environ.get("YOUTUBE_CLIENT_ID") or os.environ.get("YT_CLIENT_ID")
+    client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET") or os.environ.get("YT_CLIENT_SECRET")
+    refresh_token = os.environ.get("YOUTUBE_REFRESH_TOKEN") or os.environ.get("YT_REFRESH_TOKEN")
 
     if not all([client_id, client_secret, refresh_token]):
-        print("YouTube secrets not found. Saved video locally in output_deliverables/.")
+        print("YouTube secrets not found (YOUTUBE_* or YT_*). Saved video locally in output_deliverables/.")
         return None
 
     creds = Credentials(
@@ -139,10 +154,13 @@ def upload_to_youtube(video_path, thumbnail_path, title, description, tags):
     video_id = response.get("id")
 
     if video_id and thumbnail_path and os.path.exists(thumbnail_path):
-        youtube.thumbnails().set(
-            videoId=video_id,
-            media_body=MediaFileUpload(thumbnail_path, mimetype="image/jpeg")
-        ).execute()
+        try:
+            youtube.thumbnails().set(
+                videoId=video_id,
+                media_body=MediaFileUpload(thumbnail_path, mimetype="image/jpeg")
+            ).execute()
+        except Exception as e:
+            print(f"[YouTube] Thumbnail upload warning: {e}")
 
     print(f"Uploaded successfully: https://youtu.be/{video_id}")
     return video_id

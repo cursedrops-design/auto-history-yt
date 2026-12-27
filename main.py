@@ -17,6 +17,8 @@ def get_duration(media_path):
         "ffprobe", "-v", "error", "-show_entries", "format=duration",
         "-of", "default=noprint_wrappers=1:nokey=1", media_path
     ], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"ffprobe failed on {media_path}: {res.stderr}")
     return float(res.stdout.strip() or 0.0)
 
 
@@ -27,7 +29,7 @@ def format_timestamp(seconds):
 
 
 def mix_voice_with_bgm_and_sfx(video_mp4, bg_sfx_wav, final_mp4, bgm_volume=0.18):
-    subprocess.run([
+    res = subprocess.run([
         "ffmpeg", "-y",
         "-i", video_mp4,
         "-i", bg_sfx_wav,
@@ -36,7 +38,9 @@ def mix_voice_with_bgm_and_sfx(video_mp4, bg_sfx_wav, final_mp4, bgm_volume=0.18
         "-map", "0:v", "-map", "[aout]",
         "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
         final_mp4
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    ], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg BGM mix failed for {final_mp4}:\n{res.stderr}")
     return final_mp4
 
 
@@ -47,6 +51,9 @@ def run_long_documentary():
     base_desc = script.get("description", title)
     tags = script.get("tags", ["documentary", "history", "animation", "mystery"])
     scenes = script.get("scenes", [])
+
+    if not scenes:
+        raise ValueError("generate_unique_script returned 0 scenes!")
 
     work_dir = os.path.join("build_long", topic_id)
     deliverables_dir = "output_deliverables"
@@ -74,19 +81,27 @@ def run_long_documentary():
         mp3_path = os.path.join(work_dir, f"scene_{idx}.mp3")
         mp4_path = os.path.join(work_dir, f"scene_{idx}.mp4")
 
+        print(f"[Long] Scene {idx + 1}/{len(scenes)}: generating English voiceover...")
         generate_voiceover(narration, mp3_path, is_long=True)
+        if not os.path.exists(mp3_path) or os.path.getsize(mp3_path) < 500:
+            raise RuntimeError(f"Voiceover missing or empty for scene {idx}: {mp3_path}")
+
+        print(f"[Long] Scene {idx + 1}/{len(scenes)}: generating visual...")
         bg_path, _ = generate_3d_visual(v_prompt, idx, prefix=f"doc_{topic_id}", is_vertical=False)
         if first_bg_img is None:
             first_bg_img = bg_path
 
+        print(f"[Long] Scene {idx + 1}/{len(scenes)}: rendering animation + English captions...")
         animator.render_scene(
             mp3_path, narration, mp4_path,
             os.path.join(work_dir, f"d_{idx}"),
             emotion=emotion,
-            bg_image_path=bg_path
+            bg_image_path=bg_path,
+            caption_text=narration,
         )
 
         dur = get_duration(mp4_path)
+        print(f"[Long] Scene {idx + 1} done ({dur:.2f}s)")
         if idx > 0:
             beat_times.append(elapsed)
         elapsed += dur
@@ -97,8 +112,11 @@ def run_long_documentary():
     final_doc = os.path.join(deliverables_dir, f"{topic_id}_FULL.mp4")
     poster_jpg = os.path.join(deliverables_dir, f"{topic_id}_POSTER.jpg")
 
+    print("[Long] Concatenating scenes...")
     concat_videos(scene_clips, raw_doc, work_dir)
+    print("[Long] Creating BGM + SFX track...")
     create_sound_design(elapsed + 0.5, beat_times, output_wav=bg_sfx_wav, upbeat=False)
+    print("[Long] Mixing English voiceover with BGM/SFX...")
     mix_voice_with_bgm_and_sfx(raw_doc, bg_sfx_wav, final_doc, bgm_volume=0.18)
 
     if first_bg_img:
@@ -110,6 +128,7 @@ def run_long_documentary():
         + "\n\n#documentary #history #animation #ancientmysteries"
     )
 
+    print(f"[Long] Final video ready: {final_doc} ({os.path.getsize(final_doc)} bytes)")
     upload_to_youtube(final_doc, poster_jpg, title, full_description, tags)
     save_used_topic(title)
     save_used_topic(topic_id)

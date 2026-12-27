@@ -6,26 +6,21 @@ import urllib.parse
 import asyncio
 import requests
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
+from PIL import Image, ImageDraw, ImageFont, ImageEnhance
 from google import genai
 from google.genai import types
 import edge_tts
 from gtts import gTTS
 from scipy.io.wavfile import write as wav_write
 from scipy.signal import butter, lfilter
-from moviepy.editor import (
-    VideoFileClip, ImageClip, AudioFileClip, CompositeAudioClip,
-    concatenate_videoclips, CompositeVideoClip, vfx
-)
-from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
+from moviepy.editor import VideoFileClip
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 HF_TOKEN = os.environ.get("HF_TOKEN")
-client = genai.Client(api_key=GEMINI_API_KEY)
+client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 HISTORY_FILE = "used_topics.json"
+
 
 def load_used_topics():
     if os.path.exists(HISTORY_FILE):
@@ -36,6 +31,7 @@ def load_used_topics():
                 return []
     return []
 
+
 def save_used_topic(topic_title):
     topics = load_used_topics()
     if topic_title not in topics:
@@ -43,7 +39,25 @@ def save_used_topic(topic_title):
         with open(HISTORY_FILE, "w", encoding="utf-8") as f:
             json.dump(topics, f, indent=2, ensure_ascii=False)
 
+
+def _strip_json_fences(text):
+    text = (text or "").strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return text
+
+
 def generate_unique_script(mode="short"):
+    if client is None:
+        raise RuntimeError(
+            "GEMINI_API_KEY environment variable is missing! Set GEMINI_API_KEY in GitHub Secrets or your local env."
+        )
+
     used_topics = load_used_topics()
     used_str = ", ".join(used_topics[-50:]) if used_topics else "None"
 
@@ -53,12 +67,12 @@ def generate_unique_script(mode="short"):
         Generate a 100% NEW, untold, witty, first-person animated storytelling script in crisp, engaging English where the MAIN HISTORICAL/MYTHOLOGICAL CREATURE, ARTIFACT, OR CHARACTER speaks directly to the viewer in 1st person ("I", "me")!
         STRICT RULE: Do NOT use or repeat any of these past topics: [{used_str}].
 
-        Style & Structure Rules (Exact Viral Formula):
-        1. **First-Person Mascot/Character POV (0-4s Shocking Hook):** The main character/creature speaks directly to the viewer with a hilarious/shocking claim + unexpected twist (e.g., "I eat your grandfather's sacred feast... and the reason is a 10-headed Demon King! How? Let me tell you...").
+        Style & Structure Rules:
+        1. **First-Person Mascot/Character POV (0-4s Shocking Hook):** The main character/creature speaks directly to the viewer with a surprising claim + unexpected twist.
         2. **Fast-Paced Micro-Scenes:** Break into 14 to 18 ultra-short, punchy visual beats (2.5 to 4 seconds each, ~55-65 seconds total, ~140-165 words).
-        3. **Rhythmic Storytelling + Relatable Modern Twist:** Explain the real ancient myth/history with punchy rhythm, then connect it to a relatable modern friend/life situation so viewers want to share it with a friend!
-        4. **Interactive CTA:** End with a clever question asking viewers to tag/share with that one friend and comment.
-        5. **Visual Art Direction:** Every visual_prompt MUST specify: "Vibrant 2D/2.5D stylized vector cartoon character illustration, bold dark outlines, expressive big glossy eyes, glowing radial mandala background, rich jewel-tone colors (purple, gold, crimson, teal), flat-shaded Indian/ancient folk-modern animation art style, no text".
+        3. **Rhythmic Storytelling + Relatable Modern Twist:** Explain the real ancient myth/history with punchy rhythm, then connect it to a relatable modern situation.
+        4. **Interactive CTA:** End with a clever question asking viewers to share/comment.
+        5. **Visual Art Direction:** Every visual_prompt MUST specify: "Vibrant 2D/2.5D stylized vector cartoon character illustration, bold dark outlines, expressive big glossy eyes, glowing radial mandala background, rich jewel-tone colors (purple, gold, crimson, teal), flat-shaded folk-modern animation art style, no text".
 
         Return ONLY valid JSON in this exact format:
         {{
@@ -112,10 +126,11 @@ def generate_unique_script(mode="short"):
         }}
         """
 
-    models_to_try = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
     last_error = None
     for model_name in models_to_try:
         try:
+            print(f"[Script] Trying Gemini model: {model_name}...")
             response = client.models.generate_content(
                 model=model_name,
                 contents=prompt,
@@ -124,29 +139,47 @@ def generate_unique_script(mode="short"):
                     temperature=0.9
                 )
             )
-            return json.loads(response.text)
+            raw_text = _strip_json_fences(response.text)
+            data = json.loads(raw_text)
+            if not data.get("scenes"):
+                raise ValueError(f"Model {model_name} returned JSON with 0 scenes")
+            print(f"[Script] Generated {len(data['scenes'])} scenes via {model_name}.")
+            return data
         except Exception as e:
-            print(f"Model {model_name} failed: {e}")
+            print(f"[Script] Model {model_name} failed: {e}")
             last_error = e
-    raise last_error
+
+    raise RuntimeError(f"All Gemini models failed to generate script. Last error: {last_error}")
+
 
 async def _generate_edge_tts(text, output_path, voice="en-US-BrianMultilingualNeural"):
     communicate = edge_tts.Communicate(text, voice, rate="+8%", pitch="+1Hz")
     await communicate.save(output_path)
 
+
 def generate_voiceover(text, output_path, is_long=False):
-    # Energetic expressive storyteller voice for Shorts; deep narrator for Long Docs
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("generate_voiceover received empty text!")
+
     voice = "en-US-AndrewMultilingualNeural" if is_long else "en-US-BrianMultilingualNeural"
     try:
         asyncio.run(_generate_edge_tts(text, output_path, voice=voice))
         if os.path.exists(output_path) and os.path.getsize(output_path) > 500:
             return output_path
     except Exception as e:
-        print(f"Edge-TTS fallback triggered: {e}")
+        print(f"[TTS] Edge-TTS failed, falling back to gTTS: {e}")
 
-    tts = gTTS(text=text, lang="en", slow=False)
-    tts.save(output_path)
+    try:
+        tts = gTTS(text=text, lang="en", slow=False)
+        tts.save(output_path)
+    except Exception as e:
+        raise RuntimeError(f"Both Edge-TTS and gTTS failed for text '{text[:40]}...': {e}")
+
+    if not os.path.exists(output_path) or os.path.getsize(output_path) < 500:
+        raise RuntimeError(f"TTS produced empty/corrupt audio file: {output_path}")
     return output_path
+
 
 def is_valid_image(path):
     try:
@@ -162,6 +195,7 @@ def is_valid_image(path):
     except Exception:
         return False
 
+
 def is_valid_video(path):
     try:
         if not os.path.exists(path) or os.path.getsize(path) < 50000:
@@ -173,19 +207,23 @@ def is_valid_video(path):
     except Exception:
         return False
 
+
 def generate_3d_visual(prompt, idx, prefix="scene", is_vertical=True):
     """
-    Generates vibrant, stylized vector/3D illustrated visuals matching high-retention
-    animated storytelling reels. Never falls back to blank screens.
+    Generates vibrant, stylized vector/3D illustrated visuals.
+    Never falls back to blank/black screens.
     """
     headers = {"Authorization": f"Bearer {HF_TOKEN}"} if HF_TOKEN else {}
-    vid_path = f"temp_{prefix}_{idx}.mp4"
     img_path = f"temp_{prefix}_{idx}.png"
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
 
-    clean_prompt = f"Vibrant stylized 2D/3D vector cartoon illustration, bold black outlines, big glossy expressive eyes, glowing radial mandala background, rich saturated jewel colors, crisp animation frame, no text, {prompt}"
+    clean_prompt = (
+        "Vibrant stylized 2D/3D vector cartoon illustration, bold black outlines, "
+        "big glossy expressive eyes, glowing radial mandala background, "
+        f"rich saturated jewel colors, crisp animation frame, no text, {prompt}"
+    )
 
-    # 1. Hugging Face Router High-Res Image Models (FLUX.1-schnell excels at stylized vector/cartoon art)
+    # 1. Hugging Face Router High-Res Image Models
     if HF_TOKEN:
         img_models = [
             "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
@@ -232,7 +270,11 @@ def generate_3d_visual(prompt, idx, prefix="scene", is_vertical=True):
     # 3. Wikimedia Commons Historical/Mythological Art Fallback
     try:
         search_terms = " ".join(prompt.split()[:4]) + " mythology art"
-        wiki_url = f"https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch={urllib.parse.quote(search_terms)}&gsrnamespace=6&gsrlimit=5&prop=imageinfo&iiprop=url&format=json"
+        wiki_url = (
+            "https://commons.wikimedia.org/w/api.php?action=query&generator=search"
+            f"&gsrsearch={urllib.parse.quote(search_terms)}&gsrnamespace=6&gsrlimit=5"
+            "&prop=imageinfo&iiprop=url&format=json"
+        )
         wres = requests.get(wiki_url, headers={"User-Agent": "AutoHistoryBot/1.0"}, timeout=15).json()
         pages = wres.get("query", {}).get("pages", {})
         for p in pages.values():
@@ -242,14 +284,16 @@ def generate_3d_visual(prompt, idx, prefix="scene", is_vertical=True):
                 with open(img_path, "wb") as f:
                     f.write(img_data)
                 if is_valid_image(img_path):
+                    print(f"[Scene {idx}] Using Wikimedia art fallback.")
                     return img_path, "image"
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[Scene {idx}] Wikimedia fallback skip: {e}")
 
     # 4. Vibrant Radial Mandala Gradient Fallback (Never black/blank)
+    print(f"[Scene {idx}] All external image APIs failed; generating radial mandala background.")
     y_grid, x_grid = np.ogrid[:h, :w]
     cx, cy = w // 2, h // 2
-    dist = np.sqrt((x_grid - cx)**2 + (y_grid - cy)**2)
+    dist = np.sqrt((x_grid - cx) ** 2 + (y_grid - cy) ** 2)
     angle = np.arctan2(y_grid - cy, x_grid - cx)
     rays = (np.sin(angle * 16 + idx) + 1) * 0.5
     r = np.clip(90 + rays * 120 - dist * 0.04, 30, 245).astype(np.uint8)
@@ -258,74 +302,70 @@ def generate_3d_visual(prompt, idx, prefix="scene", is_vertical=True):
     Image.fromarray(np.stack([r, g, b], axis=-1)).save(img_path)
     return img_path, "image"
 
+
 def create_sound_design(total_duration, beat_times, output_wav="bg_sfx.wav", upbeat=True):
     """
     Studio-grade audio design:
-    - For Shorts (upbeat=True): Catchy rhythmic percussion groove + melodic pluck + pop/whoosh transition SFX.
-    - For Long Docs (upbeat=False): Dark thriller minor synth pad + sub-bass heartbeat + cinematic boom.
+    - For Shorts (upbeat=True): Rhythmic percussion groove + melodic pluck + pop/whoosh transition SFX.
+    - For Long Docs (upbeat=False): Dark thriller minor synth pad + cinematic boom.
     """
+    total_duration = max(1.0, float(total_duration))
     sr = 44100
     t = np.linspace(0, total_duration, int(sr * total_duration), endpoint=False)
     audio = np.zeros_like(t)
 
     if upbeat:
-        # Catchy 115 BPM upbeat rhythmic groove (Kick + Hi-Hat + Melodic Pluck)
         beat_interval = 60.0 / 115.0
-        scale_freqs = [261.63, 311.13, 349.23, 392.00, 466.16, 523.25]  # C minor pentatonic
+        scale_freqs = [261.63, 311.13, 349.23, 392.00, 466.16, 523.25]
         for step, bt in enumerate(np.arange(0, total_duration - 0.3, beat_interval / 2)):
             start = int(bt * sr)
-            # Punchy Kick on every beat (even steps)
             if step % 2 == 0:
                 klen = int(0.18 * sr)
                 kt = np.linspace(0, 0.18, klen)
                 kick = 0.28 * np.sin(2 * np.pi * np.linspace(135, 42, klen) * kt) * np.exp(-18 * kt)
-                audio[start:start+klen] += kick
-            # Crisp Hi-hat on off-beats
+                audio[start:start + klen] += kick
             if step % 2 == 1:
                 hlen = int(0.06 * sr)
                 ht = np.linspace(0, 0.06, hlen)
                 hat = 0.08 * np.random.normal(0, 1, hlen) * np.exp(-45 * ht)
-                audio[start:start+hlen] += hat
-            # Playful marimba/synth pluck melody
+                audio[start:start + hlen] += hat
             if step % 2 == 0 or step % 4 == 3:
                 plen = int(0.25 * sr)
                 pt = np.linspace(0, 0.25, plen)
                 freq = scale_freqs[(step * 3 + (step // 4)) % len(scale_freqs)]
                 pluck = 0.14 * (np.sin(2 * np.pi * freq * pt) + 0.4 * np.sin(4 * np.pi * freq * pt)) * np.exp(-12 * pt)
-                audio[start:start+plen] += pluck
+                audio[start:start + plen] += pluck
     else:
-        # Dark Cinematic Minor Pad for Long Documentaries
         pad_freqs = [55.0, 82.41, 110.0, 130.81, 164.81]
         pad_weights = [0.16, 0.12, 0.10, 0.07, 0.06]
         lfo = 0.75 + 0.25 * np.sin(2 * np.pi * 0.15 * t)
         for f, w in zip(pad_freqs, pad_weights):
             audio += w * np.sin(2 * np.pi * f * t + 0.3 * np.sin(2 * np.pi * 0.2 * t)) * lfo
 
-    # Smooth low-pass filtered Whoosh + Pop/Boom on every scene cut
-    b_filt, a_filt = butter(4, 1100 / (0.5 * sr), btype='low')
-    for idx, bt in enumerate(beat_times):
+    b_filt, a_filt = butter(4, 1100 / (0.5 * sr), btype="low")
+    for bt in beat_times:
         if bt + 0.35 < total_duration:
             start = int(bt * sr)
             length = int(0.35 * sr)
             st = np.linspace(0, 0.35, length)
             if upbeat:
-                # Cartoon Pop + Crisp Swish SFX
                 pop_freq = np.linspace(380, 760, int(0.09 * sr))
                 pop = np.zeros(length)
                 pop[:len(pop_freq)] = 0.28 * np.sin(2 * np.pi * pop_freq * st[:len(pop_freq)]) * np.exp(-22 * st[:len(pop_freq)])
                 swish = 0.22 * lfilter(b_filt, a_filt, np.random.normal(0, 1, length)) * (np.sin(np.pi * st / 0.35) ** 2)
-                audio[start:start+length] += (pop + swish)
+                audio[start:start + length] += (pop + swish)
             else:
                 boom_env = np.sin(np.pi * np.minimum(st / 0.04, 1.0)) * np.exp(-7 * st)
                 boom = 0.35 * np.sin(2 * np.pi * np.linspace(95, 30, length) * st) * boom_env
                 swish = 0.28 * lfilter(b_filt, a_filt, np.random.normal(0, 1, length)) * (np.sin(np.pi * st / 0.35) ** 2)
-                audio[start:start+length] += (boom + swish)
+                audio[start:start + length] += (boom + swish)
 
     max_val = np.max(np.abs(audio))
     if max_val > 0:
         audio = (audio / max_val) * 0.85
     wav_write(output_wav, sr, (audio * 32767).astype(np.int16))
     return output_wav
+
 
 def create_high_ctr_thumbnail(bg_image_path, hook_text, output_path="thumbnail.jpg", is_vertical=False):
     size = (1080, 1920) if is_vertical else (1280, 720)
@@ -340,7 +380,7 @@ def create_high_ctr_thumbnail(bg_image_path, hook_text, output_path="thumbnail.j
         font = ImageFont.load_default()
 
     words = hook_text.upper().split()
-    lines = [" ".join(words[i:i+2]) for i in range(0, len(words), 2)]
+    lines = [" ".join(words[i:i + 2]) for i in range(0, len(words), 2)]
 
     y_pos = int(size[1] * 0.72) if is_vertical else (size[1] // 2 - (len(lines) * 65))
     for idx, line in enumerate(lines):
@@ -356,52 +396,3 @@ def create_high_ctr_thumbnail(bg_image_path, hook_text, output_path="thumbnail.j
 
     img.save(output_path, quality=95)
     return output_path
-
-def upload_to_youtube(video_path, title, description, tags, thumbnail_path=None, is_short=False):
-    client_id = os.environ.get("YT_CLIENT_ID")
-    client_secret = os.environ.get("YT_CLIENT_SECRET")
-    refresh_token = os.environ.get("YT_REFRESH_TOKEN")
-
-    creds = Credentials(
-        token=None,
-        refresh_token=refresh_token,
-        token_uri="https://oauth2.googleapis.com/token",
-        client_id=client_id,
-        client_secret=client_secret
-    )
-    youtube = build("youtube", "v3", credentials=creds)
-
-    body = {
-        "snippet": {
-            "title": title[:98],
-            "description": description,
-            "tags": tags,
-            "categoryId": "27"
-        },
-        "status": {
-            "privacyStatus": "public",
-            "selfDeclaredMadeForKids": False,
-            "containsSyntheticMedia": False
-        }
-    }
-
-    media = MediaFileUpload(video_path, chunksize=-1, resumable=True, mimetype="video/mp4")
-    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-    response = None
-    while response is None:
-        status, response = request.next_chunk()
-
-    video_id = response["id"]
-    print(f"Uploaded successfully! Video ID: {video_id}")
-
-    if thumbnail_path and os.path.exists(thumbnail_path) and not is_short:
-        try:
-            youtube.thumbnails().set(
-                videoId=video_id,
-                media_body=MediaFileUpload(thumbnail_path)
-            ).execute()
-            print("Custom High-CTR Thumbnail set!")
-        except Exception as e:
-            print(f"Thumbnail upload warning: {e}")
-
-    return video_id
