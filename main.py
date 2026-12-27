@@ -1,32 +1,27 @@
 import os
-import re
 import json
 import time
 import math
 import wave
 import struct
-import random
 import asyncio
 import logging
 import subprocess
-from datetime import datetime, timezone
 import requests
 import edge_tts
 from gtts import gTTS
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance
-from google import genai
-from google.genai import types
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from google.oauth2.credentials import Credentials
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-HF_TOKEN = os.environ.get("HF_TOKEN", "")
-YT_CLIENT_ID = os.environ.get("YT_CLIENT_ID", "")
-YT_CLIENT_SECRET = os.environ.get("YT_CLIENT_SECRET", "")
-YT_REFRESH_TOKEN = os.environ.get("YT_REFRESH_TOKEN", "")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
+YT_CLIENT_ID = os.environ.get("YT_CLIENT_ID", "").strip()
+YT_CLIENT_SECRET = os.environ.get("YT_CLIENT_SECRET", "").strip()
+YT_REFRESH_TOKEN = os.environ.get("YT_REFRESH_TOKEN", "").strip()
 
 WORK_DIR = "build_long"
 HISTORY_FILE = "history_log.json"
@@ -34,7 +29,6 @@ STATE_FILE = os.path.join(WORK_DIR, "checkpoint.json")
 os.makedirs(WORK_DIR, exist_ok=True)
 
 TOTAL_CHAPTERS = 44
-GEMINI_MODEL_POOL = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
 
 
 def load_json(path, default):
@@ -52,29 +46,71 @@ def save_json(path, data):
         json.dump(data, f, indent=2, ensure_ascii=False)
 
 
-def get_gemini_client():
+def get_active_gemini_models():
     if not GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY missing in environment.")
-    return genai.Client(api_key=GEMINI_API_KEY)
+    discovered = []
+    for ver in ("v1beta", "v1"):
+        try:
+            r = requests.get(
+                f"https://generativelanguage.googleapis.com/{ver}/models?key={GEMINI_API_KEY}",
+                timeout=15,
+            )
+            if r.status_code == 200:
+                for m in r.json().get("models", []):
+                    if "generateContent" in m.get("supportedGenerationMethods", []):
+                        name = m.get("name", "").replace("models/", "")
+                        if "flash" in name and "tts" not in name and "image" not in name and "audio" not in name:
+                            discovered.append((ver, name))
+        except Exception as e:
+            logging.warning(f"Model discovery on {ver} failed: {e}")
+
+    fallbacks = [
+        ("v1beta", "gemini-3.5-flash-lite"),
+        ("v1beta", "gemini-3-flash-preview"),
+        ("v1beta", "gemini-2.5-flash-lite"),
+        ("v1beta", "gemini-2.0-flash"),
+        ("v1", "gemini-2.0-flash"),
+    ]
+    seen = set()
+    ordered = []
+    for item in discovered + fallbacks:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return ordered
 
 
-def call_gemini_json(client, prompt, temperature=0.8):
+def call_gemini_json(prompt, temperature=0.8):
+    models = get_active_gemini_models()
     last_err = None
-    for model_name in GEMINI_MODEL_POOL:
+    for ver, model_name in models:
+        url = f"https://generativelanguage.googleapis.com/{ver}/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": temperature,
+                "responseMimeType": "application/json",
+            },
+        }
         for attempt in range(2):
             try:
-                resp = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=temperature,
-                    ),
-                )
-                return json.loads(resp.text)
+                r = requests.post(url, json=payload, timeout=60)
+                if r.status_code == 200:
+                    data = r.json()
+                    raw_text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    if raw_text.startswith("```"):
+                        raw_text = raw_text.split("
+", 1)[1].rsplit("```", 1)[0].strip()
+                    return json.loads(raw_text)
+                last_err = f"{ver}/{model_name} HTTP {r.status_code}: {r.text[:200]}"
+                logging.warning(f"Gemini call failed: {last_err}")
+                if r.status_code in (400, 404):
+                    break
+                time.sleep(2)
             except Exception as e:
-                last_err = e
-                logging.warning(f"Gemini model {model_name} attempt {attempt+1} failed: {e}")
+                last_err = str(e)
+                logging.warning(f"Gemini exception on {ver}/{model_name}: {e}")
                 time.sleep(2)
     raise RuntimeError(f"All Gemini models failed. Last error: {last_err}")
 
@@ -113,11 +149,11 @@ def fetch_existing_channel_titles():
             if t:
                 titles.append(t)
     except Exception as e:
-        logging.warning(f"Could not fetch YouTube channel history (continuing with local log): {e}")
+        logging.warning(f"YouTube channel history check skipped: {e}")
     return titles
 
 
-def select_unique_topic(client, history):
+def select_unique_topic(history):
     used_topics = list(set(history.get("long_topics", []) + fetch_existing_channel_titles()))
     prompt = f"""
 You are an executive documentary producer for a global English history and unsolved mystery channel.
@@ -134,10 +170,10 @@ Return STRICT JSON only:
   "tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "history", "mystery", "documentary", "full documentary"]
 }}
 """
-    return call_gemini_json(client, prompt, temperature=0.85)
+    return call_gemini_json(prompt, temperature=0.85)
 
 
-def generate_4act_outline(client, topic_data):
+def generate_4act_outline(topic_data):
     outline = []
     batches = [
         (1, 22, "Cold Open (Ch 1: 60-sec movie trailer hook), Act 1: The Vanishing & Origins (Ch 2-11), and Act 2 Part A: First Expeditions & Clues (Ch 12-22)"),
@@ -167,12 +203,12 @@ Return STRICT JSON array of {end_ch - start_ch + 1} objects:
   }}
 ]
 """
-        batch_data = call_gemini_json(client, prompt, temperature=0.7)
+        batch_data = call_gemini_json(prompt, temperature=0.7)
         outline.extend(batch_data)
     return outline
 
 
-def generate_chapter_scenes(client, topic_data, chapter_info, prev_summary, used_narrations):
+def generate_chapter_scenes(topic_data, chapter_info, prev_summary, used_narrations):
     is_cold_open = int(chapter_info["chapter_num"]) == 1
     scene_guidance = (
         "Write exactly 5 rapid-fire movie-trailer scenes (~150 words total, ~60 seconds runtime) for the Cold Open."
@@ -200,7 +236,7 @@ Return STRICT JSON array of scene objects:
   }}
 ]
 """
-    return call_gemini_json(client, prompt, temperature=0.75)
+    return call_gemini_json(prompt, temperature=0.75)
 
 
 async def _edge_tts_save(text, voice, out_mp3):
@@ -295,8 +331,8 @@ def generate_sfx_and_music(work_dir):
 def generate_3d_visual_clip(prompt, duration, out_mp4, width=1280, height=720):
     headers = {"Authorization": f"Bearer {HF_TOKEN}"} if HF_TOKEN else {}
     video_models = [
-        "https://api-inference.huggingface.co/models/cerspense/zeroscope_v2_576w",
-        "https://api-inference.huggingface.co/models/ali-vilab/text-to-video-ms-1.7b",
+        "https://router.huggingface.co/hf-inference/models/cerspense/zeroscope_v2_576w",
+        "https://router.huggingface.co/hf-inference/models/ali-vilab/text-to-video-ms-1.7b",
     ]
     raw_vid = out_mp4 + ".raw.mp4"
     got_video = False
@@ -331,10 +367,10 @@ def generate_3d_visual_clip(prompt, duration, out_mp4, width=1280, height=720):
     if HF_TOKEN:
         try:
             r = requests.post(
-                "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell",
+                "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
                 headers=headers,
                 json={"inputs": prompt},
-                timeout=40,
+                timeout=45,
             )
             if r.status_code == 200 and "image" in r.headers.get("content-type", ""):
                 with open(img_path, "wb") as f:
@@ -373,7 +409,7 @@ def generate_movie_poster_thumbnail(topic_data, out_thumb):
     if HF_TOKEN:
         try:
             r = requests.post(
-                "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell",
+                "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
                 headers=headers, json={"inputs": prompt}, timeout=45
             )
             if r.status_code == 200 and "image" in r.headers.get("content-type", ""):
@@ -493,19 +529,18 @@ def upload_to_youtube(video_path, thumb_path, title, description, tags):
 
 def main():
     start_time = time.time()
-    client = get_gemini_client()
     history = load_json(HISTORY_FILE, {"long_topics": [], "short_topics": []})
     state = load_json(STATE_FILE, {})
 
     if "topic_data" not in state:
-        state["topic_data"] = select_unique_topic(client, history)
+        state["topic_data"] = select_unique_topic(history)
         save_json(STATE_FILE, state)
 
     topic_data = state["topic_data"]
     logging.info(f"Epic 3-4 Hour Documentary Topic: {topic_data['title']}")
 
     if "outline" not in state:
-        state["outline"] = generate_4act_outline(client, topic_data)
+        state["outline"] = generate_4act_outline(topic_data)
         state["completed_chapters"] = {}
         state["used_narrations"] = []
         save_json(STATE_FILE, state)
@@ -526,7 +561,7 @@ def main():
 
         logging.info(f"Building Chapter {c_num}/{len(state['outline'])}: {chap['chapter_title']}")
         scenes = generate_chapter_scenes(
-            client, topic_data, chap, prev_summary, state.get("used_narrations", [])
+            topic_data, chap, prev_summary, state.get("used_narrations", [])
         )
         scene_clips = []
 

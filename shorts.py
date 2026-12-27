@@ -11,26 +11,22 @@ import requests
 import edge_tts
 from gtts import gTTS
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance
-from google import genai
-from google.genai import types
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from google.oauth2.credentials import Credentials
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-HF_TOKEN = os.environ.get("HF_TOKEN", "")
-YT_CLIENT_ID = os.environ.get("YT_CLIENT_ID", "")
-YT_CLIENT_SECRET = os.environ.get("YT_CLIENT_SECRET", "")
-YT_REFRESH_TOKEN = os.environ.get("YT_REFRESH_TOKEN", "")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
+YT_CLIENT_ID = os.environ.get("YT_CLIENT_ID", "").strip()
+YT_CLIENT_SECRET = os.environ.get("YT_CLIENT_SECRET", "").strip()
+YT_REFRESH_TOKEN = os.environ.get("YT_REFRESH_TOKEN", "").strip()
 
 WORK_DIR = "build_shorts"
 HISTORY_FILE = "history_log.json"
 STATE_FILE = os.path.join(WORK_DIR, "shorts_checkpoint.json")
 os.makedirs(WORK_DIR, exist_ok=True)
-
-GEMINI_MODEL_POOL = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
 
 
 def load_json(path, default):
@@ -48,29 +44,71 @@ def save_json(path, data):
         json.dump(data, f, indent=2, ensure_ascii=False)
 
 
-def get_gemini_client():
+def get_active_gemini_models():
     if not GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY missing in environment.")
-    return genai.Client(api_key=GEMINI_API_KEY)
+    discovered = []
+    for ver in ("v1beta", "v1"):
+        try:
+            r = requests.get(
+                f"https://generativelanguage.googleapis.com/{ver}/models?key={GEMINI_API_KEY}",
+                timeout=15,
+            )
+            if r.status_code == 200:
+                for m in r.json().get("models", []):
+                    if "generateContent" in m.get("supportedGenerationMethods", []):
+                        name = m.get("name", "").replace("models/", "")
+                        if "flash" in name and "tts" not in name and "image" not in name and "audio" not in name:
+                            discovered.append((ver, name))
+        except Exception as e:
+            logging.warning(f"Model discovery on {ver} failed: {e}")
+
+    fallbacks = [
+        ("v1beta", "gemini-3.5-flash-lite"),
+        ("v1beta", "gemini-3-flash-preview"),
+        ("v1beta", "gemini-2.5-flash-lite"),
+        ("v1beta", "gemini-2.0-flash"),
+        ("v1", "gemini-2.0-flash"),
+    ]
+    seen = set()
+    ordered = []
+    for item in discovered + fallbacks:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return ordered
 
 
-def call_gemini_json(client, prompt, temperature=0.85):
+def call_gemini_json(prompt, temperature=0.85):
+    models = get_active_gemini_models()
     last_err = None
-    for model_name in GEMINI_MODEL_POOL:
+    for ver, model_name in models:
+        url = f"https://generativelanguage.googleapis.com/{ver}/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": temperature,
+                "responseMimeType": "application/json",
+            },
+        }
         for attempt in range(2):
             try:
-                resp = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=temperature,
-                    ),
-                )
-                return json.loads(resp.text)
+                r = requests.post(url, json=payload, timeout=60)
+                if r.status_code == 200:
+                    data = r.json()
+                    raw_text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    if raw_text.startswith("```"):
+                        raw_text = raw_text.split("
+", 1)[1].rsplit("```", 1)[0].strip()
+                    return json.loads(raw_text)
+                last_err = f"{ver}/{model_name} HTTP {r.status_code}: {r.text[:200]}"
+                logging.warning(f"Gemini call failed: {last_err}")
+                if r.status_code in (400, 404):
+                    break
+                time.sleep(2)
             except Exception as e:
-                last_err = e
-                logging.warning(f"Gemini model {model_name} attempt {attempt+1} failed: {e}")
+                last_err = str(e)
+                logging.warning(f"Gemini exception on {ver}/{model_name}: {e}")
                 time.sleep(2)
     raise RuntimeError(f"All Gemini models failed. Last error: {last_err}")
 
@@ -109,11 +147,11 @@ def fetch_existing_channel_titles():
             if t:
                 titles.append(t)
     except Exception as e:
-        logging.warning(f"Could not fetch YouTube channel history (continuing with local log): {e}")
+        logging.warning(f"YouTube channel history check skipped: {e}")
     return titles
 
 
-def generate_viral_reel_script(client, history):
+def generate_viral_reel_script(history):
     used = list(set(history.get("short_topics", []) + fetch_existing_channel_titles()))
     prompt = f"""
 You are a viral short-form storytelling director creating a 45-to-55 second vertical YouTube Short / Instagram Reel in Global English.
@@ -142,7 +180,7 @@ Return STRICT JSON:
   ]
 }}
 """
-    return call_gemini_json(client, prompt, temperature=0.85)
+    return call_gemini_json(prompt, temperature=0.85)
 
 
 async def _edge_tts_save(text, voice, out_mp3):
@@ -231,7 +269,7 @@ def generate_vertical_3d_clip(prompt, duration, out_mp4, caption_text, is_first_
     if HF_TOKEN:
         try:
             r = requests.post(
-                "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell",
+                "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
                 headers=headers, json={"inputs": prompt}, timeout=45
             )
             if r.status_code == 200 and "image" in r.headers.get("content-type", ""):
@@ -338,12 +376,11 @@ def upload_short(video_path, title, description, tags):
 
 
 def main():
-    client = get_gemini_client()
     history = load_json(HISTORY_FILE, {"long_topics": [], "short_topics": []})
     state = load_json(STATE_FILE, {})
 
     if "script" not in state:
-        state["script"] = generate_viral_reel_script(client, history)
+        state["script"] = generate_viral_reel_script(history)
         state["done_beats"] = []
         save_json(STATE_FILE, state)
 
