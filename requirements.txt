@@ -1,7 +1,12 @@
 google-genai
 edge-tts
 gTTS
-pillow
+moviepy==1.0.3
+Pillow
 requests
+numpy
+scipy
 google-api-python-client
 google-auth-oauthlib
+google-auth-httplib2
+huggingface_hub
