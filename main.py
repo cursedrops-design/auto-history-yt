@@ -1,7 +1,5 @@
-import hashlib
 import json
 import os
-import re
 import subprocess
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -10,41 +8,40 @@ from PIL import Image, ImageDraw, ImageFont
 
 STATE_DIR = Path("build_long_state")
 STATE_DIR.mkdir(exist_ok=True)
-TOPICS_FILE = Path("uploaded_topics.json")
 OUT_LONG = Path("out_documentary.mp4")
 OUT_THUMB = Path("out_thumbnail.jpg")
 OUT_TRAILER = Path("out_trailer_short.mp4")
 OUT_CHAPTERS = Path("chapters.txt")
 
 DOCUMENTARY = {
-    "id": "doc_lost_library",
-    "title": "The Lost Library of Alexandria: What Really Happened?",
-    "thumb_headline": "THEY BURNED\nTHE TRUTH",
+    "id": "doc_dancing_plague",
+    "title": "The 1518 Dancing Plague: What Really Happened?",
+    "thumb_headline": "THEY DANCED\nTO DEATH",
     "chapters": [
         {
             "name": "Cold Open",
             "duration": 10.0,
-            "narration": "Imagine a single room holding every secret of the ancient world. Then imagine waking up to find nothing left but smoke. Was it an accident, or a cover-up?",
+            "narration": "Imagine stepping into the street and losing control of your own body. In 1518, hundreds danced until exhaustion—and nobody could stop it.",
         },
         {
-            "name": "Act I - The Golden Vault",
+            "name": "Act I - The First Step",
             "duration": 12.0,
-            "narration": "Ships arriving in Alexandria were searched for scrolls. Every book found was copied, and the originals were locked inside the royal stacks.",
+            "narration": "It began with a single woman in Strasbourg. Within days, dozens more joined her without music or rest.",
         },
         {
-            "name": "Act II - The Night of Fire",
+            "name": "Act II - The Fatal Cure",
             "duration": 12.0,
-            "narration": "In 48 BC, siege fires tore through the harbor warehouses. Historians claimed thousands of scrolls turned to ash before dawn.",
+            "narration": "Authorities hired musicians and built stages thinking dancing out the fever would end it. Instead, collapses multiplied.",
         },
         {
-            "name": "Act III - The Hidden Survivors",
+            "name": "Act III - Theories & Clues",
             "duration": 12.0,
-            "narration": "But the fire did not destroy everything. Daughter libraries quietly smuggled surviving manuscripts across the desert. Yet the biggest clue remained missing.",
+            "narration": "Mass psychogenic illness, ergot poisoning, and extreme famine stress all entered the debate.",
         },
         {
-            "name": "Act IV - The Final Mystery",
+            "name": "Act IV - What Remains",
             "duration": 12.0,
-            "narration": "Decades later, the remaining archives vanished one decree at a time. Today, only fragments survive to tell us what we lost.",
+            "narration": "Chroniclers left chilling notes, reminding us how fragile the human nervous system can be.",
         },
     ],
 }
@@ -80,10 +77,10 @@ def make_fallback_frame(text: str, out_path: Path, size: str = "1920x1080") -> N
         "-f", "lavfi", "-i", f"color=c=#0a0c10:s={size}:d=1",
         "-vf", (
             "geq=r='clip(210*exp(-((X-960)^2+(Y-540)^2)/(2*520^2)),0,255)':"
-            "g='clip(50*exp(-((X-960)^2+(Y-540)^2)/(2*520^2)),0,255)':"
+            "g='clip(45*exp(-((X-960)^2+(Y-540)^2)/(2*520^2)),0,255)':"
             "b='clip(65*exp(-((X-960)^2+(Y-540)^2)/(2*520^2)),0,255)',"
             f"drawtext=text='{safe_text}':fontcolor=white:fontsize=56:"
-            "x=(w-text_w)/2:y=(h-text_h)/2:box=1:boxcolor=black@0.65:boxborderw=24"
+            "x=(w-text_w)/2:y=(h-text_h)/2:box=1:boxcolor=black@0.7:boxborderw=24"
         ),
         "-frames:v", "1", str(out_path),
     ]
@@ -96,9 +93,9 @@ def render_clip(img_path: Path, out_mp4: Path, duration: float) -> None:
         "ffmpeg", "-y",
         "-loop", "1", "-i", str(img_path),
         "-vf", (
-            f"scale=2240:1260,zoompan=z='min(zoom+0.001,1.12)':"
+            f"scale=2240:1260,zoompan=z='min(zoom+0.0012,1.15)':"
             f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1920x1080:fps=30,"
-            "eq=contrast=1.12:saturation=1.12"
+            "eq=contrast=1.14:saturation=1.14"
         ),
         "-t", str(duration), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_mp4),
     ]
@@ -124,14 +121,14 @@ def synthesize_voice(text: str, out_mp3: Path) -> None:
 def make_thumbnail(bg_image: Path, headline: str, out_jpg: Path) -> None:
     img = Image.open(bg_image).convert("RGB").resize((1280, 720))
     draw = ImageDraw.Draw(img, "RGBA")
-    draw.rectangle([0, 0, 1280, 720], fill=(8, 10, 15, 130))
-    draw.rectangle([48, 48, 1232, 672], outline=(255, 204, 0, 220), width=6)
+    draw.rectangle([0, 0, 1280, 720], fill=(8, 10, 15, 125))
+    draw.rectangle([48, 48, 1232, 672], outline=(255, 215, 0, 230), width=6)
     try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 92)
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 96)
     except Exception:
         font = ImageFont.load_default()
-    draw.multiline_text((90, 230), headline, fill=(255, 220, 60), font=font, spacing=18)
-    img.save(out_jpg, quality=92)
+    draw.multiline_text((90, 225), headline, fill=(255, 225, 50), font=font, spacing=18)
+    img.save(out_jpg, quality=93)
 
 
 def build_documentary() -> None:
@@ -146,7 +143,7 @@ def build_documentary() -> None:
         clip_file = STATE_DIR / f"ch_{idx}.mp4"
         if not img_file.exists():
             ok = generate_hf_image(
-                f"epic 3D cinematic documentary still, ancient library, moody lighting, {ch['name']}",
+                f"epic 3D cinematic documentary still, {ch['name']}, dramatic rim lighting",
                 img_file,
                 hf_token,
             )
@@ -202,11 +199,9 @@ def build_documentary() -> None:
         check=True,
     )
 
-    # Auto-generate high-CTR custom thumbnail
     if first_img is not None:
         make_thumbnail(first_img, DOCUMENTARY["thumb_headline"], OUT_THUMB)
 
-    # Auto-cut Cold Open trailer Short
     subprocess.run(
         [
             "ffmpeg", "-y", "-i", str(OUT_LONG), "-t", "10",

@@ -11,39 +11,36 @@ STATE_DIR.mkdir(exist_ok=True)
 TOPICS_FILE = Path("uploaded_topics.json")
 OUT_MP4 = Path("out_short.mp4")
 
-# Curated high-retention historical/mythological mysteries
 TOPICS_POOL = [
     {
-        "id": "vault_1923",
-        "topic": "The Sealed Brass Clock Under the 1923 Vault",
-        "hook": "Nobody was supposed to open what we found under the floor.",
+        "id": "dancing_plague_1518",
+        "topic": "The 1518 Dancing Plague POV",
+        "hook": "I woke up in 1518 and my legs refused to stop dancing.",
         "beats": [
-            "In 1923, a stone mason sealed a hidden room before vanishing.",
-            "The blueprints were burned the very same night.",
-            "When we finally broke the seal, a brass clock sat inside.",
-            "And it was ticking backwards."
+            "At first it felt like a joke in the summer heat.",
+            "Then thirty neighbors joined me with bleeding feet.",
+            "No music played, yet our muscles locked into overdrive.",
+            "Doctors added drums to tire us out—and people collapsed."
         ],
     },
     {
-        "id": "bronze_collapse",
-        "topic": "The Night Five Empires Vanished Together",
-        "hook": "Five massive empires collapsed almost at the exact same moment.",
+        "id": "vault_1923",
+        "topic": "The Sealed Brass Clock Under the 1923 Vault",
+        "hook": "I broke a 1923 mason seal—and the clock inside was ticking backwards.",
         "beats": [
-            "Around 1177 BC, the greatest cities of the ancient world burned.",
-            "Clay tablets found in the ashes ended mid-sentence.",
-            "They begged for ships that never arrived.",
-            "Even today, historians still argue who actually lit the match."
+            "The architect burned the blueprints the night it closed.",
+            "Every lock was welded from the outside.",
+            "When the dust cleared, time itself looked reversed."
         ],
     },
     {
         "id": "antikythera_gear",
-        "topic": "The 2000-Year-Old Computer Found Underwater",
-        "hook": "Divers pulled a rusted lump of bronze from the sea floor.",
+        "topic": "The 2000-Year-Old Bronze Machine",
+        "hook": "I X-rayed a rusted sea lump and found gears centuries ahead of their time.",
         "beats": [
-            "For years, everyone thought it was just a broken statue.",
-            "Then X-rays revealed thirty interlocking precision gears inside.",
-            "It predicted eclipses centuries before the clock was even invented.",
-            "And nobody found anything like it for another thousand years."
+            "Divers thought it was scrap metal.",
+            "Inside sat thirty interlocking bronze wheels.",
+            "It tracked eclipses before mechanical clocks existed."
         ],
     },
 ]
@@ -111,35 +108,50 @@ def generate_hf_image(prompt: str, out_path: Path, hf_token: str | None) -> bool
         return False
 
 
+def clean_full_bleed_image(img_path: Path) -> None:
+    """Normalize to clean full-bleed 1080x1920 and crop bottom/corner watermark zone."""
+    tmp = img_path.with_suffix(".clean.png")
+    cmd = [
+        "ffmpeg", "-y", "-i", str(img_path),
+        "-vf", "crop=iw*0.94:ih*0.94:iw*0.03:ih*0.02,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+        "-frames:v", "1", str(tmp),
+    ]
+    subprocess.run(cmd, check=True)
+    tmp.replace(img_path)
+
+
 def make_fallback_poster(text: str, out_path: Path) -> None:
-    safe_text = text.replace(":", " ").replace("'", "")[:55]
+    safe_text = text.replace(":", " ").replace("'", "")[:50]
     cmd = [
         "ffmpeg", "-y",
-        "-f", "lavfi", "-i", "color=c=#0b0d12:s=1080x1920:d=1",
+        "-f", "lavfi", "-i", "color=c=#090b10:s=1080x1920:d=1",
         "-vf", (
-            "geq=r='clip(220*exp(-((X-540)^2+(Y-760)^2)/(2*420^2)),0,255)':"
-            "g='clip(45*exp(-((X-540)^2+(Y-760)^2)/(2*420^2)),0,255)':"
-            "b='clip(65*exp(-((X-540)^2+(Y-760)^2)/(2*420^2)),0,255)',"
-            f"drawtext=text='{safe_text}':fontcolor=white:fontsize=58:"
-            "x=(w-text_w)/2:y=(h-text_h)/2:box=1:boxcolor=black@0.7:boxborderw=26"
+            "geq=r='clip(225*exp(-((X-540)^2+(Y-760)^2)/(2*430^2)),0,255)':"
+            "g='clip(35*exp(-((X-540)^2+(Y-760)^2)/(2*430^2)),0,255)':"
+            "b='clip(55*exp(-((X-540)^2+(Y-760)^2)/(2*430^2)),0,255)',"
+            f"drawtext=text='{safe_text}':fontcolor=white:fontsize=62:"
+            "x=(w-text_w)/2:y=(h-text_h)/2:box=1:boxcolor=black@0.75:boxborderw=26"
         ),
         "-frames:v", "1", str(out_path),
     ]
     subprocess.run(cmd, check=True)
 
 
-def render_ken_burns_clip(img_path: Path, caption: str, out_mp4: Path, duration: float = 4.2) -> None:
+def render_fast_cut_clip(img_path: Path, caption: str, out_mp4: Path, duration: float, zoom_dir: int = 1) -> None:
     frames = int(duration * 30)
-    safe_cap = caption.replace(":", " ").replace("'", "")[:48]
+    words = caption.upper().split()
+    chunk = " ".join(words[:5]) if len(words) > 5 else caption.upper()
+    safe_cap = chunk.replace(":", " ").replace("'", "")[:40]
+    zoom_expr = "min(zoom+0.003,1.25)" if zoom_dir > 0 else "if(lte(zoom,1.0),1.18,max(zoom-0.003,1.0))"
     cmd = [
         "ffmpeg", "-y",
         "-loop", "1", "-i", str(img_path),
         "-vf", (
-            f"scale=1280:2280,zoompan=z='min(zoom+0.0018,1.20)':"
+            f"scale=1280:2280,zoompan=z='{zoom_expr}':"
             f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30,"
-            "eq=contrast=1.14:saturation=1.15,"
-            f"drawtext=text='{safe_cap}':fontcolor=yellow:fontsize=54:"
-            "x=(w-text_w)/2:y=h-380:box=1:boxcolor=black@0.72:boxborderw=18"
+            "eq=contrast=1.18:saturation=1.18,"
+            f"drawtext=text='{safe_cap}':fontcolor=#FFE600:fontsize=72:"
+            "borderw=6:bordercolor=black:x=(w-text_w)/2:y=h-430"
         ),
         "-t", str(duration), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_mp4),
     ]
@@ -151,7 +163,7 @@ def synthesize_voice(text: str, out_mp3: Path) -> None:
     for voice in voices:
         try:
             subprocess.run(
-                ["edge-tts", "--voice", voice, "--text", text, "--write-media", str(out_mp3)],
+                ["edge-tts", "--voice", voice, "--rate=+8%", "--text", text, "--write-media", str(out_mp3)],
                 check=True,
             )
             if out_mp3.exists() and out_mp3.stat().st_size > 500:
@@ -162,17 +174,36 @@ def synthesize_voice(text: str, out_mp3: Path) -> None:
     gTTS(text=text, lang="en").save(str(out_mp3))
 
 
-def mix_voice_and_subbass(voice_mp3: Path, out_wav: Path, duration: float) -> None:
+def mix_voice_beats_and_sfx(voice_mp3: Path, out_wav: Path, duration: float, cut_count: int) -> None:
+    step = max(duration / max(cut_count, 1), 1.5)
+    sfx_filters = []
+    sfx_labels = []
+    for i in range(cut_count):
+        t_ms = int(i * step * 1000)
+        lbl = f"s{i}"
+        freq = 58 if i == 0 else 190
+        sfx_filters.append(
+            f"anoisesrc=d=0.22:c=pink:amplitude=0.35,highpass=f=400,lowpass=f=1800,"
+            f"afade=t=in:d=0.04,afade=t=out:d=0.14,adelay={t_ms}|{t_ms}[w{i}];"
+            f"sine=frequency={freq}:d=0.28,afade=t=out:d=0.24,adelay={t_ms}|{t_ms}[b{i}];"
+            f"[w{i}][b{i}]amix=inputs=2:normalize=0[{lbl}]"
+        )
+        sfx_labels.append(lbl)
+
+    sfx_mix = "".join(f"[{l}]" for l in sfx_labels) + f"amix=inputs={len(sfx_labels)}:normalize=0,volume=0.45[sfx];"
+    fc = (
+        "[0:a]loudnorm=I=-16:TP=-1.5:LRA=11,asplit=2[vo][sc];"
+        f"[1:a]lowpass=f=115,volume=0.34[beat];"
+        + "".join(sfx_filters) + ";"
+        + sfx_mix
+        + "[beat][sc]sidechaincompress=threshold=0.08:ratio=8:attack=15:release=240[ducked];"
+        "[vo][ducked][sfx]amix=inputs=3:duration=first:weights=1.2 0.8 0.7[out]"
+    )
     cmd = [
         "ffmpeg", "-y",
         "-i", str(voice_mp3),
         "-f", "lavfi", "-i", f"sine=frequency=52:duration={duration}",
-        "-filter_complex", (
-            "[0:a]loudnorm=I=-16:TP=-1.5:LRA=11,asplit=2[vo][sc];"
-            "[1:a]lowpass=f=120,volume=0.35[beat];"
-            "[beat][sc]sidechaincompress=threshold=0.08:ratio=8:attack=20:release=250[ducked];"
-            "[vo][ducked]amix=inputs=2:duration=first[out]"
-        ),
+        "-filter_complex", fc,
         "-map", "[out]", "-c:a", "pcm_s16le", str(out_wav),
     ]
     subprocess.run(cmd, check=True)
@@ -195,14 +226,17 @@ def build_short(item: dict) -> Path:
             clip_file = STATE_DIR / f"{job_id}_b{idx}.mp4"
             if not img_file.exists():
                 ok = generate_hf_image(
-                    f"cinematic dark 3D historical mystery, dramatic rim light, ultra detailed, {line}",
+                    f"first-person POV dark cinematic 3D historical scene, dramatic rim light, ultra crisp, {line}",
                     img_file,
                     hf_token,
                 )
-                if not ok:
+                if ok:
+                    clean_full_bleed_image(img_file)
+                else:
                     make_fallback_poster(line, img_file)
             if not clip_file.exists():
-                render_ken_burns_clip(img_file, line, clip_file, duration=4.0 if idx > 0 else 3.2)
+                dur = 3.0 if idx == 0 else 3.4
+                render_fast_cut_clip(img_file, line, clip_file, duration=dur, zoom_dir=1 if idx % 2 == 0 else -1)
             clip_paths.append(clip_file)
         save_checkpoint(job_id, "visuals", {"clips": [str(p) for p in clip_paths]})
     else:
@@ -219,9 +253,10 @@ def build_short(item: dict) -> Path:
     narration = " ".join(all_lines)
     voice_mp3 = STATE_DIR / f"{job_id}_voice.mp3"
     mix_wav = STATE_DIR / f"{job_id}_mix.wav"
+    total_dur = len(all_lines) * 3.5
     if not voice_mp3.exists():
         synthesize_voice(narration, voice_mp3)
-    mix_voice_and_subbass(voice_mp3, mix_wav, duration=len(all_lines) * 4.5)
+    mix_voice_beats_and_sfx(voice_mp3, mix_wav, duration=total_dur, cut_count=len(all_lines))
 
     subprocess.run(
         [
@@ -239,6 +274,6 @@ def build_short(item: dict) -> Path:
 
 if __name__ == "__main__":
     chosen = pick_next_topic()
-    print(f"Building Short: {chosen['topic']}")
+    print(f"Building Reel-style Short: {chosen['topic']}")
     out = build_short(chosen)
     print(f"Saved: {out}")
