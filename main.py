@@ -1,597 +1,223 @@
-import os
+import hashlib
 import json
-import time
-import random
-import urllib.parse
-import asyncio
+import os
+import re
 import subprocess
-from io import BytesIO
-from datetime import datetime, timedelta, timezone
-import requests
-import edge_tts
-from gtts import gTTS
+from pathlib import Path
+from urllib.request import Request, urlopen
+
 from PIL import Image, ImageDraw, ImageFont
-from huggingface_hub import InferenceClient
-from google import genai
-from google.genai import types
-from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
 
-GEMINI_KEY = os.environ["GEMINI_API_KEY"]
-client = genai.Client(api_key=GEMINI_KEY)
+STATE_DIR = Path("build_long_state")
+STATE_DIR.mkdir(exist_ok=True)
+TOPICS_FILE = Path("uploaded_topics.json")
+OUT_LONG = Path("out_documentary.mp4")
+OUT_THUMB = Path("out_thumbnail.jpg")
+OUT_TRAILER = Path("out_trailer_short.mp4")
+OUT_CHAPTERS = Path("chapters.txt")
 
-HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
-hf_client = InferenceClient(token=HF_TOKEN) if HF_TOKEN else None
-
-GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
-HF_VIDEO_MODELS = [
-    "Wan-AI/Wan2.2-TI2V-5B",
-    "Lightricks/LTX-Video"
-]
-
-TOKEN_URL = "https://oauth2.googleapis.com/token"
-creds = Credentials(
-    token=None,
-    refresh_token=os.environ["YT_REFRESH_TOKEN"],
-    token_uri=TOKEN_URL,
-    client_id=os.environ["YT_CLIENT_ID"],
-    client_secret=os.environ["YT_CLIENT_SECRET"],
-)
-youtube = build("youtube", "v3", credentials=creds)
-
-HISTORY_FILE = "uploaded_topics.json"
-CHECKPOINT_FILE = "work/checkpoint.json"
-
-if os.path.exists(HISTORY_FILE):
-    with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-        past_topics = json.load(f)
-else:
-    past_topics = []
-
-
-def call_gemini_with_retry(prompt, use_json=True, max_retries=6):
-    last_err = None
-    for attempt in range(max_retries):
-        mdl = GEMINI_MODELS[attempt % len(GEMINI_MODELS)]
-        try:
-            config = types.GenerateContentConfig(response_mime_type="application/json") if use_json else None
-            res = client.models.generate_content(
-                model=mdl,
-                contents=prompt,
-                config=config
-            )
-            return res.text
-        except Exception as e:
-            last_err = e
-            wait_sec = 10 * (attempt + 1)
-            print(f"Gemini API busy ({mdl}, attempt {attempt + 1}/{max_retries}): {e} -> waiting {wait_sec}s...")
-            time.sleep(wait_sec)
-    raise RuntimeError(f"Gemini API failed after maximum retries: {last_err}")
+DOCUMENTARY = {
+    "id": "doc_lost_library",
+    "title": "The Lost Library of Alexandria: What Really Happened?",
+    "thumb_headline": "THEY BURNED\nTHE TRUTH",
+    "chapters": [
+        {
+            "name": "Cold Open",
+            "duration": 10.0,
+            "narration": "Imagine a single room holding every secret of the ancient world. Then imagine waking up to find nothing left but smoke. Was it an accident, or a cover-up?",
+        },
+        {
+            "name": "Act I - The Golden Vault",
+            "duration": 12.0,
+            "narration": "Ships arriving in Alexandria were searched for scrolls. Every book found was copied, and the originals were locked inside the royal stacks.",
+        },
+        {
+            "name": "Act II - The Night of Fire",
+            "duration": 12.0,
+            "narration": "In 48 BC, siege fires tore through the harbor warehouses. Historians claimed thousands of scrolls turned to ash before dawn.",
+        },
+        {
+            "name": "Act III - The Hidden Survivors",
+            "duration": 12.0,
+            "narration": "But the fire did not destroy everything. Daughter libraries quietly smuggled surviving manuscripts across the desert. Yet the biggest clue remained missing.",
+        },
+        {
+            "name": "Act IV - The Final Mystery",
+            "duration": 12.0,
+            "narration": "Decades later, the remaining archives vanished one decree at a time. Today, only fragments survive to tell us what we lost.",
+        },
+    ],
+}
 
 
-def analyze_channel_performance():
+def fmt_timestamp(seconds: float) -> str:
+    m, s = divmod(int(seconds), 60)
+    return f"{m:02d}:{s:02d}"
+
+
+def generate_hf_image(prompt: str, out_path: Path, hf_token: str | None) -> bool:
+    if not hf_token:
+        return False
+    url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
+    req = Request(
+        url,
+        data=json.dumps({"inputs": prompt}).encode("utf-8"),
+        headers={"Authorization": f"Bearer {hf_token}", "Content-Type": "application/json"},
+        method="POST",
+    )
     try:
-        ch_res = youtube.channels().list(part="contentDetails,snippet", mine=True).execute()
-        uploads_id = ch_res["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
-        pl_res = youtube.playlistItems().list(part="snippet", playlistId=uploads_id, maxResults=30).execute()
-        items = pl_res.get("items", [])
-        vid_ids = [it["snippet"]["resourceId"]["videoId"] for it in items if "resourceId" in it["snippet"]]
-
-        stats_list = []
-        if vid_ids:
-            v_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
-            for v in v_res.get("items", []):
-                st = v.get("statistics", {})
-                stats_list.append({
-                    "title": v["snippet"]["title"],
-                    "views": int(st.get("viewCount", 0)),
-                    "likes": int(st.get("likeCount", 0))
-                })
-        stats_list.sort(key=lambda x: x["views"], reverse=True)
-        recent_titles = [it["snippet"]["title"] for it in items]
-        return recent_titles, stats_list[:5], (stats_list[-3:] if len(stats_list) > 5 else [])
-    except Exception as e:
-        print("Channel analytics note:", e)
-        return [], [], []
+        with urlopen(req, timeout=60) as resp:
+            out_path.write_bytes(resp.read())
+        return out_path.exists() and out_path.stat().st_size > 1000
+    except Exception:
+        return False
 
 
-def plan_movie_documentary(recent_titles, top_performers, low_performers, num_chapters):
-    approx_hours = round((num_chapters * 4.8) / 60, 1)
-    prompt = (
-        "You are an Academy-Award-level English 3D cinematic documentary movie director and YouTube retention strategist.\n"
-        f"RECENT YOUTUBE CHANNEL TITLES (STRICTLY BANNED - NEVER REPEAT): {recent_titles}\n"
-        f"Already covered topics (DO NOT REPEAT): {past_topics}\n"
-        f"Highest Performing Videos: {top_performers}\n"
-        f"Lowest Performing Videos: {low_performers}\n\n"
-        f"Pick ONE colossal, deeply researched, OBSCURE historical conspiracy, forbidden ancient mystery, or untold geopolitical epic for a {approx_hours}-hour ({num_chapters}-chapter) 4-ACT MOVIE DOCUMENTARY.\n"
-        "NEVER pick overdone topics like Titanic, Cleopatra, King Midas, or anything similar to RECENT YOUTUBE CHANNEL TITLES.\n"
-        "Structure the chapters across 4 dramatic cinema acts:\n"
-        "- Act 1 (Chapters 1-10): The Cold Open & The Hidden Spark\n"
-        "- Act 2 (Chapters 11-22): Escalation, Betrayal & Secret Alliances\n"
-        "- Act 3 (Chapters 23-34): The Darkest Hour & Cataclysm\n"
-        "- Act 4 (Chapters 35+): The Shocking Truth & Immortal Legacy\n"
-        "Return ONLY valid JSON:\n"
-        "{\n"
-        '  "topic": "Epic Obscure Topic Name",\n'
-        '  "yt_title": "High-CTR Curiosity-Gap English Movie Title",\n'
-        '  "thumb_text": "3-4 WORDS IN CAPS",\n'
-        '  "thumb_prompt": "IMAX 3D cinematic movie poster art without text, colossal scale, dramatic lighting, volumetric fog, 16:9",\n'
-        '  "yt_description": "Compelling movie synopsis in English (chapters will be appended automatically)",\n'
-        '  "pinned_question": "Thought-provoking question about this movie to spark debate in comments",\n'
-        '  "visual_anchor": "Consistent 3D animated movie art style, dramatic rim lighting, volumetric mist, rich textures",\n'
-        '  "chapters": ["Act I - Chapter 1: Title", "Act I - Chapter 2: Title"]\n'
-        "}\n"
-        f"Generate all {num_chapters} thrilling chapter titles."
-    )
-    for _ in range(3):
-        raw = call_gemini_with_retry(prompt, use_json=True)
-        data = json.loads(raw)
-        if len(data.get("chapters", [])) >= 20:
-            return data
-    raise RuntimeError("Failed to plan movie documentary")
-
-
-def generate_chapter_scenes(topic, chapter_title, ch_num, total_chapters):
-    hook_instruction = ""
-    if ch_num == 1:
-        hook_instruction = (
-            "CRITICAL FOR SCENES 1-4: Start with an explosive 60-second MOVIE TRAILER COLD OPEN! "
-            "Drop the viewer straight into the deadliest clash or darkest betrayal before rewinding."
-        )
-    elif ch_num < total_chapters:
-        hook_instruction = (
-            "CRITICAL FOR SCENE 20: End this chapter with a spine-chilling MOVIE CLIFFHANGER "
-            "so the viewer cannot stop watching!"
-        )
-
-    prompt = (
-        f"Movie Topic: {topic}\n"
-        f"Chapter {ch_num} of {total_chapters}: {chapter_title}\n"
-        f"{hook_instruction}\n"
-        "Write an intense, fast-paced, cinema-style English movie script (~650 words, ~4.8 mins spoken) split into 20 punchy visual scenes.\n"
-        "RULES:\n"
-        "1. Keep a 100 percent consistent narrative POV—never confuse 'I' and 'he' for the same person.\n"
-        "2. Describe dynamic character action and camera movement in every 'visual_desc'.\n"
-        "3. Tag each scene's 'emotion' as 'suspense', 'action', or 'reveal'.\n"
-        "4. Write out all abbreviations in full words (miles, B.C.). Capitalize sentences properly. Do NOT use double quotes inside text.\n"
-        "Return ONLY valid JSON list of 20 objects:\n"
-        '[{"emotion": "suspense", "text": "Punchy cinema line...", "visual_desc": "IMAX 3D animated movie frame, dynamic action, colossal scale, dramatic rim lighting, atmospheric mist, stylized Unreal Engine 5 art, 16:9"}]'
-    )
-    raw = call_gemini_with_retry(prompt, use_json=True)
-    return json.loads(raw)
-
-
-async def make_human_audio(text, emotion, out_mp3):
-    clean_text = text.strip() or "The mystery only deepened from that moment."
-    if emotion == "action":
-        voices = ["en-US-AndrewMultilingualNeural", "en-US-GuyNeural", "en-GB-RyanNeural", "en-US-ChristopherNeural"]
-        rate, pitch = "+6%", "+2Hz"
-    elif emotion == "reveal":
-        voices = ["en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-US-SteffanNeural", "en-US-EricNeural"]
-        rate, pitch = "+0%", "-3Hz"
-    else:
-        voices = ["en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-GB-RyanNeural", "en-US-EricNeural"]
-        rate, pitch = "-2%", "-2Hz"
-
-    for attempt in range(8):
-        v = voices[attempt % len(voices)]
-        try:
-            comm = edge_tts.Communicate(clean_text, v, rate=rate, pitch=pitch, max_retries=3, retry_delay=2.0)
-            await comm.save(out_mp3)
-            if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 500:
-                await asyncio.sleep(0.45)
-                return
-        except Exception as e:
-            wait_s = min(2 * (attempt + 1), 12)
-            print(f"TTS retry ({v}, attempt {attempt + 1}): {e} -> waiting {wait_s}s...")
-            await asyncio.sleep(wait_s)
-
-    print("Switching to gTTS fallback for this line...")
-    tts = gTTS(text=clean_text, lang="en", slow=False)
-    tts.save(out_mp3)
-
-
-def get_duration(file_path):
+def make_fallback_frame(text: str, out_path: Path, size: str = "1920x1080") -> None:
+    safe_text = text.replace(":", " ").replace("'", "")[:55]
     cmd = [
-        "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1", file_path
+        "ffmpeg", "-y",
+        "-f", "lavfi", "-i", f"color=c=#0a0c10:s={size}:d=1",
+        "-vf", (
+            "geq=r='clip(210*exp(-((X-960)^2+(Y-540)^2)/(2*520^2)),0,255)':"
+            "g='clip(50*exp(-((X-960)^2+(Y-540)^2)/(2*520^2)),0,255)':"
+            "b='clip(65*exp(-((X-960)^2+(Y-540)^2)/(2*520^2)),0,255)',"
+            f"drawtext=text='{safe_text}':fontcolor=white:fontsize=56:"
+            "x=(w-text_w)/2:y=(h-text_h)/2:box=1:boxcolor=black@0.65:boxborderw=24"
+        ),
+        "-frames:v", "1", str(out_path),
     ]
-    return float(subprocess.check_output(cmd).decode().strip())
+    subprocess.run(cmd, check=True)
 
 
-def format_yt_timestamp(seconds):
-    hrs = int(seconds // 3600)
-    mins = int((seconds % 3600) // 60)
-    secs = int(seconds % 60)
-    if hrs > 0:
-        return f"{hrs:02d}:{mins:02d}:{secs:02d}"
-    return f"{mins:02d}:{secs:02d}"
+def render_clip(img_path: Path, out_mp4: Path, duration: float) -> None:
+    frames = int(duration * 30)
+    cmd = [
+        "ffmpeg", "-y",
+        "-loop", "1", "-i", str(img_path),
+        "-vf", (
+            f"scale=2240:1260,zoompan=z='min(zoom+0.001,1.12)':"
+            f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1920x1080:fps=30,"
+            "eq=contrast=1.12:saturation=1.12"
+        ),
+        "-t", str(duration), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_mp4),
+    ]
+    subprocess.run(cmd, check=True)
 
 
-def get_dramatic_beat_bgm(bgm_path, whoosh_path, boom_path):
-    if os.path.exists("bgm.mp3"):
-        subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", "bgm.mp3", "-t", "18000", "-af", "volume=0.40", "-c:a", "aac", "-b:a", "96k", bgm_path],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-    else:
-        # Clean, valid FFmpeg aevalsrc expression (no commas inside aevalsrc so lavfi parser never fails!)
-        beat_expr = (
-            "0.36*sin(2*PI*55*t)*pow(sin(PI*1.65*t),8)"
-            "+0.18*sin(2*PI*110*t)*pow(sin(PI*3.30*t),4)"
-            "+0.11*sin(2*PI*146.83*t)"
-        )
-        subprocess.run([
-            "ffmpeg", "-y", "-f", "lavfi",
-            "-i", f"aevalsrc={beat_expr}:s=44100:d=18000",
-            "-af", "lowpass=f=450,aecho=0.8:0.85:60:0.35,volume=0.55",
-            "-c:a", "aac", "-b:a", "96k", bgm_path
-        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "anoisesrc=d=0.38:c=pink:r=44100:a=0.55",
-        "-af", "bandpass=f=900:width_type=h:w=700,afade=t=in:ss=0:d=0.05,afade=t=out:st=0.12:d=0.26",
-        "-c:a", "aac", "-b:a", "96k", whoosh_path
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "aevalsrc=0.88*sin(2*PI*(72-48*t)*t)*exp(-3.8*t):s=44100:d=0.9",
-        "-af", "lowpass=f=180",
-        "-c:a", "aac", "-b:a", "96k", boom_path
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-
-
-def generate_ai_video_clip(prompt, duration, out_mp4, scene_idx=0):
-    if hf_client is not None:
-        full_prompt = (
-            f"{prompt}, 3D animated cinema movie scene, Unreal Engine 5 stylized render, "
-            "dynamic character movement, smooth cinematic camera tracking shot, dramatic rim lighting, volumetric fog, widescreen 16:9"
-        )
-        for mdl in HF_VIDEO_MODELS:
-            try:
-                video_bytes = hf_client.text_to_video(full_prompt, model=mdl)
-                raw_ai_vid = f"work/raw_ai_{scene_idx}.mp4"
-                with open(raw_ai_vid, "wb") as f:
-                    f.write(video_bytes)
-                subprocess.run([
-                    "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_ai_vid,
-                    "-t", str(duration),
-                    "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=25,eq=contrast=1.14:saturation=1.24,format=yuv420p",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out_mp4
-                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-                os.remove(raw_ai_vid)
-                return True
-            except Exception:
-                pass
-    return False
-
-
-def download_cinematic_image(prompt, out_jpg):
-    clean_prompt = urllib.parse.quote(
-        f"{prompt}, 3D animated cinema movie still, Unreal Engine 5 stylized render, "
-        "dramatic rim lighting, volumetric fog, epic scale, widescreen 16:9, no text, no watermark"
-    )
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-    }
-    models = ["flux", "turbo", "flux"]
-    for attempt, mdl in enumerate(models):
+def synthesize_voice(text: str, out_mp3: Path) -> None:
+    voices = ["en-US-BrianMultilingualNeural", "en-US-AndrewMultilingualNeural"]
+    for voice in voices:
         try:
-            seed = random.randint(1, 9999999)
-            url = f"https://image.pollinations.ai/prompt/{clean_prompt}?width=1280&height=720&model={mdl}&nologo=true&seed={seed}"
-            r = requests.get(url, headers=headers, timeout=55)
-            if r.status_code == 200 and len(r.content) > 5000 and "image" in r.headers.get("Content-Type", ""):
-                img = Image.open(BytesIO(r.content)).convert("RGB")
-                img = img.resize((1280, 720), Image.Resampling.LANCZOS)
-                img.save(out_jpg, "JPEG", quality=92)
-                return True
-        except Exception as e:
-            print(f"Pollinations ({mdl}) retry {attempt + 1}:", e)
-        time.sleep(3)
-    return False
+            subprocess.run(
+                ["edge-tts", "--voice", voice, "--text", text, "--write-media", str(out_mp3)],
+                check=True,
+            )
+            if out_mp3.exists() and out_mp3.stat().st_size > 500:
+                return
+        except Exception:
+            continue
+    from gtts import gTTS
+    gTTS(text=text, lang="en").save(str(out_mp3))
 
 
-def generate_thumbnail(plan, out_thumb):
-    raw_img = "work/raw_thumb.jpg"
-    if download_cinematic_image(plan["thumb_prompt"], raw_img):
-        img = Image.open(raw_img).convert("RGBA").resize((1280, 720))
-    else:
-        img = Image.new("RGBA", (1280, 720), (15, 20, 35, 255))
-
-    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    draw.rectangle([(0, 515), (1280, 720)], fill=(0, 0, 0, 205))
-    img = Image.alpha_composite(img, overlay).convert("RGB")
-
-    draw = ImageDraw.Draw(img)
+def make_thumbnail(bg_image: Path, headline: str, out_jpg: Path) -> None:
+    img = Image.open(bg_image).convert("RGB").resize((1280, 720))
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.rectangle([0, 0, 1280, 720], fill=(8, 10, 15, 130))
+    draw.rectangle([48, 48, 1232, 672], outline=(255, 204, 0, 220), width=6)
     try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 78)
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 92)
     except Exception:
         font = ImageFont.load_default()
-
-    text = plan.get("thumb_text", "THE UNTOLD EPIC").upper()
-    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
-    text_width = right - left
-    x = max(40, (1280 - text_width) // 2)
-    draw.text((x + 4, 580), text, font=font, fill=(0, 0, 0))
-    draw.text((x, 576), text, font=font, fill=(255, 215, 0))
-    img.save(out_thumb, "JPEG", quality=95)
+    draw.multiline_text((90, 230), headline, fill=(255, 220, 60), font=font, spacing=18)
+    img.save(out_jpg, quality=92)
 
 
-def render_cinematic_vfx(img_path, duration, out_mp4, scene_idx=0):
-    frames = int(duration * 25)
-    effects = [
-        f"zoompan=z='min(zoom+0.0028,1.38)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='1.28':x='if(eq(on,1),0,min(x+2.4,iw-iw/zoom))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='1.28':x='if(eq(on,1),iw-iw/zoom,max(x-2.4,0))':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-        f"zoompan=z='max(1.38-0.0028*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1280x720:fps=25",
-    ]
-    motion = effects[scene_idx % len(effects)]
-    vfx_filter = (
-        f"scale=1920:1080,{motion},"
-        "eq=contrast=1.15:saturation=1.26,"
-        "fade=t=in:st=0:d=0.15,format=yuv420p"
+def build_documentary() -> None:
+    hf_token = os.getenv("HF_TOKEN")
+    clips = []
+    chapter_lines = []
+    current_sec = 0.0
+    first_img = None
+
+    for idx, ch in enumerate(DOCUMENTARY["chapters"]):
+        img_file = STATE_DIR / f"ch_{idx}.png"
+        clip_file = STATE_DIR / f"ch_{idx}.mp4"
+        if not img_file.exists():
+            ok = generate_hf_image(
+                f"epic 3D cinematic documentary still, ancient library, moody lighting, {ch['name']}",
+                img_file,
+                hf_token,
+            )
+            if not ok:
+                make_fallback_frame(ch["name"], img_file)
+        if first_img is None:
+            first_img = img_file
+        if not clip_file.exists():
+            render_clip(img_file, clip_file, duration=ch["duration"])
+        clips.append(clip_file)
+        chapter_lines.append(f"{fmt_timestamp(current_sec)} {ch['name']}")
+        current_sec += ch["duration"]
+
+    OUT_CHAPTERS.write_text("\n".join(chapter_lines), encoding="utf-8")
+
+    concat_txt = STATE_DIR / "concat.txt"
+    concat_txt.write_text("\n".join(f"file '{p.resolve()}'" for p in clips), encoding="utf-8")
+    raw_mp4 = STATE_DIR / "raw_doc.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(raw_mp4)],
+        check=True,
     )
-    cmd = [
-        "ffmpeg", "-y", "-loop", "1", "-i", img_path,
-        "-vf", vfx_filter, "-t", str(duration),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out_mp4
-    ]
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
+    full_text = " ".join(ch["narration"] for ch in DOCUMENTARY["chapters"])
+    voice_mp3 = STATE_DIR / "doc_voice.mp3"
+    mix_wav = STATE_DIR / "doc_mix.wav"
+    if not voice_mp3.exists():
+        synthesize_voice(full_text, voice_mp3)
 
-def create_trailer_short(final_video, out_short):
-    print("Extracting 50s vertical Movie Trailer Short from Cold Open...")
-    vf_filter = (
-        "split[original][copy];"
-        "[copy]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:10[bg];"
-        "[original]scale=1080:-2[fg];"
-        "[bg][fg]overlay=(W-w)/2:(H-h)/2"
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-i", str(voice_mp3),
+            "-f", "lavfi", "-i", f"sine=frequency=48:duration={current_sec}",
+            "-filter_complex", (
+                "[0:a]loudnorm=I=-16:TP=-1.5:LRA=11,asplit=2[vo][sc];"
+                "[1:a]lowpass=f=110,volume=0.30[beat];"
+                "[beat][sc]sidechaincompress=threshold=0.08:ratio=8:attack=20:release=260[ducked];"
+                "[vo][ducked]amix=inputs=2:duration=first[out]"
+            ),
+            "-map", "[out]", "-c:a", "pcm_s16le", str(mix_wav),
+        ],
+        check=True,
     )
-    subprocess.run([
-        "ffmpeg", "-y", "-ss", "00:00:02", "-i", final_video,
-        "-t", "50", "-filter_complex", vf_filter,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-        "-c:a", "aac", "-b:a", "128k", out_short
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
-
-def get_global_prime_schedule():
-    now_utc = datetime.now(timezone.utc)
-    target = now_utc.replace(hour=14, minute=30, second=0, microsecond=0)
-    if now_utc >= target - timedelta(minutes=15):
-        target += timedelta(days=1)
-    return target.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def post_engagement_comment(video_id, question_text):
-    try:
-        comment_body = {
-            "snippet": {
-                "videoId": video_id,
-                "topLevelComment": {
-                    "snippet": {"textOriginal": question_text}
-                }
-            }
-        }
-        youtube.commentThreads().insert(part="snippet", body=comment_body).execute()
-        print("Posted first engagement comment successfully!")
-    except Exception as e:
-        print("Comment note:", e)
-
-
-def upload_and_save(final_video, thumb_path, plan, chapter_timestamps):
-    publish_time = get_global_prime_schedule()
-    chapters_block = "\n".join(chapter_timestamps)
-    full_description = (
-        f"{plan['yt_description']}\n\n"
-        f"MOVIE CHAPTERS:\n{chapters_block}\n\n"
-        "#HistoryDocumentary #CinematicHistory #WorldHistory #AncientMystery #FullMovie"
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-i", str(raw_mp4), "-i", str(mix_wav),
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest",
+            str(OUT_LONG),
+        ],
+        check=True,
     )
-    body = {
-        "snippet": {
-            "title": plan["yt_title"][:95],
-            "description": full_description[:4900],
-            "tags": ["history documentary", "cinematic history", "world history", "ancient mystery", "full documentary movie"],
-            "categoryId": "27",
-            "defaultLanguage": "en",
-            "defaultAudioLanguage": "en"
-        },
-        "status": {
-            "privacyStatus": "private",
-            "publishAt": publish_time,
-            "selfDeclaredMadeForKids": False
-        }
-    }
-    media = MediaFileUpload(final_video, chunksize=1024 * 1024 * 5, resumable=True)
-    req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-    response = None
-    while response is None:
-        status, response = req.next_chunk()
-    vid_id = response["id"]
-    print(f"Uploaded and Scheduled for Global Prime Time ({publish_time})! Video ID:", vid_id)
 
-    try:
-        youtube.thumbnails().set(videoId=vid_id, media_body=MediaFileUpload(thumb_path)).execute()
-        print("Custom Thumbnail Uploaded Successfully!")
-    except Exception as e:
-        print("Thumbnail upload note:", e)
+    # Auto-generate high-CTR custom thumbnail
+    if first_img is not None:
+        make_thumbnail(first_img, DOCUMENTARY["thumb_headline"], OUT_THUMB)
 
-    q_text = plan.get("pinned_question", "What shocked you the most in this movie? Share your thoughts below!")
-    post_engagement_comment(vid_id, q_text)
+    # Auto-cut Cold Open trailer Short
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(OUT_LONG), "-t", "10",
+            "-vf", "crop=ih*9/16:ih,scale=1080:1920",
+            "-c:v", "libx264", "-c:a", "aac", str(OUT_TRAILER),
+        ],
+        check=True,
+    )
 
-    past_topics.append(plan["topic"])
-    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(past_topics, f, ensure_ascii=False, indent=2)
-
-    latest_meta = {
-        "video_id": vid_id,
-        "topic": plan["topic"],
-        "yt_title": plan["yt_title"],
-        "trailer_used": False,
-        "created_at": datetime.now(timezone.utc).isoformat()
-    }
-    with open("latest_long_meta.json", "w", encoding="utf-8") as f:
-        json.dump(latest_meta, f, ensure_ascii=False, indent=2)
-
-
-def main():
-    os.makedirs("work", exist_ok=True)
-    recent, top_perf, low_perf = analyze_channel_performance()
-
-    if os.path.exists(CHECKPOINT_FILE):
-        with open(CHECKPOINT_FILE, "r", encoding="utf-8") as f:
-            state = json.load(f)
-        plan = state["plan"]
-        completed_chapters = state["completed_chapters"]
-        chapter_timestamps = state["chapter_timestamps"]
-        elapsed_seconds = state["elapsed_seconds"]
-        print(f"Resuming Movie Documentary from Checkpoint: {plan['topic']} ({len(completed_chapters)} chapters done)")
-    else:
-        num_chapters = random.choice((40, 42, 44))
-        plan = plan_movie_documentary(recent, top_perf, low_perf, num_chapters)
-        completed_chapters = []
-        chapter_timestamps = []
-        elapsed_seconds = 0.0
-        with open(CHECKPOINT_FILE, "w", encoding="utf-8") as f:
-            json.dump({
-                "plan": plan,
-                "completed_chapters": completed_chapters,
-                "chapter_timestamps": chapter_timestamps,
-                "elapsed_seconds": elapsed_seconds
-            }, f, ensure_ascii=False, indent=2)
-
-    chapters = plan["chapters"]
-    total_ch = len(chapters)
-    print(f"Building High-Retention 3D Cinematic Movie: {plan['topic']} ({total_ch} Chapters)")
-
-    thumb_file = "work/thumbnail.jpg"
-    if not os.path.exists(thumb_file):
-        generate_thumbnail(plan, thumb_file)
-
-    bgm_file = "work/bgm.m4a"
-    whoosh_file = "work/whoosh.m4a"
-    boom_file = "work/boom.m4a"
-    if not os.path.exists(bgm_file) or not os.path.exists(whoosh_file) or not os.path.exists(boom_file):
-        get_dramatic_beat_bgm(bgm_file, whoosh_file, boom_file)
-
-    last_good_img = "work/last_good.jpg"
-    visual_anchor = plan.get("visual_anchor", "3D animated cinema movie style, dramatic lighting, volumetric fog")
-
-    for ch_idx, ch_title in enumerate(chapters, 1):
-        ch_mp4 = f"work/chapter_{ch_idx}.mp4"
-        if ch_mp4 in completed_chapters and os.path.exists(ch_mp4):
-            continue
-
-        print(f"Building Chapter {ch_idx}/{total_ch}: {ch_title}")
-        scenes = generate_chapter_scenes(plan["topic"], ch_title, ch_idx, total_ch)
-        scene_files = []
-        chapter_duration = 0.0
-
-        for s_idx, sc in enumerate(scenes):
-            aud_f = f"work/aud_{s_idx}.mp3"
-            aud_sfx_f = f"work/aud_sfx_{s_idx}.m4a"
-            vid_only = f"work/vid_{s_idx}.mp4"
-            clp_f = f"work/clp_{s_idx}.mp4"
-            img_f = f"work/img_{s_idx}.jpg"
-
-            text_line = sc.get("text", sc.get("narration", "")).strip()
-            if text_line:
-                text_line = text_line[0].upper() + text_line[1:]
-            emotion = sc.get("emotion", "action" if s_idx == 0 else "suspense")
-
-            asyncio.run(make_human_audio(text_line, emotion, aud_f))
-            dur = get_duration(aud_f) + 0.22
-
-            if s_idx == 0 or s_idx == len(scenes) - 1:
-                subprocess.run([
-                    "ffmpeg", "-y", "-i", aud_f, "-i", boom_file,
-                    "-filter_complex", "[0:a]volume=1.15[v];[1:a]volume=0.80[s];[v][s]amix=inputs=2:duration=first[aout]",
-                    "-map", "[aout]", "-c:a", "aac", "-b:a", "128k", aud_sfx_f
-                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            elif s_idx % 3 == 0:
-                subprocess.run([
-                    "ffmpeg", "-y", "-i", aud_f, "-i", whoosh_file,
-                    "-filter_complex", "[0:a]volume=1.15[v];[1:a]volume=0.75[s];[v][s]amix=inputs=2:duration=first[aout]",
-                    "-map", "[aout]", "-c:a", "aac", "-b:a", "128k", aud_sfx_f
-                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            else:
-                subprocess.run([
-                    "ffmpeg", "-y", "-i", aud_f, "-c:a", "aac", "-b:a", "128k", aud_sfx_f
-                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-
-            scene_prompt = f"{visual_anchor}. {sc['visual_desc']}"
-            use_ai_video = (s_idx in (0, 1, len(scenes) - 1))
-            if not (use_ai_video and generate_ai_video_clip(scene_prompt, dur, vid_only, scene_idx=s_idx)):
-                if download_cinematic_image(scene_prompt, img_f):
-                    Image.open(img_f).save(last_good_img, "JPEG")
-                elif os.path.exists(last_good_img):
-                    Image.open(last_good_img).save(img_f, "JPEG")
-                else:
-                    Image.new("RGB", (1280, 720), (15, 20, 35)).save(img_f, "JPEG")
-                render_cinematic_vfx(img_f, dur, vid_only, scene_idx=s_idx)
-                if os.path.exists(img_f):
-                    os.remove(img_f)
-
-            subprocess.run([
-                "ffmpeg", "-y", "-i", vid_only, "-i", aud_sfx_f,
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                "-c:a", "aac", "-b:a", "128k", "-shortest", clp_f
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-
-            scene_files.append(clp_f)
-            chapter_duration += dur
-            os.remove(vid_only)
-            os.remove(aud_f)
-            os.remove(aud_sfx_f)
-
-        if not scene_files:
-            continue
-
-        list_txt = f"work/ch_{ch_idx}.txt"
-        with open(list_txt, "w") as f:
-            for sf in scene_files:
-                f.write(f"file '{os.path.abspath(sf)}'\n")
-        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-c", "copy", ch_mp4], check=True)
-
-        for sf in scene_files:
-            os.remove(sf)
-
-        ts_label = format_yt_timestamp(elapsed_seconds)
-        chapter_timestamps.append(f"{ts_label} {ch_title}")
-        elapsed_seconds += chapter_duration
-        completed_chapters.append(ch_mp4)
-
-        with open(CHECKPOINT_FILE, "w", encoding="utf-8") as f:
-            json.dump({
-                "plan": plan,
-                "completed_chapters": completed_chapters,
-                "chapter_timestamps": chapter_timestamps,
-                "elapsed_seconds": elapsed_seconds
-            }, f, ensure_ascii=False, indent=2)
-
-    with open("work/final_list.txt", "w") as f:
-        for cv in completed_chapters:
-            f.write(f"file '{os.path.abspath(cv)}'\n")
-    merged_video = "work/merged_raw.mp4"
-    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "work/final_list.txt", "-c", "copy", merged_video], check=True)
-
-    final_video = "final_documentary.mp4"
-    subprocess.run([
-        "ffmpeg", "-y", "-i", merged_video, "-i", bgm_file,
-        "-filter_complex",
-        "[1:a][0:a]sidechaincompress=threshold=0.03:ratio=4:attack=30:release=200[ducked];"
-        "[0:a][ducked]amix=inputs=2:duration=first[aout]",
-        "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", final_video
-    ], check=True)
-
-    create_trailer_short(final_video, "latest_trailer_short.mp4")
-    upload_and_save(final_video, thumb_file, plan, chapter_timestamps)
-
-    if os.path.exists(CHECKPOINT_FILE):
-        os.remove(CHECKPOINT_FILE)
+    print("Done:", OUT_LONG, OUT_THUMB, OUT_TRAILER, OUT_CHAPTERS)
 
 
 if __name__ == "__main__":
-    main()
+    build_documentary()
