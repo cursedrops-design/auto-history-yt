@@ -109,7 +109,6 @@ def generate_hf_image(prompt: str, out_path: Path, hf_token: str | None) -> bool
 
 
 def clean_full_bleed_image(img_path: Path) -> None:
-    """Normalize to clean full-bleed 1080x1920 and crop bottom/corner watermark zone."""
     tmp = img_path.with_suffix(".clean.png")
     cmd = [
         "ffmpeg", "-y", "-i", str(img_path),
@@ -121,7 +120,7 @@ def clean_full_bleed_image(img_path: Path) -> None:
 
 
 def make_fallback_poster(text: str, out_path: Path) -> None:
-    safe_text = text.replace(":", " ").replace("'", "")[:50]
+    safe_text = re.sub(r"[^A-Za-z0-9 .,!?-]", " ", text)[:48].strip()
     cmd = [
         "ffmpeg", "-y",
         "-f", "lavfi", "-i", "color=c=#090b10:s=1080x1920:d=1",
@@ -129,8 +128,8 @@ def make_fallback_poster(text: str, out_path: Path) -> None:
             "geq=r='clip(225*exp(-((X-540)^2+(Y-760)^2)/(2*430^2)),0,255)':"
             "g='clip(35*exp(-((X-540)^2+(Y-760)^2)/(2*430^2)),0,255)':"
             "b='clip(55*exp(-((X-540)^2+(Y-760)^2)/(2*430^2)),0,255)',"
-            f"drawtext=text='{safe_text}':fontcolor=white:fontsize=62:"
-            "x=(w-text_w)/2:y=(h-text_h)/2:box=1:boxcolor=black@0.75:boxborderw=26"
+            f"drawtext=text='{safe_text}':fontcolor=white:fontsize=58:"
+            "x=(w-text_w)/2:y=(h-text_h)/2:box=1:boxcolor=black@0.75:boxborderw=24"
         ),
         "-frames:v", "1", str(out_path),
     ]
@@ -140,8 +139,8 @@ def make_fallback_poster(text: str, out_path: Path) -> None:
 def render_fast_cut_clip(img_path: Path, caption: str, out_mp4: Path, duration: float, zoom_dir: int = 1) -> None:
     frames = int(duration * 30)
     words = caption.upper().split()
-    chunk = " ".join(words[:5]) if len(words) > 5 else caption.upper()
-    safe_cap = chunk.replace(":", " ").replace("'", "")[:40]
+    chunk = " ".join(words[:4]) if len(words) > 4 else caption.upper()
+    safe_cap = re.sub(r"[^A-Z0-9 .,!?-]", " ", chunk)[:34].strip()
     zoom_expr = "min(zoom+0.003,1.25)" if zoom_dir > 0 else "if(lte(zoom,1.0),1.18,max(zoom-0.003,1.0))"
     cmd = [
         "ffmpeg", "-y",
@@ -150,10 +149,10 @@ def render_fast_cut_clip(img_path: Path, caption: str, out_mp4: Path, duration: 
             f"scale=1280:2280,zoompan=z='{zoom_expr}':"
             f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30,"
             "eq=contrast=1.18:saturation=1.18,"
-            f"drawtext=text='{safe_cap}':fontcolor=#FFE600:fontsize=72:"
-            "borderw=6:bordercolor=black:x=(w-text_w)/2:y=h-430"
+            f"drawtext=text='{safe_cap}':fontcolor=#FFE600:fontsize=64:"
+            "box=1:boxcolor=black@0.78:boxborderw=18:x=(w-text_w)/2:y=h-420"
         ),
-        "-t", str(duration), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_mp4),
+        "-t", str(duration), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30", str(out_mp4),
     ]
     subprocess.run(cmd, check=True)
 
@@ -165,6 +164,7 @@ def synthesize_voice(text: str, out_mp3: Path) -> None:
             subprocess.run(
                 ["edge-tts", "--voice", voice, "--rate=+8%", "--text", text, "--write-media", str(out_mp3)],
                 check=True,
+                timeout=45,
             )
             if out_mp3.exists() and out_mp3.stat().st_size > 500:
                 return
@@ -193,7 +193,7 @@ def mix_voice_beats_and_sfx(voice_mp3: Path, out_wav: Path, duration: float, cut
     sfx_mix = "".join(f"[{l}]" for l in sfx_labels) + f"amix=inputs={len(sfx_labels)}:normalize=0,volume=0.45[sfx];"
     fc = (
         "[0:a]loudnorm=I=-16:TP=-1.5:LRA=11,asplit=2[vo][sc];"
-        f"[1:a]lowpass=f=115,volume=0.34[beat];"
+        "[1:a]lowpass=f=115,volume=0.34[beat];"
         + "".join(sfx_filters) + ";"
         + sfx_mix
         + "[beat][sc]sidechaincompress=threshold=0.08:ratio=8:attack=15:release=240[ducked];"
@@ -231,7 +231,10 @@ def build_short(item: dict) -> Path:
                     hf_token,
                 )
                 if ok:
-                    clean_full_bleed_image(img_file)
+                    try:
+                        clean_full_bleed_image(img_file)
+                    except Exception:
+                        make_fallback_poster(line, img_file)
                 else:
                     make_fallback_poster(line, img_file)
             if not clip_file.exists():
