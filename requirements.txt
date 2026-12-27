@@ -1,0 +1,7 @@
+google-genai
+edge-tts
+gTTS
+pillow
+requests
+google-api-python-client
+google-auth-oauthlib
