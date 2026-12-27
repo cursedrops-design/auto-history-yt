@@ -107,15 +107,23 @@ def generate_unique_script(mode="short"):
         }}
         """
 
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.9
-        )
-    )
-    return json.loads(response.text)
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    last_error = None
+    for model_name in models_to_try:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.9
+                )
+            )
+            return json.loads(response.text)
+        except Exception as e:
+            print(f"Model {model_name} failed: {e}")
+            last_error = e
+    raise last_error
 
 async def _generate_edge_tts(text, output_path, voice="en-US-BrianMultilingualNeural"):
     communicate = edge_tts.Communicate(text, voice, rate="+4%", pitch="-2Hz")
