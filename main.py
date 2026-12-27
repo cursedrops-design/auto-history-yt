@@ -33,8 +33,8 @@ HISTORY_FILE = "history_log.json"
 STATE_FILE = os.path.join(WORK_DIR, "checkpoint.json")
 os.makedirs(WORK_DIR, exist_ok=True)
 
-# Target: ~3 to 4 hours (44 chapters * ~4.5 to 5.5 minutes per chapter)
 TOTAL_CHAPTERS = 44
+GEMINI_MODEL_POOL = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
 
 
 def load_json(path, default):
@@ -56,6 +56,27 @@ def get_gemini_client():
     if not GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY missing in environment.")
     return genai.Client(api_key=GEMINI_API_KEY)
+
+
+def call_gemini_json(client, prompt, temperature=0.8):
+    last_err = None
+    for model_name in GEMINI_MODEL_POOL:
+        for attempt in range(2):
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=temperature,
+                    ),
+                )
+                return json.loads(resp.text)
+            except Exception as e:
+                last_err = e
+                logging.warning(f"Gemini model {model_name} attempt {attempt+1} failed: {e}")
+                time.sleep(2)
+    raise RuntimeError(f"All Gemini models failed. Last error: {last_err}")
 
 
 def get_youtube_service():
@@ -113,12 +134,7 @@ Return STRICT JSON only:
   "tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "history", "mystery", "documentary", "full documentary"]
 }}
 """
-    resp = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt,
-        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.85),
-    )
-    return json.loads(resp.text)
+    return call_gemini_json(client, prompt, temperature=0.85)
 
 
 def generate_4act_outline(client, topic_data):
@@ -151,12 +167,8 @@ Return STRICT JSON array of {end_ch - start_ch + 1} objects:
   }}
 ]
 """
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.7),
-        )
-        outline.extend(json.loads(resp.text))
+        batch_data = call_gemini_json(client, prompt, temperature=0.7)
+        outline.extend(batch_data)
     return outline
 
 
@@ -188,12 +200,7 @@ Return STRICT JSON array of scene objects:
   }}
 ]
 """
-    resp = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt,
-        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.75),
-    )
-    return json.loads(resp.text)
+    return call_gemini_json(client, prompt, temperature=0.75)
 
 
 async def _edge_tts_save(text, voice, out_mp3):
