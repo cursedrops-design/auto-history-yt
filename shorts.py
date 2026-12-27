@@ -76,7 +76,7 @@ def analyze_channel_performance():
         vid_ids = [item["snippet"]["resourceId"]["videoId"] for item in items]
         recent_titles = [item["snippet"]["title"] for item in items]
         if not vid_ids:
-            return "Focus on obscure, mind-blowing real historical mysteries.", recent_titles
+            return "Focus on obscure, mind-blowing real historical and mythological mysteries.", recent_titles
         stats_res = youtube.videos().list(part="snippet,statistics", id=",".join(vid_ids)).execute()
         perf_list = []
         for v in stats_res.get("items", []):
@@ -88,7 +88,7 @@ def analyze_channel_performance():
         return f"Top performing titles (views, likes, title): {perf_list[:5]}", recent_titles
     except Exception as e:
         print("Analytics read note:", e)
-        return "Focus on obscure, mind-blowing real historical mysteries.", []
+        return "Focus on obscure, mind-blowing real historical and mythological mysteries.", []
 
 
 def post_first_comment(video_id, comment_text):
@@ -134,21 +134,21 @@ def upload_short_video(video_path, title, description, hook_comment):
 
 def plan_short(perf_insights, recent_yt_titles):
     prompt = (
-        "You are an elite viral storyteller whose Shorts achieve 100 percent watch retention.\n"
+        "You are an elite viral storyteller whose Shorts achieve 100 percent watch retention, styled like the viral first-person mythological/historical mystery reels.\n"
         f"Channel Analytics Feedback: {perf_insights}\n"
         f"RECENT YOUTUBE CHANNEL TITLES (STRICTLY BANNED - NEVER REPEAT ANY SIMILAR SUBJECT OR EVENT): {recent_yt_titles}\n"
         f"Already covered Shorts (DO NOT REPEAT): {past_shorts[-80:]}\n\n"
         "Create ONE gripping 42-second English YouTube Short split into 10 FAST-PACED scenes (~100 words total, 8 to 11 words per scene).\n"
-        "STRICT QUALITY RULES:\n"
-        "1. BANNED CLICHE & REPEATED TOPICS: NEVER pick Dancing Plague of 1518, Voynich Manuscript, King Midas, Titanic, Cleopatra, Medusa, or ANY topic similar to RECENT YOUTUBE CHANNEL TITLES above! Pick a brand-new, obscure historical mystery, forbidden ritual, or dark myth.\n"
-        "2. CONSISTENT POV (NO I/HE CONFUSION): Write the ENTIRE script in a single, tight, consistent perspective.\n"
-        "3. INSTANT 3-SECOND CURIOSITY HOOK (Scene 1): Open with a shocking claim that forces the viewer to stop scrolling.\n"
-        "4. DYNAMIC ACTION & VISUAL ANCHOR: Define a consistent 'visual_anchor' and describe explicit character movement (running, turning, flames flickering, rain falling, sword swinging) in every scene's 'visual_desc'.\n"
-        "5. NATURAL HUMAN PACING: Use commas and ellipses (...) naturally. Write out abbreviations in full words (miles, B.C.). Do NOT use double quotes inside text.\n"
+        "STRICT QUALITY RULES (INSPIRED BY VIRAL FIRST-PERSON MYTH/HISTORY REELS):\n"
+        "1. BANNED CLICHE & REPEATED TOPICS: NEVER pick Dancing Plague of 1518, Voynich Manuscript, Bell Witch, King Midas, Titanic, Cleopatra, Medusa, or ANY topic similar to RECENT YOUTUBE CHANNEL TITLES above! Pick a brand-new, obscure historical mystery, forbidden ancient ritual, or lesser-known dark myth.\n"
+        "2. FIRST-PERSON DIRECT CHALLENGE HOOK (Scene 1): Start immediately with a shocking, personal first-person claim or direct challenge to the viewer (e.g. 'I am the reason your ancestors feared the dark... and here is why')—NEVER start with 'In the year...' or 'What happens when...'.\n"
+        "3. 100 PERCENT CONSISTENT POV: Keep the ENTIRE script in that exact same first-person or tightly locked narrator voice from Scene 1 to Scene 10. Never confuse 'I' and 'he' for the same person.\n"
+        "4. DYNAMIC ACTION & VISUAL ANCHOR: Define a consistent 'visual_anchor' and describe explicit character movement (eyes glowing, turning around slowly, ancient scroll burning, storm lightning striking) in every scene's 'visual_desc'.\n"
+        "5. NATURAL HUMAN PACING: Use commas and ellipses (...) naturally so the voice pauses dramatically before reveals. Write out abbreviations in full words (miles, B.C.). Do NOT use double quotes inside text.\n"
         "Return ONLY valid JSON:\n"
         "{\n"
         '  "topic": "Specific brand-new obscure mystery name",\n'
-        '  "yt_title": "Curiosity-Gap English Title #Shorts",\n'
+        '  "yt_title": "Curiosity-Gap First-Person English Title #Shorts",\n'
         '  "yt_description": "2-line intriguing description of this real mystery",\n'
         '  "hook_comment": "A short intriguing question for comments",\n'
         '  "visual_anchor": "Consistent 3D animated character and environment style description",\n'
@@ -285,10 +285,9 @@ def render_vertical_vfx(img_path, duration, out_mp4, scene_idx=0):
         f"zoompan=z='max(1.42-0.0045*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=25",
     ]
     motion = effects[scene_idx % len(effects)]
-    # Add dynamic light pulse / vignette & flash transition so fallback looks alive
     vfx_filter = (
         f"scale=1440:2560,{motion},"
-        "eq=contrast=1.16:saturation=1.28:brightness='0.03*sin(2*PI*t/2.5)',"
+        "eq=contrast=1.16:saturation=1.28,"
         "fade=t=in:st=0:d=0.12:color=white,format=yuv420p"
     )
     cmd = [
@@ -304,11 +303,11 @@ def get_dramatic_beat_bgm(bgm_path, whoosh_path, boom_path):
         subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", "bgm.mp3", "-t", "70", "-af", "volume=0.45", "-c:a", "aac", "-b:a", "128k", bgm_path],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     else:
-        # High-energy rhythmic cinematic trailer pulse + sub-bass heartbeat beats (110 BPM)
+        # Clean, valid FFmpeg aevalsrc expression (no commas inside aevalsrc so lavfi parser never fails!)
         beat_expr = (
-            "0.42*sin(2*PI*(58-38*mod(t,0.545))*mod(t,0.545))*exp(-7*mod(t,0.545))"
-            "+0.22*sin(2*PI*110*t)*(0.5+0.5*sin(2*PI*1.833*t))"
-            "+0.14*sin(2*PI*164.81*t)*exp(-4*mod(t+0.272,0.545))"
+            "0.40*sin(2*PI*55*t)*pow(sin(PI*1.85*t),8)"
+            "+0.22*sin(2*PI*110*t)*pow(sin(PI*3.70*t),4)"
+            "+0.12*sin(2*PI*164.81*t)"
         )
         subprocess.run([
             "ffmpeg", "-y", "-f", "lavfi",
@@ -317,7 +316,6 @@ def get_dramatic_beat_bgm(bgm_path, whoosh_path, boom_path):
             "-c:a", "aac", "-b:a", "128k", bgm_path
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
-    # Punchy transition whoosh + snare hit
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
         "-i", "anoisesrc=d=0.35:c=pink:r=44100:a=0.65",
@@ -325,7 +323,6 @@ def get_dramatic_beat_bgm(bgm_path, whoosh_path, boom_path):
         "-c:a", "aac", "-b:a", "128k", whoosh_path
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
-    # Heavy trailer bass drop boom
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
         "-i", "aevalsrc=0.95*sin(2*PI*(75-50*t)*t)*exp(-3.8*t):s=44100:d=0.9",

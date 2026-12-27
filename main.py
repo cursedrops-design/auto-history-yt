@@ -214,10 +214,11 @@ def get_dramatic_beat_bgm(bgm_path, whoosh_path, boom_path):
         subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", "bgm.mp3", "-t", "18000", "-af", "volume=0.40", "-c:a", "aac", "-b:a", "96k", bgm_path],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     else:
+        # Clean, valid FFmpeg aevalsrc expression (no commas inside aevalsrc so lavfi parser never fails!)
         beat_expr = (
-            "0.38*sin(2*PI*(55-35*mod(t,0.6))*mod(t,0.6))*exp(-6.5*mod(t,0.6))"
-            "+0.18*sin(2*PI*110*t)*(0.5+0.5*sin(2*PI*1.666*t))"
-            "+0.12*sin(2*PI*146.83*t)*exp(-4*mod(t+0.3,0.6))"
+            "0.36*sin(2*PI*55*t)*pow(sin(PI*1.65*t),8)"
+            "+0.18*sin(2*PI*110*t)*pow(sin(PI*3.30*t),4)"
+            "+0.11*sin(2*PI*146.83*t)"
         )
         subprocess.run([
             "ffmpeg", "-y", "-f", "lavfi",
@@ -329,7 +330,7 @@ def render_cinematic_vfx(img_path, duration, out_mp4, scene_idx=0):
     motion = effects[scene_idx % len(effects)]
     vfx_filter = (
         f"scale=1920:1080,{motion},"
-        "eq=contrast=1.15:saturation=1.26:brightness='0.025*sin(2*PI*t/3.0)',"
+        "eq=contrast=1.15:saturation=1.26,"
         "fade=t=in:st=0:d=0.15,format=yuv420p"
     )
     cmd = [
