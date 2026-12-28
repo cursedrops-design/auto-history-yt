@@ -1,0 +1,42 @@
+name: Series Episode (45-60 min)
+
+on:
+  workflow_dispatch:
+    inputs:
+      episode_number:
+        description: "Episode number (1, 2, 3...)"
+        required: true
+        default: "1"
+      blocks:
+        description: "Number of ~10m blocks (5 blocks ~= 45-55 min)"
+        required: true
+        default: "5"
+      upload_episode:
+        description: "Upload episode to YouTube? (1=yes, 0=artifact only)"
+        required: true
+        default: "1"
+
+jobs:
+  render-episode:
+    runs-on: ubuntu-latest
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+      SERIES_EPISODE: ${{ github.event.inputs.episode_number }}
+      SERIES_BLOCKS: ${{ github.event.inputs.blocks }}
+      UPLOAD_EPISODE: ${{ github.event.inputs.upload_episode }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install -r requirements.txt
+      - run: python auto-history-yt-main/series.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: series-ep-${{ github.event.inputs.episode_number }}
+          path: output_deliverables/
