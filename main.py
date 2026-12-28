@@ -1,4 +1,5 @@
 import os
+import json
 import subprocess
 from cartoon_animator import CartoonAnimator
 from utils import (
@@ -44,11 +45,25 @@ def mix_voice_with_bgm_and_sfx(video_mp4, bg_sfx_wav, final_mp4, bgm_volume=0.18
     return final_mp4
 
 
+def _resolve_act_label_and_emotion(scene, idx):
+    raw_act = scene.get("act", f"Part {idx + 1}")
+    act_label = str(raw_act).strip() if raw_act is not None else f"Part {idx + 1}"
+    if act_label.isdigit():
+        act_label = f"Act {act_label}"
+    act_low = act_label.lower()
+    emotion = (
+        "shocked"
+        if ("open" in act_low or "3" in act_low)
+        else ("secret" if "2" in act_low else "explain")
+    )
+    return act_label, emotion
+
+
 def run_long_documentary():
     script = generate_unique_script(mode="long")
-    topic_id = script.get("topic_id", "history_documentary")
-    title = script.get("title", "The Untold Ancient Mystery")
-    base_desc = script.get("description", title)
+    topic_id = str(script.get("topic_id", "history_documentary"))
+    title = str(script.get("title", "The Untold Ancient Mystery"))
+    base_desc = str(script.get("description", title))
     tags = script.get("tags", ["documentary", "history", "animation", "mystery"])
     scenes = script.get("scenes", [])
 
@@ -73,19 +88,9 @@ def run_long_documentary():
     print(f"[Long] Locked consistent character_id: {locked_char_id}")
 
     for idx, scene in enumerate(scenes):
-        raw_act = scene.get("act", f"Part {idx + 1}")
-        act_label = str(raw_act).strip() if raw_act is not None else f"Part {idx + 1}"
-        if act_label.isdigit():
-            act_label = f"Act {act_label}"
-        act_low = act_label.lower()
-
+        act_label, emotion = _resolve_act_label_and_emotion(scene, idx)
         narration = str(scene.get("narration", ""))
         v_prompt = str(scene.get("visual_prompt", narration))
-        emotion = (
-            "shocked"
-            if ("open" in act_low or "3" in act_low)
-            else ("secret" if "2" in act_low else "explain")
-        )
 
         if act_label not in seen_acts:
             seen_acts.add(act_label)

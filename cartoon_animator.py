@@ -524,7 +524,7 @@ class CartoonAnimator:
 
     def render_scene(self, audio_path, script_text, output_mp4, work_dir,
                      emotion="explain", bg_image_path=None, caption_text=None,
-                     highlight_word=None, character_id=None, secondary_character_id=None, pose="talk"):
+                     highlight_word=None, character_id=None, secondary_character_id=None, pose="talk", show_captions=False):
         if os.path.exists(output_mp4) and os.path.getsize(output_mp4) > 10000:
             return output_mp4
 
@@ -545,7 +545,7 @@ class CartoonAnimator:
             for _ in range(28)
         ]
 
-        display_caption = caption_text or script_text
+        display_caption = (caption_text or "") if show_captions else ""
         is_vertical = self.height > self.width
         cue_idx = 0
 
@@ -576,7 +576,8 @@ class CartoonAnimator:
                     emotion=emotion, pose=pose, scale=1.0, is_speaking=True
                 )
 
-            self._draw_english_captions(frame, display_caption, highlight_word=highlight_word)
+            if display_caption:
+                self._draw_english_captions(frame, display_caption, highlight_word=highlight_word)
 
             frame_path = os.path.join(frames_dir, f"frame_{f:05d}.jpg")
             frame.convert("RGB").save(frame_path, "JPEG", quality=90)

@@ -63,6 +63,10 @@ def run_shorts():
 
     emotions_cycle = ["shocked", "secret", "explain"]
 
+    full_script_text = " ".join([s.get("narration", "") for s in scenes])
+    locked_char_id = animator.resolve_character_id(script_text=full_script_text)
+    print(f"[Short] Locked consistent character_id: {locked_char_id}")
+
     for idx, scene in enumerate(scenes):
         narration = scene.get("narration", "")
         caption = scene.get("caption", narration)
@@ -89,8 +93,10 @@ def run_shorts():
             os.path.join(work_dir, f"s_{idx}"),
             emotion=emotion,
             bg_image_path=bg_path,
-            caption_text=caption,
-            highlight_word=highlight_word,
+            caption_text=None,
+            highlight_word="",
+            character_id=locked_char_id,
+            show_captions=False,
         )
 
         dur = get_duration(mp4_path)

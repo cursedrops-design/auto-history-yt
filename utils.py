@@ -153,6 +153,7 @@ def generate_unique_script(mode="short"):
             data = json.loads(raw_text)
             if not data.get("scenes"):
                 raise ValueError(f"Model {model_name} returned JSON with 0 scenes")
+            data = sanitize_script_spelling(data)
             data["scenes"] = build_channel_aligned_scene_plan(data, is_vertical=(mode == "short"))
             print(f"[Script] Generated {len(data['scenes'])} scenes via {model_name}.")
             return data
@@ -325,3 +326,30 @@ def create_high_ctr_thumbnail(bg_image_path, hook_text, output_path="thumbnail.j
         y_pos += 125
     img.save(output_path, quality=95)
     return output_path
+
+
+COMMON_TERM_FIXES = {
+    "sydana": "Vimana",
+    "vadic": "Vedic",
+    "dichi": "Dadhichi",
+    "dadhici": "Dadhichi",
+    "vajer": "Vajra",
+}
+
+
+def sanitize_script_spelling(script_data):
+    """Fix common LLM/TTS spelling glitches in title and scene narration."""
+    import re
+    def _fix_text(txt):
+        if not txt:
+            return txt
+        for bad, good in COMMON_TERM_FIXES.items():
+            txt = re.sub(rf"\b{bad}\b", good, txt, flags=re.IGNORECASE)
+        return txt
+
+    script_data["title"] = _fix_text(script_data.get("title", ""))
+    script_data["description"] = _fix_text(script_data.get("description", ""))
+    for sc in script_data.get("scenes") or []:
+        sc["narration"] = _fix_text(sc.get("narration", ""))
+        sc["caption"] = _fix_text(sc.get("caption", ""))
+    return script_data
