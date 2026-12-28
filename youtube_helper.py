@@ -8,8 +8,10 @@ from PIL import Image, ImageDraw, ImageFont
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+from googleapiclient.errors import HttpError
 
 USED_TOPICS_FILE = "used_topics.json"
+
 
 def load_used_topics():
     if not os.path.exists(USED_TOPICS_FILE):
@@ -19,6 +21,7 @@ def load_used_topics():
     with open(USED_TOPICS_FILE, "r", encoding="utf-8") as f:
         return json.load(f)
 
+
 def mark_topic_used(topic_id):
     used = load_used_topics()
     if topic_id not in used:
@@ -26,9 +29,11 @@ def mark_topic_used(topic_id):
         with open(USED_TOPICS_FILE, "w", encoding="utf-8") as f:
             json.dump(used, f, indent=2)
 
+
 async def _edge_tts_save(text, out_path, voice):
     communicate = edge_tts.Communicate(text, voice, rate="+5%")
     await communicate.save(out_path)
+
 
 def generate_expressive_voice(text, out_mp3, voice="en-US-BrianMultilingualNeural"):
     if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 2000:
@@ -39,6 +44,7 @@ def generate_expressive_voice(text, out_mp3, voice="en-US-BrianMultilingualNeura
         tts = gTTS(text=text, lang="en")
         tts.save(out_mp3)
     return out_mp3
+
 
 def add_rhythmic_sub_bass_and_ducking(video_mp4, final_mp4):
     res = subprocess.run([
@@ -54,6 +60,7 @@ def add_rhythmic_sub_bass_and_ducking(video_mp4, final_mp4):
     if res.returncode != 0:
         raise RuntimeError(f"FFmpeg sub-bass mix failed:\n{res.stderr}")
     return final_mp4
+
 
 def concat_videos(mp4_list, output_mp4, work_dir):
     if not mp4_list:
@@ -78,6 +85,7 @@ def concat_videos(mp4_list, output_mp4, work_dir):
         if res2.returncode != 0:
             raise RuntimeError(f"FFmpeg concat failed:\n{res2.stderr}")
     return output_mp4
+
 
 def generate_high_ctr_thumbnail(title_text, out_jpg, is_short=False):
     w, h = (1080, 1920) if is_short else (1280, 720)
@@ -117,6 +125,62 @@ def generate_high_ctr_thumbnail(title_text, out_jpg, is_short=False):
     img.save(out_jpg, "JPEG", quality=95)
     return out_jpg
 
+
+def get_channel_performance_summary(max_videos=15):
+    """Fetch recent channel uploads & view counts via YouTube Data API so Gemini learns winning topics."""
+    client_id = os.environ.get("YOUTUBE_CLIENT_ID") or os.environ.get("YT_CLIENT_ID")
+    client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET") or os.environ.get("YT_CLIENT_SECRET")
+    refresh_token = os.environ.get("YOUTUBE_REFRESH_TOKEN") or os.environ.get("YT_REFRESH_TOKEN")
+
+    if not all([client_id, client_secret, refresh_token]):
+        return ""
+
+    try:
+        creds = Credentials(
+            token=None,
+            refresh_token=refresh_token,
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=client_id,
+            client_secret=client_secret,
+        )
+        youtube = build("youtube", "v3", credentials=creds)
+
+        ch_res = youtube.channels().list(part="contentDetails,snippet", mine=True).execute()
+        items = ch_res.get("items", [])
+        if not items:
+            return ""
+
+        uploads_playlist = items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+        pl_res = youtube.playlistItems().list(
+            part="contentDetails", playlistId=uploads_playlist, maxResults=max_videos
+        ).execute()
+        video_ids = [it["contentDetails"]["videoId"] for it in pl_res.get("items", [])]
+        if not video_ids:
+            return ""
+
+        v_res = youtube.videos().list(part="snippet,statistics", id=",".join(video_ids)).execute()
+        ranked = []
+        for v in v_res.get("items", []):
+            title = v["snippet"].get("title", "")
+            stats = v.get("statistics", {})
+            views = int(stats.get("viewCount", 0))
+            likes = int(stats.get("likeCount", 0))
+            ranked.append((views, likes, title))
+
+        ranked.sort(reverse=True, key=lambda x: x[0])
+        top_lines = [f"- '{t}' ({vw} views, {lk} likes)" for vw, lk, t in ranked[:5]]
+        low_lines = [f"- '{t}' ({vw} views)" for vw, lk, t in ranked[-3:]] if len(ranked) > 5 else []
+
+        summary = "TOP PERFORMING VIDEOS ON THIS CHANNEL:\n" + "\n".join(top_lines)
+        if low_lines:
+            summary += "\n\nLOWER PERFORMING TOPICS TO AVOID REPEATING STYLE OF:\n" + "\n".join(low_lines)
+        print("[Analytics] Loaded YouTube channel performance insights for AI prompt.")
+        return summary
+    except Exception as e:
+        print(f"[Analytics] Channel stats skip (check youtube.readonly scope if needed): {e}")
+        return ""
+
+
 def upload_to_youtube(video_path, thumbnail_path, title, description, tags):
     client_id = os.environ.get("YOUTUBE_CLIENT_ID") or os.environ.get("YT_CLIENT_ID")
     client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET") or os.environ.get("YT_CLIENT_SECRET")
@@ -126,41 +190,50 @@ def upload_to_youtube(video_path, thumbnail_path, title, description, tags):
         print("YouTube secrets not found (YOUTUBE_* or YT_*). Saved video locally in output_deliverables/.")
         return None
 
-    creds = Credentials(
-        token=None,
-        refresh_token=refresh_token,
-        token_uri="https://oauth2.googleapis.com/token",
-        client_id=client_id,
-        client_secret=client_secret,
-    )
-    youtube = build("youtube", "v3", credentials=creds)
+    try:
+        creds = Credentials(
+            token=None,
+            refresh_token=refresh_token,
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=client_id,
+            client_secret=client_secret,
+        )
+        youtube = build("youtube", "v3", credentials=creds)
 
-    body = {
-        "snippet": {
-            "title": title[:95],
-            "description": description,
-            "tags": tags,
-            "categoryId": "27"
-        },
-        "status": {
-            "privacyStatus": "public",
-            "selfDeclaredMadeForKids": False
+        body = {
+            "snippet": {
+                "title": title[:95],
+                "description": description,
+                "tags": tags,
+                "categoryId": "27"
+            },
+            "status": {
+                "privacyStatus": "public",
+                "selfDeclaredMadeForKids": False
+            }
         }
-    }
 
-    media = MediaFileUpload(video_path, chunksize=-1, resumable=True, mimetype="video/mp4")
-    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-    response = request.execute()
-    video_id = response.get("id")
+        media = MediaFileUpload(video_path, chunksize=-1, resumable=True, mimetype="video/mp4")
+        request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+        response = request.execute()
+        video_id = response.get("id")
 
-    if video_id and thumbnail_path and os.path.exists(thumbnail_path):
-        try:
-            youtube.thumbnails().set(
-                videoId=video_id,
-                media_body=MediaFileUpload(thumbnail_path, mimetype="image/jpeg")
-            ).execute()
-        except Exception as e:
-            print(f"[YouTube] Thumbnail upload warning: {e}")
+        if video_id and thumbnail_path and os.path.exists(thumbnail_path):
+            try:
+                youtube.thumbnails().set(
+                    videoId=video_id,
+                    media_body=MediaFileUpload(thumbnail_path, mimetype="image/jpeg")
+                ).execute()
+            except Exception as e:
+                print(f"[YouTube] Thumbnail upload warning: {e}")
 
-    print(f"Uploaded successfully: https://youtu.be/{video_id}")
-    return video_id
+        print(f"Uploaded successfully: https://youtu.be/{video_id}")
+        return video_id
+
+    except HttpError as e:
+        error_str = str(e)
+        if "uploadLimitExceeded" in error_str or "quotaExceeded" in error_str:
+            print(f"[WARNING] YouTube daily upload limit reached ({e.resp.status}).")
+            print(f"[SAFEGUARD] Video preserved in {video_path} so GitHub Artifacts can save it.")
+            return None
+        raise

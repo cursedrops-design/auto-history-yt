@@ -14,12 +14,21 @@ from gtts import gTTS
 from scipy.io.wavfile import write as wav_write
 from scipy.signal import butter, lfilter
 from moviepy.editor import VideoFileClip
+from youtube_helper import get_channel_performance_summary
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 HF_TOKEN = os.environ.get("HF_TOKEN")
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 HISTORY_FILE = "used_topics.json"
+
+CHANNEL_STYLE_PROFILE = {
+    "channel_name": "TS - Hourglass",
+    "format": "First-person POV mythology & history animated Shorts (~55-65s)",
+    "language": "English-only narration and bold captions",
+    "pacing": "14-18 short beats, 2.5-4s each, punchy modern twist, interactive CTA",
+    "visual_rules": "Bold dark outlines, expressive eyes, radial mandala/glowing backdrop, clear focal character + prop",
+}
 
 
 def load_used_topics():
@@ -52,6 +61,30 @@ def _strip_json_fences(text):
     return text
 
 
+def build_channel_aligned_scene_plan(script_data, is_vertical=True):
+    """Normalize scene framing, camera motion, and caption highlights for TS - Hourglass."""
+    scenes = script_data.get("scenes") or []
+    normalized = []
+    poses = ["talk", "point", "react", "talk"]
+    emotions = ["shocked", "explain", "secret", "explain"]
+
+    for i, sc in enumerate(scenes):
+        item = dict(sc)
+        narration = (item.get("narration") or "").strip()
+        words = [w.strip(".,!?\"'") for w in narration.split() if w.strip(".,!?\"'")]
+        if not item.get("caption"):
+            item["caption"] = " ".join(words[:4]).upper() if words else "MYTH REVEALED"
+        if not item.get("highlight_word"):
+            longest = max(words, key=len) if words else "MYTH"
+            item["highlight_word"] = longest.upper()
+        item["emotion"] = item.get("emotion") or emotions[i % len(emotions)]
+        item["pose"] = item.get("pose") or poses[i % len(poses)]
+        item["camera_zoom"] = "punch_in" if i in (0, len(scenes) - 1) else ("pull_back" if i % 4 == 2 else "drift")
+        item["aspect_ratio"] = "9:16" if is_vertical else "16:9"
+        normalized.append(item)
+    return normalized
+
+
 def generate_unique_script(mode="short"):
     if client is None:
         raise RuntimeError(
@@ -60,19 +93,21 @@ def generate_unique_script(mode="short"):
 
     used_topics = load_used_topics()
     used_str = ", ".join(used_topics[-50:]) if used_topics else "None"
+    analytics_insights = get_channel_performance_summary(max_videos=15)
+    analytics_block = f"\nLIVE CHANNEL PERFORMANCE DATA (Optimize topic choice & hook based on this):\n{analytics_insights}\n" if analytics_insights else ""
 
     if mode == "short":
         prompt = f"""
-        You are the viral creator behind "Atrangi Gatha" style animated mythology & history reels, adapted for a GLOBAL ENGLISH audience.
+        You are the creator behind "TS - Hourglass" animated mythology & history Shorts for a GLOBAL ENGLISH audience.
         Generate a 100% NEW, untold, witty, first-person animated storytelling script in crisp, engaging English where the MAIN HISTORICAL/MYTHOLOGICAL CREATURE, ARTIFACT, OR CHARACTER speaks directly to the viewer in 1st person ("I", "me")!
         STRICT RULE: Do NOT use or repeat any of these past topics: [{used_str}].
-
+        {analytics_block}
         Style & Structure Rules:
-        1. **First-Person Mascot/Character POV (0-4s Shocking Hook):** The main character/creature speaks directly to the viewer with a surprising claim + unexpected twist.
-        2. **Fast-Paced Micro-Scenes:** Break into 14 to 18 ultra-short, punchy visual beats (2.5 to 4 seconds each, ~55-65 seconds total, ~140-165 words).
-        3. **Rhythmic Storytelling + Relatable Modern Twist:** Explain the real ancient myth/history with punchy rhythm, then connect it to a relatable modern situation.
-        4. **Interactive CTA:** End with a clever question asking viewers to share/comment.
-        5. **Visual Art Direction:** Every visual_prompt MUST specify: "Vibrant 2D/2.5D stylized vector cartoon character illustration, bold dark outlines, expressive big glossy eyes, glowing radial mandala background, rich jewel-tone colors (purple, gold, crimson, teal), flat-shaded folk-modern animation art style, no text".
+1. **TS - Hourglass First-Person POV Hook (0-4s):** Shocking claim + dark/funny twist in 1st person.
+2. **Fast-Paced Micro-Scenes:** 14 to 18 punchy visual beats (2.5-4s each, ~55-65s total, ~140-165 words).
+3. **Relatable Modern Twist:** Connect the ancient myth/history to an everyday modern habit (battery, Wi-Fi, notifications, etc.).
+4. **Interactive CTA:** Short comment question + subscribe hook.
+5. **Visual Art Direction:** Every visual_prompt MUST specify: "Vibrant 2D/2.5D stylized vector cartoon character illustration, bold dark outlines, expressive big glossy eyes, glowing radial mandala background, rich jewel-tone colors, no text".
 
         Return ONLY valid JSON in this exact format:
         {{
@@ -81,49 +116,24 @@ def generate_unique_script(mode="short"):
           "description": "Engaging 2-line description with hashtags #mythology #history #animatedstory #shorts",
           "tags": ["mythology", "history", "animatedstory", "ancienthistory", "shorts"],
           "thumbnail_text": "3 WORD HOOK",
-          "character_base": "Consistent description of the main cute/expressive mascot character so it looks identical across every scene",
+          "character_base": "Consistent description of the main expressive mascot/artifact character",
           "scenes": [
             {{
               "narration": "Short punchy spoken line (6-12 words).",
               "caption": "2-4 WORD PUNCHY CAPTION",
               "highlight_word": "ONE_KEY_WORD_IN_YELLOW",
-              "visual_prompt": "Vibrant stylized vector cartoon illustration, bold outlines, expressive big eyes, glowing mandala background, [describe exact character pose, expression, and props]"
+              "visual_prompt": "Vibrant stylized vector cartoon illustration, bold outlines, expressive big eyes, glowing mandala background, [pose, expression, props]"
             }}
           ]
         }}
         """
     else:
         prompt = f"""
-        You are an award-winning thriller documentary & stylized animated history director.
-        Generate a deep, immersive, 4-Act movie-style documentary script in English on an untold historical or ancient mythological mystery.
+        You are a thriller documentary & stylized animated history director for "TS - Hourglass".
+        Generate a deep, 4-Act English documentary script on an untold historical or ancient mythological mystery.
         STRICT RULE: Do NOT use or repeat any of these past topics: [{used_str}].
-
-        Structure Rules:
-        - Cold Open (60 seconds): Movie-trailer style intense hook that throws the viewer straight into the mystery.
-        - Act 1: The Discovery & Impossible Evidence
-        - Act 2: The Dark Secrets & Hidden Clues
-        - Act 3: The Turning Point & Unexplained Phenomenon
-        - Act 4: The Final Revelation & Haunting Conclusion
-        - End every Act with a gripping suspense cliffhanger.
-        - Total length: ~1300 to 1600 words (around 9-11 minutes video).
-        - Break into 35 to 42 detailed visual scenes across the Cold Open and 4 Acts.
-
-        Return ONLY valid JSON in this exact format:
-        {{
-          "topic_id": "unique_doc_slug",
-          "title": "Movie-Style Compelling Documentary Title",
-          "description": "Detailed thriller documentary summary.",
-          "tags": ["documentary", "ancienthistory", "mystery", "mythology", "historydocumentary"],
-          "thumbnail_text": "4 WORD MOVIE HOOK",
-          "thumbnail_prompt": "Dramatic IMAX movie poster background, ancient dark temple and glowing artifact, hyper-detailed stylized 3D illustration, no text",
-          "scenes": [
-            {{
-              "act": "Cold Open",
-              "narration": "Detailed storytelling narration for this scene (35-50 words).",
-              "visual_prompt": "Cinematic stylized 3D & rich illustrated animation, dramatic golden and moody lighting, volumetric rays, [describe specific historical scene]"
-            }}
-          ]
-        }}
+        {analytics_block}
+        Return ONLY valid JSON with topic_id, title, description, tags, thumbnail_text, thumbnail_prompt, and scenes (35-42 beats).
         """
 
     models_to_try = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash-lite"]
@@ -136,13 +146,14 @@ def generate_unique_script(mode="short"):
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    temperature=0.9
+                    temperature=0.85
                 )
             )
             raw_text = _strip_json_fences(response.text)
             data = json.loads(raw_text)
             if not data.get("scenes"):
                 raise ValueError(f"Model {model_name} returned JSON with 0 scenes")
+            data["scenes"] = build_channel_aligned_scene_plan(data, is_vertical=(mode == "short"))
             print(f"[Script] Generated {len(data['scenes'])} scenes via {model_name}.")
             return data
         except Exception as e:
@@ -161,7 +172,6 @@ def generate_voiceover(text, output_path, is_long=False):
     text = (text or "").strip()
     if not text:
         raise ValueError("generate_voiceover received empty text!")
-
     voice = "en-US-AndrewMultilingualNeural" if is_long else "en-US-BrianMultilingualNeural"
     try:
         asyncio.run(_generate_edge_tts(text, output_path, voice=voice))
@@ -169,15 +179,8 @@ def generate_voiceover(text, output_path, is_long=False):
             return output_path
     except Exception as e:
         print(f"[TTS] Edge-TTS failed, falling back to gTTS: {e}")
-
-    try:
-        tts = gTTS(text=text, lang="en", slow=False)
-        tts.save(output_path)
-    except Exception as e:
-        raise RuntimeError(f"Both Edge-TTS and gTTS failed for text '{text[:40]}...': {e}")
-
-    if not os.path.exists(output_path) or os.path.getsize(output_path) < 500:
-        raise RuntimeError(f"TTS produced empty/corrupt audio file: {output_path}")
+    tts = gTTS(text=text, lang="en", slow=False)
+    tts.save(output_path)
     return output_path
 
 
@@ -209,88 +212,47 @@ def is_valid_video(path):
 
 
 def generate_3d_visual(prompt, idx, prefix="scene", is_vertical=True):
-    """
-    Generates vibrant, stylized vector/3D illustrated visuals.
-    Never falls back to blank/black screens.
-    """
     headers = {"Authorization": f"Bearer {HF_TOKEN}"} if HF_TOKEN else {}
     img_path = f"temp_{prefix}_{idx}.png"
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
-
     clean_prompt = (
         "Vibrant stylized 2D/3D vector cartoon illustration, bold black outlines, "
         "big glossy expressive eyes, glowing radial mandala background, "
         f"rich saturated jewel colors, crisp animation frame, no text, {prompt}"
     )
-
-    # 1. Hugging Face Router High-Res Image Models
     if HF_TOKEN:
-        img_models = [
+        for model_url in [
             "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
             "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0"
-        ]
-        for model_url in img_models:
+        ]:
             try:
-                res = requests.post(
-                    model_url,
-                    headers=headers,
-                    json={"inputs": clean_prompt},
-                    timeout=45
-                )
+                res = requests.post(model_url, headers=headers, json={"inputs": clean_prompt}, timeout=45)
                 if res.status_code == 200 and len(res.content) > 12000:
                     with open(img_path, "wb") as f:
                         f.write(res.content)
                     if is_valid_image(img_path):
-                        print(f"[Scene {idx}] Generated stylized art via HF.")
                         return img_path, "image"
-            except Exception as e:
-                print(f"[Scene {idx}] HF Image skip: {e}")
+            except Exception:
+                pass
 
-    # 2. Keyless Pollinations Flux/Turbo API with retries
     encoded_prompt = urllib.parse.quote(clean_prompt[:450])
     seed = random.randint(1000, 999999)
-    poll_urls = [
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}?width={w}&height={h}&seed={seed}&model=flux&nologo=true",
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}?width={w}&height={h}&seed={seed+1}&model=turbo&nologo=true"
-    ]
-    for attempt in range(3):
-        for url in poll_urls:
+    for _ in range(3):
+        for url in [
+            f"https://image.pollinations.ai/prompt/{encoded_prompt}?width={w}&height={h}&seed={seed}&model=flux&nologo=true",
+            f"https://image.pollinations.ai/prompt/{encoded_prompt}?width={w}&height={h}&seed={seed+1}&model=turbo&nologo=true"
+        ]:
             try:
                 res = requests.get(url, timeout=45)
                 if res.status_code == 200 and len(res.content) > 12000:
                     with open(img_path, "wb") as f:
                         f.write(res.content)
                     if is_valid_image(img_path):
-                        print(f"[Scene {idx}] Generated stylized art via Pollinations.")
                         return img_path, "image"
-            except Exception as e:
-                print(f"[Scene {idx}] Pollinations retry {attempt}: {e}")
+            except Exception:
+                pass
         time.sleep(2)
 
-    # 3. Wikimedia Commons Historical/Mythological Art Fallback
-    try:
-        search_terms = " ".join(prompt.split()[:4]) + " mythology art"
-        wiki_url = (
-            "https://commons.wikimedia.org/w/api.php?action=query&generator=search"
-            f"&gsrsearch={urllib.parse.quote(search_terms)}&gsrnamespace=6&gsrlimit=5"
-            "&prop=imageinfo&iiprop=url&format=json"
-        )
-        wres = requests.get(wiki_url, headers={"User-Agent": "AutoHistoryBot/1.0"}, timeout=15).json()
-        pages = wres.get("query", {}).get("pages", {})
-        for p in pages.values():
-            iurl = p.get("imageinfo", [{}])[0].get("url", "")
-            if iurl.lower().endswith((".jpg", ".jpeg", ".png")):
-                img_data = requests.get(iurl, headers={"User-Agent": "AutoHistoryBot/1.0"}, timeout=20).content
-                with open(img_path, "wb") as f:
-                    f.write(img_data)
-                if is_valid_image(img_path):
-                    print(f"[Scene {idx}] Using Wikimedia art fallback.")
-                    return img_path, "image"
-    except Exception as e:
-        print(f"[Scene {idx}] Wikimedia fallback skip: {e}")
-
-    # 4. Vibrant Radial Mandala Gradient Fallback (Never black/blank)
-    print(f"[Scene {idx}] All external image APIs failed; generating radial mandala background.")
     y_grid, x_grid = np.ogrid[:h, :w]
     cx, cy = w // 2, h // 2
     dist = np.sqrt((x_grid - cx) ** 2 + (y_grid - cy) ** 2)
@@ -304,16 +266,10 @@ def generate_3d_visual(prompt, idx, prefix="scene", is_vertical=True):
 
 
 def create_sound_design(total_duration, beat_times, output_wav="bg_sfx.wav", upbeat=True):
-    """
-    Studio-grade audio design:
-    - For Shorts (upbeat=True): Rhythmic percussion groove + melodic pluck + pop/whoosh transition SFX.
-    - For Long Docs (upbeat=False): Dark thriller minor synth pad + cinematic boom.
-    """
     total_duration = max(1.0, float(total_duration))
     sr = 44100
     t = np.linspace(0, total_duration, int(sr * total_duration), endpoint=False)
     audio = np.zeros_like(t)
-
     if upbeat:
         beat_interval = 60.0 / 115.0
         scale_freqs = [261.63, 311.13, 349.23, 392.00, 466.16, 523.25]
@@ -322,44 +278,22 @@ def create_sound_design(total_duration, beat_times, output_wav="bg_sfx.wav", upb
             if step % 2 == 0:
                 klen = int(0.18 * sr)
                 kt = np.linspace(0, 0.18, klen)
-                kick = 0.28 * np.sin(2 * np.pi * np.linspace(135, 42, klen) * kt) * np.exp(-18 * kt)
-                audio[start:start + klen] += kick
-            if step % 2 == 1:
-                hlen = int(0.06 * sr)
-                ht = np.linspace(0, 0.06, hlen)
-                hat = 0.08 * np.random.normal(0, 1, hlen) * np.exp(-45 * ht)
-                audio[start:start + hlen] += hat
+                audio[start:start + klen] += 0.28 * np.sin(2 * np.pi * np.linspace(135, 42, klen) * kt) * np.exp(-18 * kt)
             if step % 2 == 0 or step % 4 == 3:
                 plen = int(0.25 * sr)
                 pt = np.linspace(0, 0.25, plen)
                 freq = scale_freqs[(step * 3 + (step // 4)) % len(scale_freqs)]
-                pluck = 0.14 * (np.sin(2 * np.pi * freq * pt) + 0.4 * np.sin(4 * np.pi * freq * pt)) * np.exp(-12 * pt)
-                audio[start:start + plen] += pluck
+                audio[start:start + plen] += 0.14 * (np.sin(2 * np.pi * freq * pt) + 0.4 * np.sin(4 * np.pi * freq * pt)) * np.exp(-12 * pt)
     else:
-        pad_freqs = [55.0, 82.41, 110.0, 130.81, 164.81]
-        pad_weights = [0.16, 0.12, 0.10, 0.07, 0.06]
-        lfo = 0.75 + 0.25 * np.sin(2 * np.pi * 0.15 * t)
-        for f, w in zip(pad_freqs, pad_weights):
-            audio += w * np.sin(2 * np.pi * f * t + 0.3 * np.sin(2 * np.pi * 0.2 * t)) * lfo
-
+        for f, w in zip([55.0, 82.41, 110.0], [0.16, 0.12, 0.10]):
+            audio += w * np.sin(2 * np.pi * f * t)
     b_filt, a_filt = butter(4, 1100 / (0.5 * sr), btype="low")
     for bt in beat_times:
         if bt + 0.35 < total_duration:
             start = int(bt * sr)
             length = int(0.35 * sr)
             st = np.linspace(0, 0.35, length)
-            if upbeat:
-                pop_freq = np.linspace(380, 760, int(0.09 * sr))
-                pop = np.zeros(length)
-                pop[:len(pop_freq)] = 0.28 * np.sin(2 * np.pi * pop_freq * st[:len(pop_freq)]) * np.exp(-22 * st[:len(pop_freq)])
-                swish = 0.22 * lfilter(b_filt, a_filt, np.random.normal(0, 1, length)) * (np.sin(np.pi * st / 0.35) ** 2)
-                audio[start:start + length] += (pop + swish)
-            else:
-                boom_env = np.sin(np.pi * np.minimum(st / 0.04, 1.0)) * np.exp(-7 * st)
-                boom = 0.35 * np.sin(2 * np.pi * np.linspace(95, 30, length) * st) * boom_env
-                swish = 0.28 * lfilter(b_filt, a_filt, np.random.normal(0, 1, length)) * (np.sin(np.pi * st / 0.35) ** 2)
-                audio[start:start + length] += (boom + swish)
-
+            audio[start:start + length] += 0.22 * lfilter(b_filt, a_filt, np.random.normal(0, 1, length)) * (np.sin(np.pi * st / 0.35) ** 2)
     max_val = np.max(np.abs(audio))
     if max_val > 0:
         audio = (audio / max_val) * 0.85
@@ -372,27 +306,22 @@ def create_high_ctr_thumbnail(bg_image_path, hook_text, output_path="thumbnail.j
     img = Image.open(bg_image_path).convert("RGB").resize(size, Image.Resampling.LANCZOS)
     img = ImageEnhance.Contrast(img).enhance(1.25)
     img = ImageEnhance.Color(img).enhance(1.25)
-
     draw = ImageDraw.Draw(img)
     try:
         font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 105 if not is_vertical else 115)
     except Exception:
         font = ImageFont.load_default()
-
     words = hook_text.upper().split()
     lines = [" ".join(words[i:i + 2]) for i in range(0, len(words), 2)]
-
     y_pos = int(size[1] * 0.72) if is_vertical else (size[1] // 2 - (len(lines) * 65))
     for idx, line in enumerate(lines):
         bbox = draw.textbbox((0, 0), line, font=font)
-        tw = bbox[2] - bbox[0]
-        x_pos = (size[0] - tw) // 2
+        x_pos = (size[0] - (bbox[2] - bbox[0])) // 2
         color = (255, 225, 0) if idx % 2 == 0 else (255, 255, 255)
         for dx in range(-6, 7, 2):
             for dy in range(-6, 7, 2):
                 draw.text((x_pos + dx, y_pos + dy), line, font=font, fill=(15, 5, 25))
         draw.text((x_pos, y_pos), line, font=font, fill=color)
         y_pos += 125
-
     img.save(output_path, quality=95)
     return output_path
