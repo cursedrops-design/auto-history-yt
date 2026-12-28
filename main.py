@@ -68,15 +68,28 @@ def run_long_documentary():
     elapsed = 0.0
     first_bg_img = None
 
-    for idx, scene in enumerate(scenes):
-        act_name = scene.get("act", f"Part {idx + 1}")
-        narration = scene.get("narration", "")
-        v_prompt = scene.get("visual_prompt", narration)
-        emotion = "shocked" if "Open" in act_name or "3" in act_name else ("secret" if "2" in act_name else "explain")
+    full_script_text = " ".join([str(s.get("narration", "")) for s in scenes])
+    locked_char_id = animator.resolve_character_id(script_text=full_script_text)
+    print(f"[Long] Locked consistent character_id: {locked_char_id}")
 
-        if act_name not in seen_acts:
-            seen_acts.add(act_name)
-            timestamps_lines.append(f"{format_timestamp(elapsed)} - {act_name}")
+    for idx, scene in enumerate(scenes):
+        raw_act = scene.get("act", f"Part {idx + 1}")
+        act_label = str(raw_act).strip() if raw_act is not None else f"Part {idx + 1}"
+        if act_label.isdigit():
+            act_label = f"Act {act_label}"
+        act_low = act_label.lower()
+
+        narration = str(scene.get("narration", ""))
+        v_prompt = str(scene.get("visual_prompt", narration))
+        emotion = (
+            "shocked"
+            if ("open" in act_low or "3" in act_low)
+            else ("secret" if "2" in act_low else "explain")
+        )
+
+        if act_label not in seen_acts:
+            seen_acts.add(act_label)
+            timestamps_lines.append(f"{format_timestamp(elapsed)} - {act_label}")
 
         mp3_path = os.path.join(work_dir, f"scene_{idx}.mp3")
         mp4_path = os.path.join(work_dir, f"scene_{idx}.mp4")
@@ -91,13 +104,15 @@ def run_long_documentary():
         if first_bg_img is None:
             first_bg_img = bg_path
 
-        print(f"[Long] Scene {idx + 1}/{len(scenes)}: rendering animation + English captions...")
+        print(f"[Long] Scene {idx + 1}/{len(scenes)}: rendering animation (no captions)...")
         animator.render_scene(
             mp3_path, narration, mp4_path,
             os.path.join(work_dir, f"d_{idx}"),
             emotion=emotion,
             bg_image_path=bg_path,
-            caption_text=narration,
+            caption_text=None,
+            character_id=locked_char_id,
+            show_captions=False,
         )
 
         dur = get_duration(mp4_path)
