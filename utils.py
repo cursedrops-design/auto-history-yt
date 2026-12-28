@@ -136,30 +136,43 @@ def generate_unique_script(mode="short"):
         Return ONLY valid JSON with topic_id, title, description, tags, thumbnail_text, thumbnail_prompt, and scenes (35-42 beats).
         """
 
-    models_to_try = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash-lite"]
+    env_models = [
+        m.strip() for m in os.environ.get("GEMINI_MODEL_FALLBACKS", "").split(",") if m.strip()
+    ]
+    models_to_try = env_models or ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+    retries_per_model = int(os.environ.get("GEMINI_RETRIES", "3"))
     last_error = None
+
     for model_name in models_to_try:
-        try:
-            print(f"[Script] Trying Gemini model: {model_name}...")
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.85
+        for attempt in range(1, retries_per_model + 1):
+            try:
+                print(f"[Script] Trying Gemini model: {model_name} (attempt {attempt}/{retries_per_model})...")
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.85
+                    )
                 )
-            )
-            raw_text = _strip_json_fences(response.text)
-            data = json.loads(raw_text)
-            if not data.get("scenes"):
-                raise ValueError(f"Model {model_name} returned JSON with 0 scenes")
-            data = sanitize_script_spelling(data)
-            data["scenes"] = build_channel_aligned_scene_plan(data, is_vertical=(mode == "short"))
-            print(f"[Script] Generated {len(data['scenes'])} scenes via {model_name}.")
-            return data
-        except Exception as e:
-            print(f"[Script] Model {model_name} failed: {e}")
-            last_error = e
+                raw_text = _strip_json_fences(response.text)
+                data = json.loads(raw_text)
+                if not data.get("scenes"):
+                    raise ValueError(f"Model {model_name} returned JSON with 0 scenes")
+                data = sanitize_script_spelling(data)
+                data["scenes"] = build_channel_aligned_scene_plan(data, is_vertical=(mode == "short"))
+                print(f"[Script] Generated {len(data['scenes'])} scenes via {model_name}.")
+                return data
+            except Exception as e:
+                last_error = e
+                err_str = str(e)
+                print(f"[Script] Model {model_name} attempt {attempt} failed: {err_str}")
+                if "404" in err_str or "NOT_FOUND" in err_str:
+                    break
+                if attempt < retries_per_model:
+                    sleep_s = min(20, 2 ** attempt) + random.uniform(0.5, 1.5)
+                    print(f"[Script] Backing off {sleep_s:.1f}s before retry...")
+                    time.sleep(sleep_s)
 
     raise RuntimeError(f"All Gemini models failed to generate script. Last error: {last_error}")
 
