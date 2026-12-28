@@ -1,0 +1,12 @@
+google-genai
+edge-tts
+requests
+numpy
+scipy
+opencv-python-headless
+Pillow
+matplotlib
+huggingface_hub
+google-api-python-client
+google-auth
+google-auth-oauthlib

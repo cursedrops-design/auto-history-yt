@@ -1,0 +1,398 @@
+import os
+import math
+import time
+import random
+import requests
+import cv2
+import numpy as np
+import subprocess
+from PIL import Image
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from huggingface_hub import InferenceClient
+
+HF_TOKEN = os.environ.get("HF_TOKEN")
+hf_client = InferenceClient(token=HF_TOKEN) if HF_TOKEN else None
+
+
+def run_cmd(cmd):
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def is_valid_video(path):
+    """Verifies that the generated video exists, is non-empty, and is NOT a blank/black screen."""
+    if not path or not os.path.exists(path) or os.path.getsize(path) < 15000:
+        return False
+    try:
+        cap = cv2.VideoCapture(path)
+        if not cap.isOpened():
+            cap.release()
+            return False
+        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if frame_count < 5:
+            cap.release()
+            return False
+        non_blank_frames = 0
+        for pos in [0, frame_count // 2, max(0, frame_count - 2)]:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, pos)
+            ret, frame = cap.read()
+            if ret and frame is not None:
+                if np.mean(frame) > 12.0 and np.std(frame) > 8.0:
+                    non_blank_frames += 1
+        cap.release()
+        return non_blank_frames >= 2
+    except Exception:
+        return False
+
+
+def render_guaranteed_procedural_scene(seed_text, duration_sec, out_mp4):
+    """
+    100% offline, zero-API-dependency dynamic historical radar/parchment motion scene.
+    Guarantees the screen NEVER goes black or fails even if every external API is down.
+    """
+    fps = 24
+    total_frames = max(int(duration_sec * fps), 24)
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    raw_mp4 = f"{out_mp4}_proc_raw.mp4"
+    writer = cv2.VideoWriter(raw_mp4, fourcc, fps, (1920, 1080))
+
+    rng = np.random.default_rng(abs(hash(seed_text)) % (2**32))
+    base_bg = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    base_bg[:, :] = (28, 36, 48)
+    noise = rng.integers(-12, 12, (1080, 1920, 3), dtype=np.int16)
+    base_bg = np.clip(base_bg.astype(np.int16) + noise, 15, 75).astype(np.uint8)
+
+    centers = [(int(rng.integers(300, 1620)), int(rng.integers(200, 880))) for _ in range(4)]
+    num_particles = 110
+    px = rng.uniform(0, 1920, num_particles)
+    py = rng.uniform(0, 1080, num_particles)
+    pvx = rng.uniform(0.6, 2.2, num_particles)
+    pvy = rng.uniform(-1.5, -0.3, num_particles)
+
+    for f in range(total_frames):
+        frame = base_bg.copy()
+        progress = f / float(total_frames)
+
+        shift_x = int(progress * 120) % 120
+        shift_y = int(progress * 80) % 120
+        for gx in range(shift_x, 1920, 120):
+            cv2.line(frame, (gx, 0), (gx, 1080), (55, 68, 85), 1)
+        for gy in range(shift_y, 1080, 120):
+            cv2.line(frame, (0, gy), (1920, gy), (55, 68, 85), 1)
+
+        for idx, (cx, cy) in enumerate(centers):
+            for r_step in range(1, 5):
+                radius = int((r_step * 95 + progress * 140 + idx * 30) % 420)
+                cv2.circle(frame, (cx, cy), radius, (65, 115, 165), 2)
+
+        angle = progress * 2 * math.pi
+        end_x = int(960 + 850 * math.cos(angle))
+        end_y = int(540 + 850 * math.sin(angle))
+        cv2.line(frame, (960, 540), (end_x, end_y), (80, 165, 220), 2)
+        cv2.circle(frame, (960, 540), 180, (70, 140, 195), 2)
+
+        px = (px + pvx) % 1920
+        py = (py + pvy) % 1080
+        for i in range(num_particles):
+            cv2.circle(frame, (int(px[i]), int(py[i])), 3, (140, 195, 245), -1)
+
+        writer.write(frame)
+
+    writer.release()
+    run_cmd([
+        "ffmpeg", "-y", "-i", raw_mp4,
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-pix_fmt", "yuv420p", "-r", "24", out_mp4
+    ])
+    if os.path.exists(raw_mp4):
+        os.remove(raw_mp4)
+    return out_mp4
+
+
+def render_map_animation(route_points, duration_sec, out_mp4):
+    """Creates an animated map with moving route line, glowing arrow head, and location labels."""
+    try:
+        fps = 24
+        total_frames = max(int(duration_sec * fps), 24)
+        frames_dir = f"{out_mp4}_frames"
+        os.makedirs(frames_dir, exist_ok=True)
+
+        valid_pts = []
+        if isinstance(route_points, list):
+            for p in route_points:
+                if isinstance(p, dict) and "lat" in p and "lon" in p:
+                    try:
+                        valid_pts.append({
+                            "name": str(p.get("name", "Location"))[:28],
+                            "lat": float(p["lat"]),
+                            "lon": float(p["lon"]),
+                        })
+                    except Exception:
+                        pass
+
+        if len(valid_pts) < 2:
+            valid_pts = [
+                {"name": "Rome", "lat": 41.9, "lon": 12.5},
+                {"name": "Constantinople", "lat": 41.0, "lon": 28.9},
+            ]
+
+        lats = [p["lat"] for p in valid_pts]
+        lons = [p["lon"] for p in valid_pts]
+        pad_lat = max(12.0, (max(lats) - min(lats)) * 0.6)
+        pad_lon = max(18.0, (max(lons) - min(lons)) * 0.6)
+
+        min_lat, max_lat = min(lats) - pad_lat, max(lats) + pad_lat
+        min_lon, max_lon = min(lons) - pad_lon, max(lons) + pad_lon
+
+        dense_lons, dense_lats = [], []
+        steps_per_leg = max(1, total_frames // (len(valid_pts) - 1))
+        for i in range(len(valid_pts) - 1):
+            p1, p2 = valid_pts[i], valid_pts[i + 1]
+            for s in range(steps_per_leg):
+                t = s / float(steps_per_leg)
+                dense_lons.append(p1["lon"] + (p2["lon"] - p1["lon"]) * t)
+                dense_lats.append(p1["lat"] + (p2["lat"] - p1["lat"]) * t)
+        dense_lons.append(valid_pts[-1]["lon"])
+        dense_lats.append(valid_pts[-1]["lat"])
+
+        for f_idx in range(total_frames):
+            idx = min(f_idx, len(dense_lons) - 1)
+            fig, ax = plt.subplots(figsize=(12.8, 7.2), dpi=150)
+            fig.patch.set_facecolor("#1e1915")
+            ax.set_facecolor("#29221c")
+
+            ax.grid(True, color="#524538", linestyle="--", linewidth=0.8, alpha=0.7)
+            ax.set_xlim(min_lon, max_lon)
+            ax.set_ylim(min_lat, max_lat)
+            ax.tick_params(colors="#b5a391", labelsize=8)
+
+            ax.plot(dense_lons[: idx + 1], dense_lats[: idx + 1], color="#e63946", linewidth=4.0, zorder=4)
+
+            if idx > 0:
+                dx = dense_lons[idx] - dense_lons[max(0, idx - 3)]
+                dy = dense_lats[idx] - dense_lats[max(0, idx - 3)]
+                ax.annotate(
+                    "",
+                    xy=(dense_lons[idx], dense_lats[idx]),
+                    xytext=(dense_lons[idx] - dx * 0.1, dense_lats[idx] - dy * 0.1),
+                    arrowprops=dict(arrowstyle="-|>", color="#ffb703", lw=4, mutation_scale=24),
+                    zorder=6,
+                )
+
+            for p in valid_pts:
+                ax.scatter(p["lon"], p["lat"], color="#ffb703", s=95, edgecolors="#14110f", linewidth=2, zorder=5)
+                ax.text(
+                    p["lon"],
+                    p["lat"] + (pad_lat * 0.08),
+                    p["name"].upper(),
+                    color="#f1faee",
+                    fontsize=12,
+                    fontweight="bold",
+                    ha="center",
+                    bbox=dict(boxstyle="round,pad=0.3", facecolor="#14110f", edgecolor="#e63946", alpha=0.9),
+                    zorder=7,
+                )
+
+            plt.tight_layout(pad=0.5)
+            frame_path = os.path.join(frames_dir, f"frame_{f_idx:05d}.png")
+            plt.savefig(frame_path, facecolor=fig.get_facecolor())
+            plt.close(fig)
+
+        run_cmd([
+            "ffmpeg", "-y", "-framerate", str(fps),
+            "-i", os.path.join(frames_dir, "frame_%05d.png"),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-pix_fmt", "yuv420p", "-r", "24", out_mp4
+        ])
+        for f in os.listdir(frames_dir):
+            os.remove(os.path.join(frames_dir, f))
+        os.rmdir(frames_dir)
+        if is_valid_video(out_mp4):
+            return out_mp4
+    except Exception:
+        pass
+    return None
+
+
+def fetch_wikimedia_broll(query, duration_sec, out_mp4):
+    """Fetches real archival/historical video clips from Wikimedia Commons (no API key needed)."""
+    try:
+        url = "https://commons.wikimedia.org/w/api.php"
+        params = {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrnamespace": 6,
+            "gsrlimit": 5,
+            "gsrsearch": f"{query} filetype:video",
+            "prop": "imageinfo",
+            "iiprop": "url",
+        }
+        headers = {"User-Agent": "GlobalHistoryDocBot/1.0"}
+        res = requests.get(url, params=params, headers=headers, timeout=15).json()
+        pages = res.get("query", {}).get("pages", {})
+        for _, page in pages.items():
+            info = page.get("imageinfo", [{}])[0]
+            vid_url = info.get("url", "")
+            if vid_url.endswith((".webm", ".ogv", ".mp4")):
+                raw_vid = f"{out_mp4}_raw.webm"
+                r = requests.get(vid_url, headers=headers, timeout=30)
+                if r.status_code == 200 and len(r.content) > 50000:
+                    with open(raw_vid, "wb") as f:
+                        f.write(r.content)
+                    run_cmd([
+                        "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_vid,
+                        "-t", str(duration_sec),
+                        "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,eq=brightness=0.05:contrast=1.1:saturation=0.9",
+                        "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                        "-pix_fmt", "yuv420p", "-r", "24", out_mp4
+                    ])
+                    if os.path.exists(raw_vid):
+                        os.remove(raw_vid)
+                    if is_valid_video(out_mp4):
+                        return out_mp4
+    except Exception:
+        pass
+    return None
+
+
+def is_valid_image(img_path):
+    if not os.path.exists(img_path) or os.path.getsize(img_path) < 10000:
+        return False
+    img = cv2.imread(img_path)
+    if img is None:
+        return False
+    return np.mean(img) > 15.0 and np.std(img) > 10.0
+
+
+def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
+    """Generates a high-res historical scene and applies 2.5D depth parallax + moving dust/embers VFX."""
+    img_path = f"{out_mp4}_base.png"
+    full_prompt = f"Cinematic historical documentary still, {prompt}, warm golden hour and torchlight illumination, rich detail, 8k film grain, photorealistic, no text"
+
+    generated = False
+    if hf_client:
+        for _ in range(2):
+            try:
+                image = hf_client.text_to_image(full_prompt, model="black-forest-labs/FLUX.1-schnell")
+                image = image.resize((1920, 1080))
+                image.save(img_path)
+                if is_valid_image(img_path):
+                    generated = True
+                    break
+            except Exception:
+                time.sleep(2)
+
+    if not generated:
+        for _ in range(2):
+            try:
+                safe_q = requests.utils.quote(full_prompt)
+                seed = random.randint(1, 999999)
+                r = requests.get(
+                    f"https://image.pollinations.ai/prompt/{safe_q}?width=1920&height=1080&seed={seed}&nologo=true",
+                    timeout=35,
+                )
+                if r.status_code == 200:
+                    with open(img_path, "wb") as f:
+                        f.write(r.content)
+                    if is_valid_image(img_path):
+                        generated = True
+                        break
+            except Exception:
+                time.sleep(2)
+
+    if not generated:
+        if os.path.exists(img_path):
+            os.remove(img_path)
+        return render_guaranteed_procedural_scene(prompt, duration_sec, out_mp4)
+
+    try:
+        base = cv2.imread(img_path)
+        base = cv2.resize(base, (2160, 1215))
+        h, w, _ = base.shape
+
+        fg_mask = np.zeros((h, w), dtype=np.float32)
+        cv2.ellipse(fg_mask, (w // 2, int(h * 0.6)), (int(w * 0.28), int(h * 0.45)), 0, 0, 360, 1.0, -1)
+        fg_mask = cv2.GaussianBlur(fg_mask, (151, 151), 0)
+        fg_mask_3c = np.repeat(fg_mask[:, :, np.newaxis], 3, axis=2)
+
+        fps = 24
+        total_frames = max(int(duration_sec * fps), 24)
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        raw_mp4 = f"{out_mp4}_raw.mp4"
+        writer = cv2.VideoWriter(raw_mp4, fourcc, fps, (1920, 1080))
+
+        num_particles = 90
+        px = np.random.uniform(0, 1920, num_particles)
+        py = np.random.uniform(0, 1080, num_particles)
+        pvx = np.random.uniform(0.5, 2.5, num_particles)
+        pvy = np.random.uniform(-1.8, -0.4, num_particles)
+        psize = np.random.randint(2, 5, num_particles)
+
+        for f in range(total_frames):
+            progress = f / float(total_frames)
+            bg_dx = int(20 + 80 * progress)
+            bg_dy = int(10 + 30 * math.sin(progress * math.pi))
+            fg_dx = int(10 + 160 * progress)
+            fg_dy = int(10 + 50 * math.sin(progress * math.pi))
+
+            bg_crop = base[bg_dy : bg_dy + 1080, bg_dx : bg_dx + 1920]
+            fg_crop = base[fg_dy : fg_dy + 1080, fg_dx : fg_dx + 1920]
+            mask_crop = fg_mask_3c[fg_dy : fg_dy + 1080, fg_dx : fg_dx + 1920]
+
+            frame = (fg_crop * mask_crop + bg_crop * (1.0 - mask_crop)).astype(np.uint8)
+
+            px = (px + pvx) % 1920
+            py = (py + pvy) % 1080
+            for i in range(num_particles):
+                cv2.circle(frame, (int(px[i]), int(py[i])), int(psize[i]), (180, 210, 255), -1)
+
+            flicker = 1.0 + 0.03 * math.sin(f * 0.7)
+            frame = np.clip(frame * flicker, 0, 255).astype(np.uint8)
+            writer.write(frame)
+
+        writer.release()
+        run_cmd([
+            "ffmpeg", "-y", "-i", raw_mp4,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-pix_fmt", "yuv420p", "-r", "24", out_mp4
+        ])
+        if os.path.exists(raw_mp4):
+            os.remove(raw_mp4)
+        if os.path.exists(img_path):
+            os.remove(img_path)
+
+        if is_valid_video(out_mp4):
+            return out_mp4
+    except Exception:
+        pass
+
+    return render_guaranteed_procedural_scene(prompt, duration_sec, out_mp4)
+
+
+def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
+    """Attempts Hugging Face Text-to-Video for 1-minute hook scenes; falls back safely."""
+    if hf_client:
+        try:
+            video_bytes = hf_client.text_to_video(
+                f"Cinematic historical documentary shot, {prompt}, warm dramatic lighting, slow camera motion, 4k",
+                model="Wan-AI/Wan2.1-T2V-1.3B",
+            )
+            raw_ai = f"{out_mp4}_ai.mp4"
+            with open(raw_ai, "wb") as f:
+                f.write(video_bytes)
+            run_cmd([
+                "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_ai,
+                "-t", str(duration_sec),
+                "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080",
+                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-pix_fmt", "yuv420p", "-r", "24", out_mp4
+            ])
+            if os.path.exists(raw_ai):
+                os.remove(raw_ai)
+            if is_valid_video(out_mp4):
+                return out_mp4
+        except Exception:
+            pass
+    return generate_25d_parallax_vfx(prompt, duration_sec, out_mp4)

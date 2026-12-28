@@ -1,0 +1,354 @@
+import os
+import json
+import time
+import asyncio
+import subprocess
+import edge_tts
+from google import genai
+from google.genai import types
+from visual_engine import (
+    render_map_animation,
+    fetch_wikimedia_broll,
+    generate_25d_parallax_vfx,
+    generate_ai_motion_clip,
+    render_guaranteed_procedural_scene,
+    is_valid_video,
+)
+from youtube_manager import upload_and_schedule_movie
+
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+client = genai.Client(api_key=GEMINI_API_KEY)
+
+TOTAL_CHAPTERS = 24  # Single continuous 2.5-to-3-hour movie run
+WORK_DIR = "build_cache"
+os.makedirs(WORK_DIR, exist_ok=True)
+
+
+def load_used_topics():
+    if os.path.exists("used_topics.json"):
+        try:
+            with open("used_topics.json", "r", encoding="utf-8") as f:
+                return json.load(f).get("used_topics", [])
+        except Exception:
+            pass
+    return []
+
+
+def save_used_topic(topic):
+    used = load_used_topics()
+    if topic not in used:
+        used.append(topic)
+    with open("used_topics.json", "w", encoding="utf-8") as f:
+        json.dump({"used_topics": used}, f, indent=2)
+
+
+def call_gemini_json_with_retry(prompt, max_retries=5):
+    for attempt in range(max_retries):
+        try:
+            res = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
+            )
+            text = res.text.strip()
+            if text.startswith("```"):
+                text = text.strip("`")
+                if text.startswith("json"):
+                    text = text[4:].strip()
+            return json.loads(text)
+        except Exception as e:
+            wait_sec = (attempt + 1) * 10
+            print(f"[Gemini Retry {attempt + 1}/{max_retries}] Error: {e}. Waiting {wait_sec}s...")
+            time.sleep(wait_sec)
+    raise RuntimeError("Gemini API failed after maximum retries.")
+
+
+def generate_movie_blueprint(used_topics):
+    prompt = f"""
+    You are an elite documentary director creating a 2.5-to-3-hour global English documentary movie on History & Unsolved Mysteries.
+    NEVER repeat or overlap with these already covered topics: {json.dumps(used_topics[-50:])}
+
+    Choose ONE deeply fascinating, sprawling global historical mystery or forgotten civilization/event (e.g., The Sea Peoples & Bronze Age Collapse, The Lost Expedition of Sir John Franklin, The Antikythera Mechanism & Ancient Greek Tech, The Mystery of Roanoke & Lost Expeditions, The Knights Templar & Hidden Relics, etc.).
+
+    Return STRICT JSON with:
+    {{
+      "topic": "Exact unique topic name",
+      "youtube_title": "High-CTR cinematic documentary title (under 90 chars)",
+      "youtube_description": "Engaging 3-paragraph English summary for global viewers",
+      "tags": ["history documentary", "unsolved mysteries", "sleep documentary", "ancient history"],
+      "chapters": [
+        {{
+          "chapter_num": 1,
+          "chapter_title": "Chapter Title",
+          "summary_focus": "Detailed historical arc to cover in this chapter"
+        }}
+      ]
+    }}
+    Generate exactly {TOTAL_CHAPTERS} sequential chapters covering the complete story from origins, investigation, theories, global impact, to final unanswered questions.
+    """
+    return call_gemini_json_with_retry(prompt)
+
+
+def generate_chapter_script(topic, chapter_info, prev_hook):
+    prompt = f"""
+    Write a gripping, cinematic English documentary script for Chapter {chapter_info['chapter_num']}: "{chapter_info['chapter_title']}" of the movie "{topic}".
+    Focus: {chapter_info['summary_focus']}
+    Previous Chapter Ending Hook: "{prev_hook}"
+
+    CRITICAL RULES:
+    1. Break this chapter into exactly 6 blocks (each block ~1 minute of narration, ~150-170 words).
+    2. Every single 1-minute block MUST end with a compelling psychological micro-hook or cliffhanger question so viewers never get bored.
+    3. Within each block, divide into 3 visual segments (~20 seconds each) with varied visual_type:
+       - "MAP" (when geography, voyages, battles, or trade routes are mentioned; provide 2-3 coordinates)
+       - "BROLL" (real archival/historical footage keyword like "steam locomotive", "ocean waves storm", "ancient ruins")
+       - "AI_MOTION" (use on the final suspense hook segment of the block)
+       - "VFX_SCENE" (vivid historical painting/scene description for 2.5D parallax + particles)
+    4. Set emotion for voiceover: "suspense", "dramatic", or "solemn".
+
+    Return STRICT JSON:
+    {{
+      "blocks": [
+        {{
+          "block_num": 1,
+          "segments": [
+            {{
+              "narration": "Spoken English narration text (no stage directions, no markdown)",
+              "emotion": "suspense",
+              "visual_type": "MAP",
+              "visual_query": "Historical scene description or search query",
+              "route_points": [{{"name": "City A", "lat": 35.0, "lon": 25.0}}, {{"name": "City B", "lat": 31.2, "lon": 29.9}}]
+            }}
+          ]
+        }}
+      ]
+    }}
+    """
+    try:
+        return call_gemini_json_with_retry(prompt)
+    except Exception:
+        return {
+            "blocks": [
+                {
+                    "block_num": 1,
+                    "segments": [
+                        {
+                            "narration": f"As we delve deeper into {chapter_info['chapter_title']}, the historical records surrounding {topic} reveal unsettling contradictions that scholars still debate today. What hidden truth was buried beneath centuries of silence?",
+                            "emotion": "suspense",
+                            "visual_type": "VFX_SCENE",
+                            "visual_query": f"{topic} ancient historical mystery",
+                            "route_points": [],
+                        }
+                    ],
+                }
+            ]
+        }
+
+
+async def synthesize_emotional_voice(text, emotion, out_mp3):
+    clean_text = text.strip() or "History holds secrets waiting to be uncovered."
+    voices = ["en-GB-RyanNeural", "en-US-ChristopherNeural", "en-US-GuyNeural"]
+    if emotion == "suspense":
+        rate, pitch = "-6%", "-4Hz"
+    elif emotion == "dramatic":
+        rate, pitch = "+2%", "+2Hz"
+    else:
+        rate, pitch = "-8%", "-6Hz"
+
+    for attempt in range(4):
+        voice = voices[attempt % len(voices)]
+        try:
+            communicate = edge_tts.Communicate(clean_text, voice, rate=rate, pitch=pitch)
+            await communicate.save(out_mp3)
+            if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 1000:
+                return
+        except Exception as e:
+            print(f"[TTS Retry {attempt + 1}/4] {e}")
+            await asyncio.sleep(3)
+
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+        "-t", "5", "-c:a", "libmp3lame", out_mp3
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def get_audio_duration(path):
+    res = subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", path
+    ])
+    return float(res.decode().strip())
+
+
+def format_timestamp(seconds):
+    hrs = int(seconds // 3600)
+    mins = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
+    return f"{hrs:02d}:{mins:02d}:{secs:02d}" if hrs > 0 else f"{mins:02d}:{secs:02d}"
+
+
+async def build_chapter(chapter_info, topic, prev_hook):
+    ch_num = chapter_info["chapter_num"]
+    ch_mp4 = os.path.join(WORK_DIR, f"chapter_{ch_num:02d}.mp4")
+
+    print(f"[Chapter {ch_num}/{TOTAL_CHAPTERS}] Generating script & visuals...")
+    script_data = generate_chapter_script(topic, chapter_info, prev_hook)
+    seg_files = []
+    last_narration = prev_hook
+
+    seg_counter = 0
+    for block in script_data.get("blocks", []):
+        for seg in block.get("segments", []):
+            narration = str(seg.get("narration", "")).strip()
+            if not narration:
+                continue
+
+            seg_counter += 1
+            prefix = os.path.join(WORK_DIR, f"ch{ch_num:02d}_s{seg_counter:03d}")
+            voice_mp3 = f"{prefix}_voice.mp3"
+            raw_vid = f"{prefix}_vis.mp4"
+            final_seg = f"{prefix}_merged.mp4"
+
+            last_narration = narration
+            await synthesize_emotional_voice(narration, seg.get("emotion", "solemn"), voice_mp3)
+            dur = max(3.0, get_audio_duration(voice_mp3) + 0.35)
+
+            vtype = seg.get("visual_type", "VFX_SCENE")
+            vquery = seg.get("visual_query", topic)
+            vid_ready = None
+
+            if vtype == "MAP":
+                vid_ready = render_map_animation(seg.get("route_points", []), dur, raw_vid)
+            elif vtype == "BROLL":
+                vid_ready = fetch_wikimedia_broll(vquery, dur, raw_vid)
+            elif vtype == "AI_MOTION":
+                vid_ready = generate_ai_motion_clip(vquery, dur, raw_vid)
+
+            if not vid_ready or not is_valid_video(vid_ready):
+                vid_ready = generate_25d_parallax_vfx(vquery, dur, raw_vid)
+
+            if not vid_ready or not is_valid_video(vid_ready):
+                vid_ready = render_guaranteed_procedural_scene(vquery, dur, raw_vid)
+
+            # Standardized 24fps 1080p video + 44.1kHz stereo AAC audio (NO CAPTIONS) for safe concatenation
+            sfx_file = "assets/sfx_map.mp3" if vtype == "MAP" else "assets/sfx_whoosh.mp3"
+            if os.path.exists(sfx_file) and os.path.getsize(sfx_file) > 1000:
+                subprocess.run([
+                    "ffmpeg", "-y", "-i", vid_ready, "-i", voice_mp3, "-i", sfx_file,
+                    "-filter_complex", "[1:a]aresample=44100,aformat=channel_layouts=stereo,apad[v];[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.25[sfx];[v][sfx]amix=inputs=2:duration=first[a]",
+                    "-map", "0:v", "-map", "[a]",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-r", "24",
+                    "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k", "-t", str(dur), final_seg
+                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                subprocess.run([
+                    "ffmpeg", "-y", "-i", vid_ready, "-i", voice_mp3,
+                    "-filter_complex", "[1:a]aresample=44100,aformat=channel_layouts=stereo[a]",
+                    "-map", "0:v", "-map", "[a]",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-r", "24",
+                    "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k", "-t", str(dur), final_seg
+                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            if is_valid_video(final_seg):
+                seg_files.append(final_seg)
+
+            for tmp in (voice_mp3, raw_vid):
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+
+    if not seg_files:
+        fallback_vid = os.path.join(WORK_DIR, f"ch{ch_num:02d}_fallback.mp4")
+        fallback_mp3 = os.path.join(WORK_DIR, f"ch{ch_num:02d}_fallback.mp3")
+        await synthesize_emotional_voice(f"Chapter {ch_num}: {chapter_info['chapter_title']}.", "solemn", fallback_mp3)
+        fdur = get_audio_duration(fallback_mp3) + 0.5
+        render_guaranteed_procedural_scene(chapter_info["chapter_title"], fdur, fallback_vid)
+        fallback_merged = os.path.join(WORK_DIR, f"ch{ch_num:02d}_fmerged.mp4")
+        subprocess.run([
+            "ffmpeg", "-y", "-i", fallback_vid, "-i", fallback_mp3,
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-r", "24",
+            "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k", "-t", str(fdur), fallback_merged
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        seg_files.append(fallback_merged)
+
+    list_txt = os.path.join(WORK_DIR, f"ch{ch_num:02d}_list.txt")
+    with open(list_txt, "w", encoding="utf-8") as f:
+        for sf in seg_files:
+            f.write(f"file '{os.path.abspath(sf)}'\n")
+
+    raw_ch_mp4 = os.path.join(WORK_DIR, f"raw_ch_{ch_num:02d}.mp4")
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-c", "copy", raw_ch_mp4
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    bgm_file = "assets/bgm_dark.mp3" if ch_num % 2 == 1 else "assets/bgm_mystery.mp3"
+    if os.path.exists(bgm_file) and os.path.getsize(bgm_file) > 5000:
+        subprocess.run([
+            "ffmpeg", "-y", "-i", raw_ch_mp4, "-stream_loop", "-1", "-i", bgm_file,
+            "-filter_complex",
+            "[1:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.22[bgm];[bgm][0:a]sidechaincompress=threshold=0.02:ratio=6:attack=200:release=1000[ducked];[0:a][ducked]amix=inputs=2:duration=first[outa]",
+            "-map", "0:v", "-map", "[outa]",
+            "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k", ch_mp4
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.path.exists(raw_ch_mp4):
+            os.remove(raw_ch_mp4)
+    else:
+        os.rename(raw_ch_mp4, ch_mp4)
+
+    for sf in seg_files:
+        if os.path.exists(sf):
+            os.remove(sf)
+
+    return ch_mp4, get_audio_duration(ch_mp4), last_narration
+
+
+async def main():
+    used_topics = load_used_topics()
+    blueprint = generate_movie_blueprint(used_topics)
+    topic = blueprint["topic"]
+    print(f"=== Producing Full Single-Run Movie: {topic} ===")
+
+    chapter_files = []
+    chapter_timestamps = []
+    cumulative_sec = 0.0
+    prev_hook = "In the shadows of recorded history lies a truth that defies explanation."
+
+    for ch in blueprint["chapters"]:
+        ch_mp4, ch_dur, prev_hook = await build_chapter(ch, topic, prev_hook)
+        chapter_timestamps.append(f"{format_timestamp(cumulative_sec)} - {ch['chapter_title']}")
+        chapter_files.append(ch_mp4)
+        cumulative_sec += ch_dur
+
+    final_movie = "final_documentary_movie.mp4"
+    master_list = os.path.join(WORK_DIR, "master_list.txt")
+    with open(master_list, "w", encoding="utf-8") as f:
+        for cf in chapter_files:
+            f.write(f"file '{os.path.abspath(cf)}'\n")
+
+    print("[Assembly] Merging all 24 chapters into single full-length movie...")
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", master_list, "-c", "copy", final_movie
+    ], check=True)
+
+    # Free up chapter disk space right before YouTube upload
+    for cf in chapter_files:
+        if os.path.exists(cf):
+            os.remove(cf)
+
+    full_description = (
+        f"{blueprint['youtube_description']}\n\n"
+        f"CHAPTERS:\n" + "\n".join(chapter_timestamps)
+    )
+
+    upload_and_schedule_movie(
+        video_path=final_movie,
+        title=blueprint["youtube_title"],
+        description=full_description,
+        tags=blueprint["tags"],
+    )
+
+    save_used_topic(topic)
+    print("=== Daily Movie Pipeline Complete! ===")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
