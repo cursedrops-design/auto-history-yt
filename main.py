@@ -476,7 +476,7 @@ async def main():
     run_attempt = int(os.environ.get("GITHUB_RUN_ATTEMPT", "1") or 1)
 
     # A rerun after a confirmed upload must never create a duplicate.
-    if checkpoint.get("state") in {"scheduled", "complete"} and run_attempt > 1:
+    if checkpoint.get("state") == "complete" and run_attempt > 1:
         print(
             f"[Recovery] This workflow attempt already has confirmed YouTube video "
             f"{checkpoint.get('video_id')}; skipping duplicate generation/upload."
@@ -484,7 +484,7 @@ async def main():
         return
 
     # A new daily/manual run starts fresh after the previous run completed.
-    if checkpoint.get("state") in {"scheduled", "complete"}:
+    if checkpoint.get("state") == "complete":
         import shutil
         shutil.rmtree(WORK_DIR, ignore_errors=True)
         os.makedirs(WORK_DIR, exist_ok=True)
@@ -629,11 +629,13 @@ async def main():
         run_marker=run_marker,
     )
 
-    checkpoint["state"] = "scheduled"
+    # Keep the state resumable until local learning history is safely persisted.
+    # If this process stops here, the next attempt finds the same YouTube upload
+    # by its run marker and continues without creating a duplicate.
+    checkpoint["state"] = "upload_verified"
     checkpoint["video_id"] = video_id
     _save_pipeline_checkpoint(checkpoint)
 
-    # Learning and topic history are committed only after YouTube verification.
     save_used_topic(topic)
     append_learning_run(
         learning_history,
