@@ -32,29 +32,45 @@ def get_youtube_services():
 
 def get_best_publish_time_utc(analytics):
     """
-    Analyzes last 14 days of audience activity to find peak viewing hour.
-    Falls back to 16:00 UTC (Peak US Morning + Europe Evening for Global English audience).
+    Uses the last 14 days of YouTube Analytics to choose a publish-time
+    heuristic. Fails closed if Analytics cannot be read, rather than silently
+    scheduling at an arbitrary fallback time.
     """
-    best_hour_utc = 16
+    end_date = datetime.datetime.now(datetime.timezone.utc).date()
+    start_date = end_date - datetime.timedelta(days=14)
+
     try:
-        end_date = datetime.date.today().isoformat()
-        start_date = (datetime.date.today() - datetime.timedelta(days=14)).isoformat()
         report = analytics.reports().query(
             ids="channel==MINE",
-            startDate=start_date,
-            endDate=end_date,
+            startDate=start_date.isoformat(),
+            endDate=end_date.isoformat(),
             metrics="views,estimatedMinutesWatched",
             dimensions="day",
             sort="-estimatedMinutesWatched",
         ).execute()
-        rows = report.get("rows", [])
-        if rows:
-            top_day = rows[0][0]
-            weekday = datetime.date.fromisoformat(top_day).weekday()
-            best_hour_utc = 15 if weekday in (5, 6) else 17
-            print(f"[Analytics] Peak engagement detected on {top_day}. Scheduling for {best_hour_utc}:00 UTC.")
-    except Exception as e:
-        print(f"[Analytics Fallback] Using Global English Prime Time ({best_hour_utc}:00 UTC). Reason: {e}")
+    except Exception as exc:
+        raise RuntimeError(
+            "YouTube Analytics could not be read. Check that YT_REFRESH_TOKEN "
+            "was created with the required YouTube Analytics authorization "
+            "and that the channel has report data. Refusing to use a silent "
+            "fallback publish time."
+        ) from exc
+
+    rows = report.get("rows", [])
+    if not rows:
+        raise RuntimeError(
+            "YouTube Analytics returned no daily report rows for the last 14 "
+            "days. Refusing to guess a publish time; check channel analytics "
+            "availability and authorization."
+        )
+
+    top_day = rows[0][0]
+    weekday = datetime.date.fromisoformat(top_day).weekday()
+    best_hour_utc = 15 if weekday in (5, 6) else 17
+    print(
+        f"[Analytics] Highest watch-time day in the last 14 days: "
+        f"{top_day}. Applying {best_hour_utc}:00 UTC publish-time heuristic."
+    )
 
     now = datetime.datetime.now(datetime.timezone.utc)
     target = now.replace(hour=best_hour_utc, minute=0, second=0, microsecond=0)
