@@ -121,3 +121,83 @@ def upload_and_schedule_movie(video_path, title, description, tags):
     video_id = response.get("id")
     print(f"[Success] Video ID {video_id} uploaded and scheduled for {publish_at}!")
     return video_id
+
+def get_recent_video_performance(days=90, limit=50):
+    """
+    Read existing channel Analytics for individual videos. Uses the same
+    YouTube OAuth credentials/scopes already required by this project.
+    Returns an empty dataset when the channel has no report rows yet.
+    """
+    youtube, analytics = get_youtube_services()
+    end_date = datetime.datetime.now(datetime.timezone.utc).date()
+    start_date = end_date - datetime.timedelta(days=days)
+    metrics = (
+        "views,estimatedMinutesWatched,averageViewDuration,"
+        "averageViewPercentage,likes,comments,shares,subscribersGained"
+    )
+
+    try:
+        report = analytics.reports().query(
+            ids="channel==MINE",
+            startDate=start_date.isoformat(),
+            endDate=end_date.isoformat(),
+            metrics=metrics,
+            dimensions="video",
+            sort="-estimatedMinutesWatched",
+            maxResults=limit,
+        ).execute()
+        headers = [column.get("name") for column in report.get("columnHeaders", [])]
+        rows = report.get("rows", []) or []
+        raw_records = [dict(zip(headers, row)) for row in rows]
+        video_ids = [str(row.get("video")) for row in raw_records if row.get("video")]
+
+        details = {}
+        for offset in range(0, len(video_ids), 50):
+            batch = video_ids[offset:offset + 50]
+            if not batch:
+                continue
+            response = youtube.videos().list(
+                part="snippet,statistics",
+                id=",".join(batch),
+                maxResults=len(batch),
+            ).execute()
+            for item in response.get("items", []):
+                details[item["id"]] = item
+
+        videos = []
+        for row in raw_records:
+            video_id = str(row.get("video") or "")
+            item = details.get(video_id, {})
+            snippet = item.get("snippet", {})
+            stats = item.get("statistics", {})
+            record = {"videoId": video_id, "title": snippet.get("title", video_id)}
+            for metric in (
+                "views", "estimatedMinutesWatched", "averageViewDuration",
+                "averageViewPercentage", "likes", "comments", "shares", "subscribersGained",
+            ):
+                try:
+                    record[metric] = float(row.get(metric, 0) or 0)
+                except (TypeError, ValueError):
+                    record[metric] = 0
+            record["publishedAt"] = snippet.get("publishedAt")
+            videos.append(record)
+
+        print(
+            f"[Learning] Retrieved {len(videos)} video-level Analytics rows "
+            f"from {start_date.isoformat()} through {end_date.isoformat()}."
+        )
+        return {
+            "period_start": start_date.isoformat(),
+            "period_end": end_date.isoformat(),
+            "videos": videos,
+        }
+    except Exception as exc:
+        print(
+            "[Learning] Video-level Analytics unavailable; the pipeline will "
+            f"use its last saved snapshot or a neutral baseline. Details: {exc}"
+        )
+        return {
+            "period_start": start_date.isoformat(),
+            "period_end": end_date.isoformat(),
+            "videos": [],
+        }
