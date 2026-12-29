@@ -12,6 +12,11 @@ on:
         required: false
         default: "0"
         type: string
+      recovery_run_id:
+        description: Original failed run whose checkpoint is being recovered
+        required: false
+        default: "0"
+        type: string
 
 permissions:
   contents: write
@@ -71,6 +76,7 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          RECOVERY_SOURCE_RUN_ID: ${{ github.event.inputs.recovery_run_id || '0' }}
         run: |
           for attempt in 1 2 3; do
             echo "[Pipeline Recovery] Full pipeline attempt $attempt/3"
