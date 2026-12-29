@@ -1,9 +1,17 @@
 name: Daily 3-Hour Global History Documentary
 
+run-name: Documentary production (recovery ${{ github.event.inputs.recovery_attempt || '0' }})
+
 on:
   schedule:
     - cron: '0 4 * * *'
   workflow_dispatch:
+    inputs:
+      recovery_attempt:
+        description: Internal automatic recovery attempt counter
+        required: false
+        default: "0"
+        type: string
 
 permissions:
   contents: write
