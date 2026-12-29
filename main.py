@@ -14,7 +14,8 @@ from visual_engine import (
     render_guaranteed_procedural_scene,
     is_valid_video,
 )
-from youtube_manager import upload_and_schedule_movie
+from youtube_manager import upload_and_schedule_movie, get_recent_video_performance
+from learning_engine import load_learning_history, build_learning_brief, append_learning_run
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -124,10 +125,15 @@ def call_gemini_json_with_retry(prompt, max_retries=3):
         ) from fallback_error
 
 
-def generate_movie_blueprint(used_topics):
+def generate_movie_blueprint(used_topics, learning_brief):
     prompt = f"""
     You are an elite documentary director creating a 2.5-to-3-hour global English documentary movie on History & Unsolved Mysteries.
     NEVER repeat or overlap with these already covered topics: {json.dumps(used_topics[-50:])}
+
+    Learn from this measured performance of the channel's previous videos:
+    {learning_brief[:12000]}
+
+    Use the strongest evidence to improve topic selection, title clarity, opening promise, chapter progression, pacing, and visual variety. Do not assume correlation proves causation, and do not sacrifice historical accuracy for clicks.
 
     Choose ONE deeply fascinating, sprawling global historical mystery or forgotten civilization/event (e.g., The Sea Peoples & Bronze Age Collapse, The Lost Expedition of Sir John Franklin, The Antikythera Mechanism & Ancient Greek Tech, The Mystery of Roanoke & Lost Expeditions, The Knights Templar & Hidden Relics, etc.).
 
@@ -150,11 +156,16 @@ def generate_movie_blueprint(used_topics):
     return call_gemini_json_with_retry(prompt)
 
 
-def generate_chapter_script(topic, chapter_info, prev_hook):
+def generate_chapter_script(topic, chapter_info, prev_hook, learning_brief):
     prompt = f"""
     Write a gripping, cinematic English documentary script for Chapter {chapter_info['chapter_num']}: "{chapter_info['chapter_title']}" of the movie "{topic}".
     Focus: {chapter_info['summary_focus']}
     Previous Chapter Ending Hook: "{prev_hook}"
+
+    Lessons from prior channel performance:
+    {learning_brief[:8000]}
+
+    Apply evidence-backed retention improvements: establish the central mystery and stakes early, remove repetitive exposition, use clear transitions, vary visuals when they support the narration, and deliver meaningful chapter payoffs. Keep the documentary factual and do not fabricate details.
 
     CRITICAL RULES:
     1. Break this chapter into exactly 6 blocks (each block ~1 minute of narration, ~150-170 words).
@@ -235,12 +246,12 @@ def format_timestamp(seconds):
     return f"{hrs:02d}:{mins:02d}:{secs:02d}" if hrs > 0 else f"{mins:02d}:{secs:02d}"
 
 
-async def build_chapter(chapter_info, topic, prev_hook):
+async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
     ch_num = chapter_info["chapter_num"]
     ch_mp4 = os.path.join(WORK_DIR, f"chapter_{ch_num:02d}.mp4")
 
     print(f"[Chapter {ch_num}/{TOTAL_CHAPTERS}] Generating script & visuals...")
-    script_data = generate_chapter_script(topic, chapter_info, prev_hook)
+    script_data = generate_chapter_script(topic, chapter_info, prev_hook, learning_brief)
     seg_files = []
     last_narration = prev_hook
 
@@ -352,7 +363,12 @@ async def build_chapter(chapter_info, topic, prev_hook):
 
 async def main():
     used_topics = load_used_topics()
-    blueprint = generate_movie_blueprint(used_topics)
+    learning_history = load_learning_history()
+    performance = get_recent_video_performance()
+    learning_brief = build_learning_brief(performance, learning_history)
+    print("[Learning] Previous-video performance analysis prepared for the next documentary.")
+
+    blueprint = generate_movie_blueprint(used_topics, learning_brief)
     topic = blueprint["topic"]
     print(f"=== Producing Full Single-Run Movie: {topic} ===")
 
@@ -362,7 +378,7 @@ async def main():
     prev_hook = "In the shadows of recorded history lies a truth that defies explanation."
 
     for ch in blueprint["chapters"]:
-        ch_mp4, ch_dur, prev_hook = await build_chapter(ch, topic, prev_hook)
+        ch_mp4, ch_dur, prev_hook = await build_chapter(ch, topic, prev_hook, learning_brief)
         chapter_timestamps.append(f"{format_timestamp(cumulative_sec)} - {ch['chapter_title']}")
         chapter_files.append(ch_mp4)
         cumulative_sec += ch_dur
@@ -388,16 +404,27 @@ async def main():
         f"CHAPTERS:\n" + "\n".join(chapter_timestamps)
     )
 
-    upload_and_schedule_movie(
+    video_id = upload_and_schedule_movie(
         video_path=final_movie,
         title=blueprint["youtube_title"],
         description=full_description,
         tags=blueprint["tags"],
     )
 
+    # Persist learning only after YouTube confirms the upload/schedule response.
     save_used_topic(topic)
+    append_learning_run(
+        learning_history,
+        performance,
+        {
+            "video_id": video_id,
+            "topic": topic,
+            "title": blueprint["youtube_title"],
+            "chapter_count": len(blueprint["chapters"]),
+        },
+    )
+    print("[Learning] Saved this run's analytics snapshot and scheduled-video record.")
     print("=== Daily Movie Pipeline Complete! ===")
-
 
 if __name__ == "__main__":
     asyncio.run(main())
