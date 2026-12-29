@@ -137,6 +137,7 @@ def get_recent_video_performance(days=90, limit=50):
     )
 
     try:
+        youtube, analytics = get_youtube_services()
         report = analytics.reports().query(
             ids="channel==MINE",
             startDate=start_date.isoformat(),
