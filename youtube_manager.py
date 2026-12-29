@@ -134,7 +134,7 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     full_description = (description or "").strip()
     if marker and marker not in full_description:
         available = max(0, 5000 - len(marker) - 2)
-        full_description = full_description[:available].rstrip() + "\\n\\n" + marker
+        full_description = full_description[:available].rstrip() + "\n\n" + marker
 
     existing_video_id = _find_existing_run_upload(youtube, marker)
     if existing_video_id:
