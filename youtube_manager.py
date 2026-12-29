@@ -40,6 +40,7 @@ def get_best_publish_time_utc(analytics):
     start_date = end_date - datetime.timedelta(days=14)
 
     try:
+        youtube, analytics = get_youtube_services()
         report = analytics.reports().query(
             ids="channel==MINE",
             startDate=start_date.isoformat(),
@@ -128,7 +129,6 @@ def get_recent_video_performance(days=90, limit=50):
     YouTube OAuth credentials/scopes already required by this project.
     Returns an empty dataset when the channel has no report rows yet.
     """
-    youtube, analytics = get_youtube_services()
     end_date = datetime.datetime.now(datetime.timezone.utc).date()
     start_date = end_date - datetime.timedelta(days=days)
     metrics = (
@@ -169,7 +169,6 @@ def get_recent_video_performance(days=90, limit=50):
             video_id = str(row.get("video") or "")
             item = details.get(video_id, {})
             snippet = item.get("snippet", {})
-            stats = item.get("statistics", {})
             record = {"videoId": video_id, "title": snippet.get("title", video_id)}
             for metric in (
                 "views", "estimatedMinutesWatched", "averageViewDuration",
