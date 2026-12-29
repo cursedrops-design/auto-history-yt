@@ -37,4 +37,5 @@ jobs:
           echo "Dispatching checkpoint-aware documentary recovery attempt $next_attempt/3."
           gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/daily_movie.yml/dispatches" \
             -f ref=main \
-            -f "inputs[recovery_attempt]=$next_attempt"
+            -f "inputs[recovery_attempt]=$next_attempt" \
+            -f "inputs[recovery_run_id]=${{ github.event.workflow_run.id }}"
