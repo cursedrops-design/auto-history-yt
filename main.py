@@ -271,10 +271,9 @@ async def synthesize_emotional_voice(text, emotion, out_mp3):
             print(f"[TTS Retry {attempt + 1}/4] {e}")
             await asyncio.sleep(3)
 
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
-        "-t", "5", "-c:a", "libmp3lame", out_mp3
-    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    raise RuntimeError(
+        "All Edge TTS voice attempts failed; refusing to substitute silent narration."
+    )
 
 
 def get_audio_duration(path):
@@ -322,18 +321,35 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
             vquery = seg.get("visual_query", topic)
             vid_ready = None
 
+            visual_attempts = []
             if vtype == "MAP":
-                vid_ready = render_map_animation(seg.get("route_points", []), dur, raw_vid)
+                visual_attempts.append(("map", lambda: render_map_animation(seg.get("route_points", []), dur, raw_vid)))
             elif vtype == "BROLL":
-                vid_ready = fetch_wikimedia_broll(vquery, dur, raw_vid)
+                visual_attempts.append(("Wikimedia B-roll", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
             elif vtype == "AI_MOTION":
-                vid_ready = generate_ai_motion_clip(vquery, dur, raw_vid)
+                visual_attempts.append(("AI motion", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
+            visual_attempts.extend([
+                ("2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)),
+                ("procedural scene", lambda: render_guaranteed_procedural_scene(vquery, dur, raw_vid)),
+            ])
 
+            for visual_name, render_visual in visual_attempts:
+                try:
+                    candidate = render_visual()
+                    if candidate and is_valid_video(candidate):
+                        vid_ready = candidate
+                        print(f"[Visual Recovery] {visual_name} renderer succeeded.")
+                        break
+                    print(f"[Visual Recovery] {visual_name} renderer returned no valid video.")
+                except Exception as visual_error:
+                    print(
+                        f"[Visual Recovery] {visual_name} renderer failed: "
+                        f"{type(visual_error).__name__}: {visual_error}"
+                    )
             if not vid_ready or not is_valid_video(vid_ready):
-                vid_ready = generate_25d_parallax_vfx(vquery, dur, raw_vid)
-
-            if not vid_ready or not is_valid_video(vid_ready):
-                vid_ready = render_guaranteed_procedural_scene(vquery, dur, raw_vid)
+                raise RuntimeError(
+                    f"All visual renderers failed for chapter {ch_num}, segment {seg_counter}."
+                )
 
             # Standardized 24fps 1080p video + 44.1kHz stereo AAC audio (NO CAPTIONS) for safe concatenation
             sfx_file = "assets/sfx_map.mp3" if vtype == "MAP" else "assets/sfx_whoosh.mp3"
@@ -407,57 +423,219 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
     return ch_mp4, get_audio_duration(ch_mp4), last_narration
 
 
+def _atomic_json_write(path, data):
+    temp_path = path + ".tmp"
+    with open(temp_path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    os.replace(temp_path, path)
+
+
+def _load_pipeline_checkpoint():
+    path = os.path.join(WORK_DIR, "checkpoint.json")
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"[Checkpoint] Existing checkpoint is unreadable; starting a clean run: {exc}")
+        return {}
+
+
+def _save_pipeline_checkpoint(checkpoint):
+    _atomic_json_write(os.path.join(WORK_DIR, "checkpoint.json"), checkpoint)
+
+
+def _validate_blueprint(blueprint):
+    if not isinstance(blueprint, dict):
+        raise ValueError("Movie blueprint must be a JSON object.")
+    required = ("topic", "youtube_title", "youtube_description", "tags", "chapters")
+    missing = [key for key in required if key not in blueprint]
+    if missing:
+        raise ValueError("Movie blueprint is missing: " + ", ".join(missing))
+    if not str(blueprint["topic"]).strip() or not str(blueprint["youtube_title"]).strip():
+        raise ValueError("Movie blueprint topic/title cannot be empty.")
+    chapters = blueprint["chapters"]
+    if not isinstance(chapters, list) or len(chapters) != TOTAL_CHAPTERS:
+        raise ValueError(f"Movie blueprint must contain exactly {TOTAL_CHAPTERS} chapters.")
+    for index, chapter in enumerate(chapters, start=1):
+        if not isinstance(chapter, dict) or int(chapter.get("chapter_num", 0)) != index:
+            raise ValueError(f"Movie blueprint chapter sequence is invalid at chapter {index}.")
+        for key in ("chapter_title", "summary_focus"):
+            if not str(chapter.get(key, "")).strip():
+                raise ValueError(f"Chapter {index} is missing {key}.")
+    if not isinstance(blueprint["tags"], list):
+        blueprint["tags"] = []
+    return blueprint
+
+
 async def main():
+    os.makedirs(WORK_DIR, exist_ok=True)
+    checkpoint = _load_pipeline_checkpoint()
+    run_attempt = int(os.environ.get("GITHUB_RUN_ATTEMPT", "1") or 1)
+
+    # A rerun after a confirmed upload must never create a duplicate.
+    if checkpoint.get("state") == "complete" and run_attempt > 1:
+        print(
+            f"[Recovery] This workflow attempt already has confirmed YouTube video "
+            f"{checkpoint.get('video_id')}; skipping duplicate generation/upload."
+        )
+        return
+
+    # A new daily/manual run starts fresh after the previous run completed.
+    if checkpoint.get("state") == "complete":
+        import shutil
+        shutil.rmtree(WORK_DIR, ignore_errors=True)
+        os.makedirs(WORK_DIR, exist_ok=True)
+        if os.path.exists("final_documentary_movie.mp4"):
+            os.remove("final_documentary_movie.mp4")
+        checkpoint = {}
+
+    run_marker = checkpoint.get("run_marker") or os.environ.get("GITHUB_RUN_ID", "local-run")
     used_topics = load_used_topics()
     learning_history = load_learning_history()
     performance = get_recent_video_performance()
     learning_brief = build_learning_brief(performance, learning_history)
     print("[Learning] Previous-video performance analysis prepared for the next documentary.")
 
-    blueprint = generate_movie_blueprint(used_topics, learning_brief)
+    blueprint = checkpoint.get("blueprint")
+    if blueprint:
+        blueprint = _validate_blueprint(blueprint)
+        print(f"[Checkpoint] Resuming saved documentary blueprint: {blueprint['topic']}")
+    else:
+        blueprint = _validate_blueprint(generate_movie_blueprint(used_topics, learning_brief))
+        checkpoint = {
+            "state": "building",
+            "run_marker": run_marker,
+            "blueprint": blueprint,
+            "chapters": {},
+        }
+        _save_pipeline_checkpoint(checkpoint)
+        print("[Checkpoint] Saved validated movie blueprint.")
+
     topic = blueprint["topic"]
     print(f"=== Producing Full Single-Run Movie: {topic} ===")
-
-    chapter_files = []
-    chapter_timestamps = []
-    cumulative_sec = 0.0
-    prev_hook = "In the shadows of recorded history lies a truth that defies explanation."
-
-    for ch in blueprint["chapters"]:
-        ch_mp4, ch_dur, prev_hook = await build_chapter(ch, topic, prev_hook, learning_brief)
-        chapter_timestamps.append(f"{format_timestamp(cumulative_sec)} - {ch['chapter_title']}")
-        chapter_files.append(ch_mp4)
-        cumulative_sec += ch_dur
-
     final_movie = "final_documentary_movie.mp4"
-    master_list = os.path.join(WORK_DIR, "master_list.txt")
-    with open(master_list, "w", encoding="utf-8") as f:
-        for cf in chapter_files:
-            f.write(f"file '{os.path.abspath(cf)}'\n")
+    chapter_records = checkpoint.setdefault("chapters", {})
+    chapter_files = []
+    chapter_timestamps = checkpoint.get("chapter_timestamps", [])
 
-    print("[Assembly] Merging all 24 chapters into single full-length movie...")
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", master_list, "-c", "copy", final_movie
-    ], check=True)
+    # If final assembly already succeeded, do not regenerate chapters that were
+    # intentionally removed to free disk space before uploading.
+    if os.path.exists(final_movie) and is_valid_video(final_movie):
+        if not chapter_timestamps:
+            chapter_timestamps = []
+            elapsed = 0.0
+            for chapter in blueprint["chapters"]:
+                record = chapter_records.get(str(chapter["chapter_num"]), {})
+                chapter_timestamps.append(
+                    f"{format_timestamp(elapsed)} - {chapter['chapter_title']}"
+                )
+                elapsed += float(record.get("duration_seconds") or 0)
+        print("[Checkpoint] Reusing the already assembled and validated final movie.")
+    else:
+        chapter_timestamps = []
+        cumulative_sec = 0.0
+        prev_hook = "In the shadows of recorded history lies a truth that defies explanation."
 
-    # Free up chapter disk space right before YouTube upload
-    for cf in chapter_files:
-        if os.path.exists(cf):
-            os.remove(cf)
+        for chapter in blueprint["chapters"]:
+            chapter_num = int(chapter["chapter_num"])
+            chapter_path = os.path.join(WORK_DIR, f"chapter_{chapter_num:02d}.mp4")
+            saved = chapter_records.get(str(chapter_num), {})
+            if saved and os.path.exists(chapter_path) and is_valid_video(chapter_path):
+                chapter_duration = float(saved.get("duration_seconds") or get_audio_duration(chapter_path))
+                prev_hook = str(saved.get("last_hook") or prev_hook)
+                print(
+                    f"[Checkpoint] Chapter {chapter_num}/{TOTAL_CHAPTERS} "
+                    "already complete; reusing it."
+                )
+            else:
+                if os.path.exists(chapter_path):
+                    os.remove(chapter_path)
+                last_error = None
+                for attempt in range(1, 6):
+                    try:
+                        chapter_path, chapter_duration, next_hook = await build_chapter(
+                            chapter, topic, prev_hook, learning_brief
+                        )
+                        if not os.path.exists(chapter_path) or not is_valid_video(chapter_path):
+                            raise RuntimeError("Chapter renderer returned an invalid video file.")
+                        prev_hook = next_hook
+                        last_error = None
+                        break
+                    except Exception as exc:
+                        last_error = exc
+                        print(
+                            f"[Chapter Recovery] Chapter {chapter_num} attempt {attempt}/5 failed: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
+                        if attempt < 5:
+                            wait_seconds = min(180, 15 * (2 ** (attempt - 1)))
+                            print(f"[Chapter Recovery] Retrying this chapter in {wait_seconds}s.")
+                            await asyncio.sleep(wait_seconds)
+                if last_error is not None:
+                    raise RuntimeError(
+                        f"Chapter {chapter_num} could not be completed after 5 attempts."
+                    ) from last_error
+
+                chapter_records[str(chapter_num)] = {
+                    "duration_seconds": chapter_duration,
+                    "last_hook": prev_hook,
+                    "file": os.path.basename(chapter_path),
+                }
+                _save_pipeline_checkpoint(checkpoint)
+                print(f"[Checkpoint] Chapter {chapter_num}/{TOTAL_CHAPTERS} safely saved.")
+
+            chapter_timestamps.append(
+                f"{format_timestamp(cumulative_sec)} - {chapter['chapter_title']}"
+            )
+            chapter_files.append(chapter_path)
+            cumulative_sec += chapter_duration
+
+        master_list = os.path.join(WORK_DIR, "master_list.txt")
+        with open(master_list, "w", encoding="utf-8") as handle:
+            for chapter_path in chapter_files:
+                handle.write(f"file '{os.path.abspath(chapter_path)}'\n")
+
+        print("[Assembly] Merging all 24 verified chapters into one documentary...")
+        subprocess.run([
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", master_list,
+            "-c", "copy", final_movie
+        ], check=True)
+
+    if not is_valid_video(final_movie):
+        raise RuntimeError("Final documentary failed media validation after assembly.")
+
+    checkpoint["state"] = "assembled"
+    checkpoint["chapter_timestamps"] = chapter_timestamps
+    _save_pipeline_checkpoint(checkpoint)
+    print("[Checkpoint] Final movie assembled and validated.")
+
+    # Retain only the final movie and compact checkpoint for upload recovery.
+    for chapter_path in chapter_files:
+        if os.path.exists(chapter_path):
+            os.remove(chapter_path)
 
     full_description = (
         f"{blueprint['youtube_description']}\n\n"
         f"CHAPTERS:\n" + "\n".join(chapter_timestamps)
     )
-
     video_id = upload_and_schedule_movie(
         video_path=final_movie,
         title=blueprint["youtube_title"],
         description=full_description,
         tags=blueprint["tags"],
+        run_marker=run_marker,
     )
 
-    # Persist learning only after YouTube confirms the upload/schedule response.
+    # Keep the state resumable until local learning history is safely persisted.
+    # If this process stops here, the next attempt finds the same YouTube upload
+    # by its run marker and continues without creating a duplicate.
+    checkpoint["state"] = "upload_verified"
+    checkpoint["video_id"] = video_id
+    _save_pipeline_checkpoint(checkpoint)
+
     save_used_topic(topic)
     append_learning_run(
         learning_history,
@@ -469,8 +647,9 @@ async def main():
             "chapter_count": len(blueprint["chapters"]),
         },
     )
-    print("[Learning] Saved this run's analytics snapshot and scheduled-video record.")
+    checkpoint["state"] = "complete"
+    _save_pipeline_checkpoint(checkpoint)
+    print(f"[Success] YouTube video {video_id} verified and scheduled.")
     print("=== Daily Movie Pipeline Complete! ===")
-
 if __name__ == "__main__":
     asyncio.run(main())

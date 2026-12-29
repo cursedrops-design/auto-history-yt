@@ -31,14 +31,11 @@ def get_youtube_services():
 
 
 def get_best_publish_time_utc(analytics):
-    """
-    Uses the last 14 days of YouTube Analytics to choose a publish-time
-    heuristic. Fails closed if Analytics cannot be read, rather than silently
-    scheduling at an arbitrary fallback time.
-    """
-    end_date = datetime.datetime.now(datetime.timezone.utc).date()
+    """Choose a measured publish window; use a safe UTC fallback if Analytics has no rows."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    end_date = now.date()
     start_date = end_date - datetime.timedelta(days=14)
-
+    best_hour_utc = 17
     try:
         report = analytics.reports().query(
             ids="channel==MINE",
@@ -48,45 +45,106 @@ def get_best_publish_time_utc(analytics):
             dimensions="day",
             sort="-estimatedMinutesWatched",
         ).execute()
+        rows = report.get("rows", []) or []
+        if rows:
+            top_day = rows[0][0]
+            weekday = datetime.date.fromisoformat(top_day).weekday()
+            best_hour_utc = 15 if weekday in (5, 6) else 17
+            print(
+                f"[Analytics] Highest watch-time day: {top_day}; "
+                f"using the {best_hour_utc}:00 UTC publish-time heuristic."
+            )
+        else:
+            print("[Analytics] No daily rows yet; using the safe 17:00 UTC scheduling fallback.")
     except Exception as exc:
-        raise RuntimeError(
-            "YouTube Analytics could not be read. Check that YT_REFRESH_TOKEN "
-            "was created with the required YouTube Analytics authorization "
-            "and that the channel has report data. Refusing to use a silent "
-            "fallback publish time."
-        ) from exc
+        print(f"[Analytics] Could not read publish-time data; using 17:00 UTC fallback: {exc}")
 
-    rows = report.get("rows", [])
-    if not rows:
-        raise RuntimeError(
-            "YouTube Analytics returned no daily report rows for the last 14 "
-            "days. Refusing to guess a publish time; check channel analytics "
-            "availability and authorization."
-        )
-
-    top_day = rows[0][0]
-    weekday = datetime.date.fromisoformat(top_day).weekday()
-    best_hour_utc = 15 if weekday in (5, 6) else 17
-    print(
-        f"[Analytics] Highest watch-time day in the last 14 days: "
-        f"{top_day}. Applying {best_hour_utc}:00 UTC publish-time heuristic."
-    )
-
-    now = datetime.datetime.now(datetime.timezone.utc)
     target = now.replace(hour=best_hour_utc, minute=0, second=0, microsecond=0)
     if target <= now + datetime.timedelta(minutes=30):
         target += datetime.timedelta(days=1)
     return target.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def upload_and_schedule_movie(video_path, title, description, tags):
+def _find_existing_run_upload(youtube, run_marker):
+    """Find a previously accepted upload by its private run marker to prevent duplicates."""
+    if not run_marker:
+        return None
+    try:
+        channel = youtube.channels().list(part="contentDetails", mine=True).execute()
+        items = channel.get("items", [])
+        if not items:
+            return None
+        uploads_playlist = items[0].get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads")
+        if not uploads_playlist:
+            return None
+        playlist = youtube.playlistItems().list(
+            part="contentDetails", playlistId=uploads_playlist, maxResults=50
+        ).execute()
+        ids = [
+            item.get("contentDetails", {}).get("videoId")
+            for item in playlist.get("items", [])
+            if item.get("contentDetails", {}).get("videoId")
+        ]
+        for offset in range(0, len(ids), 50):
+            response = youtube.videos().list(
+                part="snippet,status", id=",".join(ids[offset:offset + 50])
+            ).execute()
+            for video in response.get("items", []):
+                description = video.get("snippet", {}).get("description", "")
+                if run_marker in description:
+                    print(f"[Upload Recovery] Found existing upload for this run: {video['id']}")
+                    return video["id"]
+    except Exception as exc:
+        raise RuntimeError(
+            "Could not safely check for an existing upload for this run. "
+            "Refusing to start a second upload until duplicate status is known."
+        ) from exc
+    return None
+
+
+def _verify_scheduled_video(youtube, video_id, publish_at):
+    last_error = None
+    for attempt in range(1, 6):
+        try:
+            result = youtube.videos().list(part="snippet,status", id=video_id).execute()
+            items = result.get("items", [])
+            if not items:
+                raise RuntimeError(f"YouTube did not return video {video_id} for verification.")
+            status = items[0].get("status", {})
+            actual_publish_at = status.get("publishAt")
+            if status.get("privacyStatus") != "private" or not actual_publish_at:
+                raise RuntimeError(
+                    f"Video {video_id} exists but is not confirmed as privately scheduled "
+                    f"(privacyStatus={status.get('privacyStatus')}, publishAt={actual_publish_at})."
+                )
+            print(f"[Verified] Video {video_id} is private and scheduled for {actual_publish_at}.")
+            return actual_publish_at
+        except Exception as exc:
+            last_error = exc
+            if attempt < 5:
+                wait_seconds = min(60, 5 * attempt)
+                print(f"[Verification Retry {attempt}/5] {exc}; retrying in {wait_seconds}s.")
+                time.sleep(wait_seconds)
+    raise RuntimeError(f"YouTube upload could not be verified as scheduled: {last_error}") from last_error
+
+def upload_and_schedule_movie(video_path, title, description, tags, run_marker=None):
     youtube, analytics = get_youtube_services()
     publish_at = get_best_publish_time_utc(analytics)
+    marker = f"<!-- auto-history-yt-run:{run_marker} -->" if run_marker else ""
+    full_description = (description or "").strip()
+    if marker and marker not in full_description:
+        available = max(0, 5000 - len(marker) - 2)
+        full_description = full_description[:available].rstrip() + "\n\n" + marker
+
+    existing_video_id = _find_existing_run_upload(youtube, marker)
+    if existing_video_id:
+        _verify_scheduled_video(youtube, existing_video_id, publish_at)
+        return existing_video_id
 
     body = {
         "snippet": {
             "title": title[:100],
-            "description": description[:5000],
+            "description": full_description[:5000],
             "tags": tags,
             "categoryId": "27",
             "defaultLanguage": "en",
@@ -99,10 +157,9 @@ def upload_and_schedule_movie(video_path, title, description, tags):
         },
     }
 
-    media = MediaFileUpload(video_path, chunksize=50 * 1024 * 1024, resumable=True)
+    media = MediaFileUpload(video_path, chunksize=8 * 1024 * 1024, resumable=True)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-
-    print(f"[Upload] Starting upload for: {title}")
+    print(f"[Upload] Starting resumable upload for: {title}")
     response = None
     retries = 0
     while response is None:
@@ -111,15 +168,31 @@ def upload_and_schedule_movie(video_path, title, description, tags):
             if status:
                 print(f"[Upload] Progress: {int(status.progress() * 100)}%")
             retries = 0
-        except Exception as e:
+        except Exception as exc:
             retries += 1
-            if retries > 8:
-                raise e
-            print(f"[Upload Retry {retries}/8] Network hiccup: {e}. Retrying in 15s...")
-            time.sleep(15)
+            # Permanent client-side errors should not be retried blindly.
+            status_code = getattr(getattr(exc, "resp", None), "status", None)
+            if status_code and 400 <= int(status_code) < 500 and int(status_code) != 429:
+                raise RuntimeError(
+                    f"YouTube rejected the upload with HTTP {status_code}; "
+                    "this is not a transient network error."
+                ) from exc
+            if retries > 12:
+                raise RuntimeError(
+                    f"YouTube resumable upload failed after 12 recovery attempts: {exc}"
+                ) from exc
+            wait_seconds = min(180, 10 * (2 ** min(retries - 1, 4)))
+            print(
+                f"[Upload Retry {retries}/12] Transient upload error: {exc}. "
+                f"Retrying in {wait_seconds}s using the same resumable session."
+            )
+            time.sleep(wait_seconds)
 
-    video_id = response.get("id")
-    print(f"[Success] Video ID {video_id} uploaded and scheduled for {publish_at}!")
+    video_id = response.get("id") if isinstance(response, dict) else None
+    if not video_id:
+        raise RuntimeError("YouTube upload response did not contain a video ID.")
+    _verify_scheduled_video(youtube, video_id, publish_at)
+    print(f"[Success] Video ID {video_id} uploaded and its scheduled status verified.")
     return video_id
 
 def get_recent_video_performance(days=90, limit=50):
