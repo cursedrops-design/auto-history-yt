@@ -475,8 +475,17 @@ async def main():
     checkpoint = _load_pipeline_checkpoint()
     run_attempt = int(os.environ.get("GITHUB_RUN_ATTEMPT", "1") or 1)
 
-    # A rerun after a confirmed upload must never create a duplicate.
-    if checkpoint.get("state") == "complete" and run_attempt > 1:
+    # A rerun/recovery of the same completed run must never create a duplicate.
+    recovery_source_id = os.environ.get("RECOVERY_SOURCE_RUN_ID", "0")
+    checkpoint_run_id = str(checkpoint.get("run_marker") or "")
+    same_completed_run = (
+        checkpoint.get("state") == "complete"
+        and (
+            run_attempt > 1
+            or (recovery_source_id not in {"", "0"} and checkpoint_run_id == recovery_source_id)
+        )
+    )
+    if same_completed_run:
         print(
             f"[Recovery] This workflow attempt already has confirmed YouTube video "
             f"{checkpoint.get('video_id')}; skipping duplicate generation/upload."
