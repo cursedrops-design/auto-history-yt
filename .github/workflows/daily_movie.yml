@@ -47,9 +47,9 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
         run: python main.py
 
-      - name: Save Used Topics History
+      - name: Save Topic and Learning History
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add used_topics.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update used_topics.json" && git push)
+          git add used_topics.json learning_history.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update documentary learning history" && git push)
