@@ -40,7 +40,6 @@ def get_best_publish_time_utc(analytics):
     start_date = end_date - datetime.timedelta(days=14)
 
     try:
-        youtube, analytics = get_youtube_services()
         report = analytics.reports().query(
             ids="channel==MINE",
             startDate=start_date.isoformat(),
