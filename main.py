@@ -17,6 +17,7 @@ from visual_engine import (
 from youtube_manager import upload_and_schedule_movie
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 client = genai.Client(api_key=GEMINI_API_KEY)
 
 TOTAL_CHAPTERS = 24  # Single continuous 2.5-to-3-hour movie run
@@ -45,11 +46,11 @@ def save_used_topic(topic):
 def call_gemini_json_with_retry(prompt, max_retries=5):
     for attempt in range(max_retries):
         try:
-          res = client.models.generate_content(
-    model="gemini-3.5-flash-lite",
-    contents=prompt,
-    config=types.GenerateContentConfig(response_mime_type="application/json"),
-)
+            res = client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
+            )
             text = res.text.strip()
             if text.startswith("```"):
                 text = text.strip("`")
