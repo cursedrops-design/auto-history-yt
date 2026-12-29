@@ -45,11 +45,11 @@ def save_used_topic(topic):
 def call_gemini_json_with_retry(prompt, max_retries=5):
     for attempt in range(max_retries):
         try:
-            res = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
-            )
+          res = client.models.generate_content(
+    model="gemini-3.5-flash-lite",
+    contents=prompt,
+    config=types.GenerateContentConfig(response_mime_type="application/json"),
+)
             text = res.text.strip()
             if text.startswith("```"):
                 text = text.strip("`")
