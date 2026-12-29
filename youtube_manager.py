@@ -95,7 +95,10 @@ def _find_existing_run_upload(youtube, run_marker):
                     print(f"[Upload Recovery] Found existing upload for this run: {video['id']}")
                     return video["id"]
     except Exception as exc:
-        print(f"[Upload Recovery] Existing-upload lookup was inconclusive: {exc}")
+        raise RuntimeError(
+            "Could not safely check for an existing upload for this run. "
+            "Refusing to start a second upload until duplicate status is known."
+        ) from exc
     return None
 
 
@@ -130,7 +133,8 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     marker = f"<!-- auto-history-yt-run:{run_marker} -->" if run_marker else ""
     full_description = (description or "").strip()
     if marker and marker not in full_description:
-        full_description = (full_description + "\\n\\n" + marker).strip()
+        available = max(0, 5000 - len(marker) - 2)
+        full_description = full_description[:available].rstrip() + "\\n\\n" + marker
 
     existing_video_id = _find_existing_run_upload(youtube, marker)
     if existing_video_id:
