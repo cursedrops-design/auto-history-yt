@@ -156,52 +156,82 @@ def generate_movie_blueprint(used_topics, learning_brief):
     return call_gemini_json_with_retry(prompt)
 
 
+def _validate_chapter_script(data):
+    """Reject incomplete model output instead of silently building a broken chapter."""
+    if not isinstance(data, dict) or not isinstance(data.get("blocks"), list):
+        raise ValueError("Chapter response must contain a blocks array.")
+    if len(data["blocks"]) != 6:
+        raise ValueError(f"Expected 6 script blocks, received {len(data['blocks'])}.")
+    total_segments = 0
+    for block_index, block in enumerate(data["blocks"], start=1):
+        segments = block.get("segments") if isinstance(block, dict) else None
+        if not isinstance(segments, list) or len(segments) != 3:
+            raise ValueError(f"Block {block_index} must contain exactly 3 visual segments.")
+        for segment_index, segment in enumerate(segments, start=1):
+            if not isinstance(segment, dict) or not str(segment.get("narration", "")).strip():
+                raise ValueError(f"Block {block_index}, segment {segment_index} has no narration.")
+            if segment.get("visual_type") not in {"MAP", "BROLL", "AI_MOTION", "VFX_SCENE"}:
+                segment["visual_type"] = "VFX_SCENE"
+            if segment.get("emotion") not in {"suspense", "dramatic", "solemn"}:
+                segment["emotion"] = "solemn"
+            segment.setdefault("visual_query", "Historically accurate documentary scene")
+            total_segments += 1
+    if total_segments != 18:
+        raise ValueError(f"Expected 18 narration segments, received {total_segments}.")
+    return data
+
+
 def generate_chapter_script(topic, chapter_info, prev_hook, learning_brief):
+    chapter_num = chapter_info["chapter_num"]
+    # Keep the prompt bounded: large learning reports can crowd out the actual script.
+    lessons = (learning_brief or "")[:2500]
     prompt = f"""
-    Write a gripping, cinematic English documentary script for Chapter {chapter_info['chapter_num']}: "{chapter_info['chapter_title']}" of the movie "{topic}".
-    Focus: {chapter_info['summary_focus']}
-    Previous Chapter Ending Hook: "{prev_hook}"
+Create a factual, cinematic English documentary script for Chapter {chapter_num}: "{chapter_info['chapter_title']}".
+Movie: "{topic}"
+Chapter focus: {chapter_info['summary_focus']}
+Previous chapter hook: "{prev_hook}"
+Performance lessons (use only if supported by measurements):
+{lessons}
 
-    Lessons from prior channel performance:
-    {learning_brief[:8000]}
+Return JSON only, with exactly 6 blocks and exactly 3 segments per block (18 segments total).
+Each block should contain about 150-170 spoken words across its three segments.
+Each segment must contain:
+- narration: roughly 50-56 spoken words, no stage directions or markdown
+- emotion: suspense, dramatic, or solemn
+- visual_type: MAP, BROLL, AI_MOTION, or VFX_SCENE
+- visual_query: concise historically grounded visual description
+- route_points: include 2-3 real geographic coordinates only for MAP; otherwise []
+End the third segment of every block with a meaningful curiosity hook.
+Do not invent quotations, facts, dates, or evidence. Vary visual types naturally.
 
-    Apply evidence-backed retention improvements: establish the central mystery and stakes early, remove repetitive exposition, use clear transitions, vary visuals when they support the narration, and deliver meaningful chapter payoffs. Keep the documentary factual and do not fabricate details.
-
-    CRITICAL RULES:
-    1. Break this chapter into exactly 6 blocks (each block ~1 minute of narration, ~150-170 words).
-    2. Every single 1-minute block MUST end with a compelling psychological micro-hook or cliffhanger question so viewers never get bored.
-    3. Within each block, divide into 3 visual segments (~20 seconds each) with varied visual_type:
-       - "MAP" (when geography, voyages, battles, or trade routes are mentioned; provide 2-3 coordinates)
-       - "BROLL" (real archival/historical footage keyword like "steam locomotive", "ocean waves storm", "ancient ruins")
-       - "AI_MOTION" (use on the final suspense hook segment of the block)
-       - "VFX_SCENE" (vivid historical painting/scene description for 2.5D parallax + particles)
-    4. Set emotion for voiceover: "suspense", "dramatic", or "solemn".
-
-    Return STRICT JSON:
-    {{
-      "blocks": [
-        {{
-          "block_num": 1,
-          "segments": [
-            {{
-              "narration": "Spoken English narration text (no stage directions, no markdown)",
-              "emotion": "suspense",
-              "visual_type": "MAP",
-              "visual_query": "Historical scene description or search query",
-              "route_points": [{{"name": "City A", "lat": 35.0, "lon": 25.0}}, {{"name": "City B", "lat": 31.2, "lon": 29.9}}]
-            }}
-          ]
-        }}
-      ]
-    }}
-    """
-    try:
-        return call_gemini_json_with_retry(prompt)
-    except Exception as e:
-        raise RuntimeError(
-            f"Could not generate Chapter {chapter_info['chapter_num']} script "
-            "with Gemini or Groq; stopping rather than silently substituting a short placeholder."
-        ) from e
+Required JSON shape:
+{{"blocks":[{{"block_num":1,"segments":[{{"narration":"...","emotion":"suspense","visual_type":"BROLL","visual_query":"...","route_points":[]}}]}}]}}
+The example shows the shape only; return all 6 blocks and 18 complete segments.
+"""
+    errors = []
+    # First attempt uses the normal Gemini -> Groq failover.
+    # A second, shorter prompt helps recover from output truncation or malformed JSON.
+    for attempt in range(2):
+        try:
+            attempt_prompt = prompt
+            if attempt == 1:
+                attempt_prompt = (
+                    "Return compact valid JSON only. Exactly 6 blocks, 3 segments each. "
+                    "Each narration 45-55 words. No markdown. Keep visual_query concise.\n"
+                    + prompt[:5000]
+                )
+            result = _validate_chapter_script(call_gemini_json_with_retry(attempt_prompt))
+            print(f"[Chapter {chapter_num}] Script validated: 6 blocks, 18 narration segments.")
+            return result
+        except Exception as exc:
+            errors.append(f"attempt {attempt + 1}: {type(exc).__name__}: {exc}")
+            print(f"[Chapter {chapter_num}] Script attempt {attempt + 1}/2 failed: {type(exc).__name__}: {exc}")
+            if attempt == 0:
+                time.sleep(8)
+    raise RuntimeError(
+        f"Chapter {chapter_num} script generation failed after Gemini/Groq failover and "
+        f"compact-prompt retry. No placeholder was substituted. Details: {' | '.join(errors)}"
+    )
 
 
 async def synthesize_emotional_voice(text, emotion, out_mp3):
