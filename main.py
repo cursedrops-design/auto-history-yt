@@ -596,7 +596,7 @@ async def main():
         master_list = os.path.join(WORK_DIR, "master_list.txt")
         with open(master_list, "w", encoding="utf-8") as handle:
             for chapter_path in chapter_files:
-                handle.write(f"file '{os.path.abspath(chapter_path)}'\\n")
+                handle.write(f"file '{os.path.abspath(chapter_path)}'\n")
 
         print("[Assembly] Merging all 24 verified chapters into one documentary...")
         subprocess.run([
@@ -618,8 +618,8 @@ async def main():
             os.remove(chapter_path)
 
     full_description = (
-        f"{blueprint['youtube_description']}\\n\\n"
-        f"CHAPTERS:\\n" + "\\n".join(chapter_timestamps)
+        f"{blueprint['youtube_description']}\n\n"
+        f"CHAPTERS:\n" + "\n".join(chapter_timestamps)
     )
     video_id = upload_and_schedule_movie(
         video_path=final_movie,
