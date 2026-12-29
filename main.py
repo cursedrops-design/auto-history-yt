@@ -65,32 +65,48 @@ def call_groq_json(prompt):
     import requests
 
     model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
-    response = requests.post(
-        "https://api.groq.com/openai/v1/chat/completions",
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
+    messages = [
+        {
+            "role": "system",
+            "content": "Return only valid JSON. Do not include markdown fences or commentary.",
         },
-        json={
-            "model": model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "Return only valid JSON. Do not include markdown fences or commentary.",
+        {"role": "user", "content": prompt},
+    ]
+    base_payload = {"model": model, "messages": messages}
+    # Try JSON mode first, then a plain-chat compatibility request. The latter
+    # still requests JSON in the system prompt and avoids model/endpoint-specific
+    # optional-parameter rejections.
+    request_variants = [
+        {**base_payload, "response_format": {"type": "json_object"}, "temperature": 0.7},
+        base_payload,
+    ]
+    errors = []
+    for attempt, request_payload in enumerate(request_variants, start=1):
+        try:
+            response = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
                 },
-                {"role": "user", "content": prompt},
-            ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.7,
-        },
-        timeout=120,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    content = payload["choices"][0]["message"]["content"]
-    result = parse_json_response(content)
-    print(f"[AI Fallback] Groq model {model} generated valid JSON.")
-    return result
+                json=request_payload,
+                timeout=120,
+            )
+            if not response.ok:
+                detail = (response.text or response.reason or "No error body")[:2000]
+                raise RuntimeError(f"Groq HTTP {response.status_code}: {detail}")
+            payload = response.json()
+            content = payload["choices"][0]["message"]["content"]
+            result = parse_json_response(content)
+            print(
+                f"[AI Fallback] Groq model {model} generated valid JSON "
+                f"(request variant {attempt})."
+            )
+            return result
+        except Exception as exc:
+            errors.append(f"variant {attempt}: {type(exc).__name__}: {exc}")
+            print(f"[AI Fallback] Groq request variant {attempt}/2 failed: {errors[-1]}")
+    raise RuntimeError("All Groq request variants failed. " + " | ".join(errors))
 
 
 def call_gemini_json_with_retry(prompt, max_retries=3):
