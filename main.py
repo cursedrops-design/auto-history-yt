@@ -43,7 +43,57 @@ def save_used_topic(topic):
         json.dump({"used_topics": used}, f, indent=2)
 
 
-def call_gemini_json_with_retry(prompt, max_retries=5):
+def parse_json_response(raw_text):
+    text = str(raw_text or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.startswith("json"):
+            text = text[4:].strip()
+    return json.loads(text)
+
+
+def call_groq_json(prompt):
+    """Free-tier Groq text fallback. Requires GROQ_API_KEY in the environment."""
+    api_key = os.environ.get("GROQ_API_KEY")
+    if not api_key:
+        raise RuntimeError(
+            "Gemini is unavailable and GROQ_API_KEY is not configured. "
+            "Add GROQ_API_KEY to GitHub Actions secrets to enable text fallback."
+        )
+
+    import requests
+
+    model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
+    response = requests.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "Return only valid JSON. Do not include markdown fences or commentary.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            "response_format": {"type": "json_object"},
+            "temperature": 0.7,
+        },
+        timeout=120,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    content = payload["choices"][0]["message"]["content"]
+    result = parse_json_response(content)
+    print(f"[AI Fallback] Groq model {model} generated valid JSON.")
+    return result
+
+
+def call_gemini_json_with_retry(prompt, max_retries=3):
+    last_error = None
     for attempt in range(max_retries):
         try:
             res = client.models.generate_content(
@@ -51,17 +101,27 @@ def call_gemini_json_with_retry(prompt, max_retries=5):
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
-            text = res.text.strip()
-            if text.startswith("```"):
-                text = text.strip("`")
-                if text.startswith("json"):
-                    text = text[4:].strip()
-            return json.loads(text)
+            return parse_json_response(res.text)
         except Exception as e:
-            wait_sec = (attempt + 1) * 10
-            print(f"[Gemini Retry {attempt + 1}/{max_retries}] Error: {e}. Waiting {wait_sec}s...")
-            time.sleep(wait_sec)
-    raise RuntimeError("Gemini API failed after maximum retries.")
+            last_error = e
+            if attempt + 1 < max_retries:
+                wait_sec = 5 * (2 ** attempt)
+                print(
+                    f"[Gemini Retry {attempt + 1}/{max_retries}] {e}. "
+                    f"Retrying in {wait_sec}s..."
+                )
+                time.sleep(wait_sec)
+            else:
+                print(f"[Gemini] Failed after {max_retries} attempts: {e}")
+
+    print("[AI Fallback] Switching from Gemini to Groq for JSON text generation.")
+    try:
+        return call_groq_json(prompt)
+    except Exception as fallback_error:
+        raise RuntimeError(
+            "Both Gemini and Groq text generation failed. "
+            f"Gemini error: {last_error}; Groq error: {fallback_error}"
+        ) from fallback_error
 
 
 def generate_movie_blueprint(used_topics):
@@ -126,23 +186,11 @@ def generate_chapter_script(topic, chapter_info, prev_hook):
     """
     try:
         return call_gemini_json_with_retry(prompt)
-    except Exception:
-        return {
-            "blocks": [
-                {
-                    "block_num": 1,
-                    "segments": [
-                        {
-                            "narration": f"As we delve deeper into {chapter_info['chapter_title']}, the historical records surrounding {topic} reveal unsettling contradictions that scholars still debate today. What hidden truth was buried beneath centuries of silence?",
-                            "emotion": "suspense",
-                            "visual_type": "VFX_SCENE",
-                            "visual_query": f"{topic} ancient historical mystery",
-                            "route_points": [],
-                        }
-                    ],
-                }
-            ]
-        }
+    except Exception as e:
+        raise RuntimeError(
+            f"Could not generate Chapter {chapter_info['chapter_num']} script "
+            "with Gemini or Groq; stopping rather than silently substituting a short placeholder."
+        ) from e
 
 
 async def synthesize_emotional_voice(text, emotion, out_mp3):
