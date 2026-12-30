@@ -308,7 +308,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
 
     generated = False
     # Wikimedia Commons is the only visual retrieval fallback; no paid or hosted image API.
-    # Secondary fallback: Wikimedia Commons, only when Pollinations did not work.
+    # Free historical image retrieval: Wikimedia Commons only.
     if not generated:
         try:
             search_url = "https://commons.wikimedia.org/w/api.php"
