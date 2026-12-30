@@ -19,7 +19,7 @@ from learning_engine import load_learning_history, build_learning_brief, append_
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-client = genai.Client(api_key=GEMINI_API_KEY)
+client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 TOTAL_CHAPTERS = 24  # Single continuous 2.5-to-3-hour movie run
 WORK_DIR = "build_cache"
@@ -123,6 +123,21 @@ def call_groq_json(prompt):
                 headers=headers, json=payload, timeout=120,
             )
             _GROQ_NEXT_REQUEST_AT = time.monotonic() + 2.0
+            # Some Groq model/API combinations reject JSON mode with HTTP 400.
+            # Retry once without response_format; parse_json_response still rejects
+            # malformed output, so this never accepts an unvalidated free-form reply.
+            if response.status_code == 400 and any(
+                marker in (response.text or "").lower()
+                for marker in ("response_format", "json_object", "json mode", "structured output")
+            ):
+                print("[Groq Compatibility] JSON response_format rejected; retrying once with an explicit JSON-only prompt.")
+                fallback_payload = dict(payload)
+                fallback_payload.pop("response_format", None)
+                response = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers=headers, json=fallback_payload, timeout=120,
+                )
+                _GROQ_NEXT_REQUEST_AT = time.monotonic() + 2.0
             if response.status_code == 429:
                 body = response.text or ""
                 retry_after = response.headers.get("Retry-After", "")
@@ -159,6 +174,10 @@ def call_groq_json(prompt):
 
 
 def call_gemini_json_with_retry(prompt, max_retries=3):
+    if not GEMINI_API_KEY or client is None:
+        print("[Gemini] No Gemini API key configured; skipping directly to the Groq free-tier fallback.")
+        return call_groq_json(prompt)
+
     last_error = None
     for attempt in range(max_retries):
         try:
