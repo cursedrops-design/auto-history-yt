@@ -15,8 +15,8 @@ import requests
 HEADERS = {
     "User-Agent": "GlobalHistoryDocBot/1.6 (free public-domain documentary media retrieval)"
 }
-SEARCH_TIMEOUT = (4, 9)
-DOWNLOAD_TIMEOUT = (5, 12)
+SEARCH_TIMEOUT = (3, 5)
+DOWNLOAD_TIMEOUT = (4, 8)
 MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
 STOP_WORDS = {
     "the", "and", "for", "from", "with", "into", "over", "under", "this",
@@ -48,7 +48,7 @@ def _get_with_backoff(url, **kwargs):
     """Bounded retry for transient throttling and server failures."""
     headers = dict(kwargs.pop("headers", {}) or {})
     headers.setdefault("User-Agent", HEADERS["User-Agent"])
-    for attempt in range(4):
+    for attempt in range(3):
         try:
             response = requests.get(url, headers=headers, **kwargs)
             if response.status_code not in (429, 500, 502, 503, 504):
@@ -58,9 +58,9 @@ def _get_with_backoff(url, **kwargs):
                 delay = float(retry_after) if retry_after else min(20, 2 ** attempt * 3)
             except (TypeError, ValueError):
                 delay = min(20, 2 ** attempt * 3)
-            if attempt == 3:
+            if attempt == 2:
                 return response
-            delay = min(30, max(1, delay))
+            delay = min(5, max(1, delay))
             print(f"[Archive Visual] HTTP {response.status_code}; retrying in {delay:.1f}s.")
             time.sleep(delay)
         except requests.RequestException:
