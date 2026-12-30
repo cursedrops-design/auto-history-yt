@@ -14,7 +14,7 @@ from visual_engine import (
     render_guaranteed_procedural_scene,
     is_valid_video,
 )
-from youtube_manager import upload_and_schedule_movie, get_recent_video_performance
+from youtube_manager import upload_and_schedule_movie
 from learning_engine import load_learning_history, build_learning_brief
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
