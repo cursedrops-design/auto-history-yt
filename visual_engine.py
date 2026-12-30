@@ -302,7 +302,7 @@ def is_valid_image(img_path):
 
 
 def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
-    """Animates a Wikimedia Commons historical image with 2.5D parallax and restrained VFX."""
+    """Animates a subject-matched Wikimedia historical image with fast FFmpeg camera motion."""
     img_path = f"{out_mp4}_base.png"
     generated = False
     # Wikimedia Commons is the only visual source: no hosted image-generation endpoint.
@@ -424,71 +424,53 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         return None
 
     try:
-        base = cv2.imread(img_path)
-        base = cv2.resize(base, (2160, 1215))
-        h, w, _ = base.shape
+        # Render camera motion in FFmpeg instead of drawing every frame in Python.
+        # The source remains a real, subject-matched Wikimedia image; no abstract
+        # particles or synthetic overlays are added over historical material.
+        total_frames = max(int(round(float(duration_sec) * 24)), 24)
+        motion_variant = sum(str(prompt).encode("utf-8")) % 4
+        center_x = "iw/2-(iw/zoom/2)"
+        center_y = "ih/2-(ih/zoom/2)"
+        pan_x = [
+            center_x,
+            f"(iw-iw/zoom)*on/{total_frames}",
+            f"(iw-iw/zoom)*(1-on/{total_frames})",
+            center_x,
+        ][motion_variant]
+        pan_y = [
+            center_y,
+            center_y,
+            center_y,
+            f"(ih-ih/zoom)*on/{total_frames}",
+        ][motion_variant]
 
-        fg_mask = np.zeros((h, w), dtype=np.float32)
-        cv2.ellipse(fg_mask, (w // 2, int(h * 0.6)), (int(w * 0.28), int(h * 0.45)), 0, 0, 360, 1.0, -1)
-        fg_mask = cv2.GaussianBlur(fg_mask, (151, 151), 0)
-        fg_mask_3c = np.repeat(fg_mask[:, :, np.newaxis], 3, axis=2)
-
-        fps = 24
-        total_frames = max(int(duration_sec * fps), 24)
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        raw_mp4 = f"{out_mp4}_raw.mp4"
-        writer = cv2.VideoWriter(raw_mp4, fourcc, fps, (1920, 1080))
-
-        num_particles = 90
-        px = np.random.uniform(0, 1920, num_particles)
-        py = np.random.uniform(0, 1080, num_particles)
-        pvx = np.random.uniform(0.5, 2.5, num_particles)
-        pvy = np.random.uniform(-1.8, -0.4, num_particles)
-        psize = np.random.randint(2, 5, num_particles)
-
-        for f in range(total_frames):
-            progress = f / float(total_frames)
-            bg_dx = int(20 + 80 * progress)
-            bg_dy = int(10 + 30 * math.sin(progress * math.pi))
-            fg_dx = int(10 + 160 * progress)
-            fg_dy = int(10 + 50 * math.sin(progress * math.pi))
-
-            bg_crop = base[bg_dy : bg_dy + 1080, bg_dx : bg_dx + 1920]
-            fg_crop = base[fg_dy : fg_dy + 1080, fg_dx : fg_dx + 1920]
-            mask_crop = fg_mask_3c[fg_dy : fg_dy + 1080, fg_dx : fg_dx + 1920]
-
-            frame = (fg_crop * mask_crop + bg_crop * (1.0 - mask_crop)).astype(np.uint8)
-
-            px = (px + pvx) % 1920
-            py = (py + pvy) % 1080
-            for i in range(num_particles):
-                cv2.circle(frame, (int(px[i]), int(py[i])), int(psize[i]), (180, 210, 255), -1)
-
-            flicker = 1.0 + 0.03 * math.sin(f * 0.7)
-            frame = np.clip(frame * flicker, 0, 255).astype(np.uint8)
-            writer.write(frame)
-
-        writer.release()
         run_cmd([
-            "ffmpeg", "-y", "-i", raw_mp4,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-pix_fmt", "yuv420p", "-r", "24", out_mp4
+            "ffmpeg", "-y",
+            "-loop", "1", "-framerate", "24", "-i", img_path,
+            "-t", str(max(float(duration_sec), 0.1)),
+            "-vf",
+            "scale=2160:1215:force_original_aspect_ratio=increase,"
+            "crop=1920:1080,"
+            f"zoompan=z='min(zoom+0.0001,1.12)':x='{pan_x}':y='{pan_y}':"
+            "d=1:s=1920x1080:fps=24",
+            "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-pix_fmt", "yuv420p", "-r", "24", out_mp4,
         ])
-        if os.path.exists(raw_mp4):
-            os.remove(raw_mp4)
         if os.path.exists(img_path):
             os.remove(img_path)
-
         if is_valid_video(out_mp4):
+            print(f"[Visual] Historical still rendered with FFmpeg camera motion (variant {motion_variant + 1}/4).")
             return out_mp4
-    except Exception:
-        pass
+    except Exception as render_error:
+        print(f"[Visual Diagnostic] FFmpeg historical-image motion failed: {type(render_error).__name__}: {render_error}")
+        if os.path.exists(img_path):
+            os.remove(img_path)
 
     print("[Visual Quality Gate] Historical image animation failed; no generic placeholder will be rendered.")
     return None
 
 
 def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
-    """Uses Wikimedia Commons stills with a 2.5D parallax treatment; no AI video API is called."""
-    print("[Visual] AI video generation is not used; rendering a Commons-image parallax fallback.")
+    """Uses a subject-matched Wikimedia still with FFmpeg camera motion; no AI video API is called."""
+    print("[Visual] AI video generation is not used; rendering a Commons-image camera-motion fallback.")
     return generate_25d_parallax_vfx(prompt, duration_sec, out_mp4)
