@@ -30,6 +30,12 @@ def main():
     ]
     with tempfile.TemporaryDirectory(prefix="history-smoke-") as temp_dir:
         temp = Path(temp_dir)
+        # Missing coordinates must skip map rendering cleanly; the chapter's
+        # following visual path is then supplied by the bundled fallback pack.
+        missing_map = visual_engine.render_map_animation([], 2.5, str(temp / "missing_map.mp4"))
+        if missing_map is not None:
+            raise SystemExit("MAP renderer unexpectedly invented a route without verified coordinates.")
+        print("[Map Fallback] Missing route coordinates skipped safely; historical visual fallback follows.")
         segments = []
         for index, (prompt, label) in enumerate(scenes, start=1):
             visual = temp / f"visual_{index}.mp4"
