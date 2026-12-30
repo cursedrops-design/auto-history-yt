@@ -10,34 +10,6 @@ from PIL import Image
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from huggingface_hub import InferenceClient
-
-import urllib.error
-import urllib.request
-
-
-def probe_hf_token(timeout=5.0):
-    """Return a non-secret HF token health status; never log or expose the token."""
-    token = (os.environ.get("HF_TOKEN") or "").strip()
-    if not token:
-        return "missing_hf_token"
-    request = urllib.request.Request(
-        "https://huggingface.co/api/whoami-v2",
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return f"ok_http_{response.status}"
-    except urllib.error.HTTPError as exc:
-        return f"http_{exc.code}"
-    except Exception as exc:
-        return f"error_{type(exc).__name__}"
-
-
-HF_TOKEN = os.environ.get("HF_TOKEN")
-hf_client = InferenceClient(token=HF_TOKEN) if HF_TOKEN else None
-
-
 def run_cmd(cmd):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -293,18 +265,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     full_prompt = f"Cinematic historical documentary still, {prompt}, warm golden hour and torchlight illumination, rich detail, 8k film grain, photorealistic, no text"
 
     generated = False
-    if hf_client:
-        for _ in range(2):
-            try:
-                image = hf_client.text_to_image(full_prompt, model="black-forest-labs/FLUX.1-schnell")
-                image = image.resize((1920, 1080))
-                image.save(img_path)
-                if is_valid_image(img_path):
-                    generated = True
-                    break
-            except Exception as exc:
-                print(f"[Visual Diagnostic] HF image generation failed: {type(exc).__name__}: {exc}")
-                time.sleep(2)
+    # Paid Hugging Face FLUX inference is disabled (HTTP 402; no billing).
 
     if not generated:
         # Search Commons with a concise subject phrase first; long cinematic prompts
@@ -337,12 +298,30 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                     mime, image_url = info.get("mime", ""), info.get("url", "")
                     if mime not in ("image/jpeg", "image/png", "image/webp") or not image_url:
                         continue
-                    image_response = requests.get(
-                        image_url, headers={"User-Agent": "GlobalHistoryDocBot/1.0"},
-                        timeout=25,
-                    )
-                    image_response.raise_for_status()
-                    if len(image_response.content) < 12000:
+                    image_response = None
+                    for download_attempt in range(3):
+                        try:
+                            image_response = requests.get(
+                                image_url, headers={"User-Agent": "GlobalHistoryDocBot/1.1"},
+                                timeout=25,
+                            )
+                            if image_response.status_code == 429 or image_response.status_code >= 500:
+                                if download_attempt < 2:
+                                    retry_after = image_response.headers.get("Retry-After", "")
+                                    try:
+                                        delay = min(20, max(1, int(retry_after))) if retry_after else 2 ** download_attempt
+                                    except ValueError:
+                                        delay = 2 ** download_attempt
+                                    print(f"[Visual] Wikimedia download HTTP {image_response.status_code}; retrying in {delay}s.")
+                                    time.sleep(delay)
+                                    continue
+                            image_response.raise_for_status()
+                            break
+                        except requests.RequestException as download_error:
+                            print(f"[Visual] Skipping unavailable Wikimedia file: {type(download_error).__name__}.")
+                            image_response = None
+                            break
+                    if image_response is None or len(image_response.content) < 12000:
                         continue
                     with open(img_path, "wb") as image_file:
                         image_file.write(image_response.content)
@@ -368,16 +347,24 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 )
                 content_type = image_response.headers.get("Content-Type", "")
                 print(f"[Visual] Pollinations attempt {attempt + 1}: HTTP {image_response.status_code}, type={content_type}, bytes={len(image_response.content)}.")
+                if image_response.status_code in (401, 402, 403):
+                    print("[Visual] Pollinations is unavailable without payment/auth; skipping provider.")
+                    break
+                if image_response.status_code == 429 or image_response.status_code >= 500:
+                    if attempt == 0:
+                        time.sleep(3)
+                    continue
                 if image_response.status_code == 200 and content_type.startswith("image/") and len(image_response.content) > 12000:
                     with open(img_path, "wb") as image_file:
                         image_file.write(image_response.content)
                     if is_valid_image(img_path):
                         generated = True
-                        print("[Visual] Free Pollinations historical image generation succeeded.")
+                        print("[Visual] Pollinations historical image generation succeeded.")
                         break
             except Exception as image_error:
                 print(f"[Visual] Pollinations attempt {attempt + 1} failed: {type(image_error).__name__}: {image_error}")
-                time.sleep(2)
+                if attempt == 0:
+                    time.sleep(2)
 
     if not generated:
         if os.path.exists(img_path):
@@ -451,27 +438,6 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
 
 
 def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
-    """Attempts Hugging Face Text-to-Video for 1-minute hook scenes; falls back safely."""
-    if hf_client:
-        try:
-            video_bytes = hf_client.text_to_video(
-                f"Cinematic historical documentary shot, {prompt}, warm dramatic lighting, slow camera motion, 4k",
-                model="Wan-AI/Wan2.1-T2V-1.3B",
-            )
-            raw_ai = f"{out_mp4}_ai.mp4"
-            with open(raw_ai, "wb") as f:
-                f.write(video_bytes)
-            run_cmd([
-                "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_ai,
-                "-t", str(duration_sec),
-                "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080",
-                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                "-pix_fmt", "yuv420p", "-r", "24", out_mp4
-            ])
-            if os.path.exists(raw_ai):
-                os.remove(raw_ai)
-            if is_valid_video(out_mp4):
-                return out_mp4
-        except Exception:
-            pass
+    """Uses the no-key historical image/parallax route; paid HF video inference is disabled."""
+    print("[Visual] Paid Hugging Face text-to-video is disabled; using free historical image fallback.")
     return generate_25d_parallax_vfx(prompt, duration_sec, out_mp4)
