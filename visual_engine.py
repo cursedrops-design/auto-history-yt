@@ -1,4 +1,5 @@
 import os
+import hashlib
 import math
 import time
 import random
@@ -46,10 +47,12 @@ def render_guaranteed_procedural_scene(seed_text, duration_sec, out_mp4):
     Guarantees the screen NEVER goes black or fails even if every external API is down.
     """
     fps = 24
-    total_frames = max(int(duration_sec * fps), 24)
+    total_frames = max(int(round(float(duration_sec) * fps)), 1)
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     raw_mp4 = f"{out_mp4}_proc_raw.mp4"
     writer = cv2.VideoWriter(raw_mp4, fourcc, fps, (1920, 1080))
+    if not writer.isOpened():
+        raise RuntimeError("Could not open 1920x1080/24fps emergency scene writer.")
 
     rng = np.random.default_rng(abs(hash(seed_text)) % (2**32))
     base_bg = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -96,6 +99,8 @@ def render_guaranteed_procedural_scene(seed_text, duration_sec, out_mp4):
     writer.release()
     run_cmd([
         "ffmpeg", "-y", "-i", raw_mp4,
+        "-t", str(max(float(duration_sec), 0.1)),
+        "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=24",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
         "-pix_fmt", "yuv420p", "-r", "24", out_mp4
     ])
@@ -209,46 +214,77 @@ def render_map_animation(route_points, duration_sec, out_mp4):
 
 
 def fetch_wikimedia_broll(query, duration_sec, out_mp4):
-    """Fetches real archival/historical video clips from Wikimedia Commons (no API key needed)."""
+    """Fetches archival video from Wikimedia with concise queries and bounded 429 backoff."""
+    raw_vid = f"{out_mp4}_raw.webm"
+    headers = {"User-Agent": "GlobalHistoryDocBot/1.1 (documentary media retrieval)"}
+    stop_words = {"cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot"}
+    words = []
+    for word in str(query or "").replace("/", " ").replace("-", " ").split():
+        clean = "".join(ch for ch in word if ch.isalnum() or ch in "'")
+        if clean and clean.lower() not in stop_words and clean.lower() not in {w.lower() for w in words}:
+            words.append(clean[:32])
+        if len(words) >= 6:
+            break
+    search_term = " ".join(words) or "historical archive"
+    url = "https://commons.wikimedia.org/w/api.php"
+    params = {
+        "action": "query", "format": "json", "generator": "search",
+        "gsrnamespace": 6, "gsrlimit": 4,
+        "gsrsearch": f"{search_term} filetype:video",
+        "prop": "imageinfo", "iiprop": "url",
+    }
     try:
-        url = "https://commons.wikimedia.org/w/api.php"
-        params = {
-            "action": "query",
-            "format": "json",
-            "generator": "search",
-            "gsrnamespace": 6,
-            "gsrlimit": 5,
-            "gsrsearch": f"{query} filetype:video",
-            "prop": "imageinfo",
-            "iiprop": "url",
-        }
-        headers = {"User-Agent": "GlobalHistoryDocBot/1.0"}
-        res = requests.get(url, params=params, headers=headers, timeout=15).json()
-        pages = res.get("query", {}).get("pages", {})
-        for _, page in pages.items():
-            info = page.get("imageinfo", [{}])[0]
+        response = None
+        for attempt in range(2):
+            response = requests.get(url, params=params, headers=headers, timeout=15)
+            if response.status_code != 429 and response.status_code < 500:
+                response.raise_for_status()
+                break
+            if attempt == 0:
+                retry_after = response.headers.get("Retry-After", "")
+                try:
+                    delay = min(8, max(2, int(retry_after))) if retry_after else 3
+                except ValueError:
+                    delay = 3
+                print(f"[Visual] Wikimedia search HTTP {response.status_code}; one throttled retry in {delay}s.")
+                time.sleep(delay)
+        if response is None or response.status_code >= 400:
+            print("[Visual] Wikimedia B-roll search unavailable; using the next visual fallback.")
+            return None
+        pages = response.json().get("query", {}).get("pages", {})
+        print(f"[Visual] Wikimedia B-roll query '{search_term}' returned {len(pages)} files.")
+        for page in pages.values():
+            info = (page.get("imageinfo") or [{}])[0]
             vid_url = info.get("url", "")
-            if vid_url.endswith((".webm", ".ogv", ".mp4")):
-                raw_vid = f"{out_mp4}_raw.webm"
+            if not vid_url.lower().endswith((".webm", ".ogv", ".mp4")):
+                continue
+            try:
                 r = requests.get(vid_url, headers=headers, timeout=30)
-                if r.status_code == 200 and len(r.content) > 50000:
-                    with open(raw_vid, "wb") as f:
-                        f.write(r.content)
-                    run_cmd([
-                        "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_vid,
-                        "-t", str(duration_sec),
-                        "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,eq=brightness=0.05:contrast=1.1:saturation=0.9",
-                        "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                        "-pix_fmt", "yuv420p", "-r", "24", out_mp4
-                    ])
-                    if os.path.exists(raw_vid):
-                        os.remove(raw_vid)
-                    if is_valid_video(out_mp4):
-                        return out_mp4
+                if r.status_code == 429 or r.status_code >= 500:
+                    print(f"[Visual] Wikimedia media HTTP {r.status_code}; skipping to avoid wasting scene time.")
+                    continue
+                r.raise_for_status()
+                if len(r.content) <= 50000:
+                    continue
+                with open(raw_vid, "wb") as f:
+                    f.write(r.content)
+                run_cmd([
+                    "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_vid,
+                    "-t", str(duration_sec),
+                    "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,eq=brightness=0.05:contrast=1.1:saturation=0.9",
+                    "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                    "-pix_fmt", "yuv420p", "-r", "24", out_mp4
+                ])
+                if is_valid_video(out_mp4):
+                    return out_mp4
+            except Exception as exc:
+                print(f"[Visual] Skipping Wikimedia B-roll candidate: {type(exc).__name__}: {exc}")
+            finally:
+                if os.path.exists(raw_vid):
+                    os.remove(raw_vid)
     except Exception as exc:
         print(f"[Visual Diagnostic] Wikimedia B-roll failed: {type(exc).__name__}: {exc}")
     return None
-
 
 def is_valid_image(img_path):
     if not os.path.exists(img_path) or os.path.getsize(img_path) < 10000:
@@ -266,21 +302,70 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
 
     generated = False
     # Paid Hugging Face FLUX inference is disabled (HTTP 402; no billing).
+    cache_dir = os.path.join("build_cache", "pollinations_image_cache")
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_key = hashlib.sha256(full_prompt.encode("utf-8")).hexdigest()
+    cache_path = os.path.join(cache_dir, cache_key + ".jpg")
+    if os.path.exists(cache_path) and os.path.getsize(cache_path) > 12000 and is_valid_image(cache_path):
+        try:
+            import shutil
+            shutil.copy2(cache_path, img_path)
+            generated = is_valid_image(img_path)
+            if generated:
+                print("[Visual] Pollinations disk cache hit.")
+        except Exception as cache_error:
+            print(f"[Visual] Pollinations cache read skipped: {type(cache_error).__name__}.")
 
+    # Primary no-key image provider: Pollinations (bounded retries, no billing).
     if not generated:
-        # Search Commons with a concise subject phrase first; long cinematic prompts
-        # often produce zero search matches even when relevant archival images exist.
+        for attempt in range(2):
+            try:
+                safe_q = requests.utils.quote(full_prompt[:900])
+                seed = int(cache_key[:8], 16) % 999999 + 1
+                image_response = requests.get(
+                    f"https://image.pollinations.ai/prompt/{safe_q}?width=1920&height=1080&seed={seed}&nologo=true&enhance=true",
+                    headers={"User-Agent": "GlobalHistoryDocBot/1.0"},
+                    timeout=45,
+                )
+                content_type = image_response.headers.get("Content-Type", "")
+                print(f"[Visual] Pollinations attempt {attempt + 1}: HTTP {image_response.status_code}, type={content_type}, bytes={len(image_response.content)}.")
+                if image_response.status_code in (401, 402, 403):
+                    print("[Visual] Pollinations is unavailable without payment/auth; skipping provider.")
+                    break
+                if image_response.status_code == 429 or image_response.status_code >= 500:
+                    if attempt == 0:
+                        time.sleep(1.5)
+                    continue
+                if image_response.status_code == 200 and content_type.startswith("image/") and len(image_response.content) > 12000:
+                    with open(img_path, "wb") as image_file:
+                        image_file.write(image_response.content)
+                    if is_valid_image(img_path):
+                        generated = True
+                        try:
+                            import shutil
+                            shutil.copy2(img_path, cache_path)
+                        except Exception as cache_error:
+                            print(f"[Visual] Pollinations cache write skipped: {type(cache_error).__name__}.")
+                        print("[Visual] Pollinations historical image generation succeeded and cached.")
+                        break
+            except Exception as image_error:
+                print(f"[Visual] Pollinations attempt {attempt + 1} failed: {type(image_error).__name__}: {image_error}")
+                if attempt == 0:
+                    time.sleep(1.5)
+
+    # Secondary fallback: Wikimedia Commons, only when Pollinations did not work.
+    if not generated:
         try:
             search_url = "https://commons.wikimedia.org/w/api.php"
             words = [w.strip(".,:;()[]{}") for w in str(prompt).split()]
-            subject_query = " ".join(words[:9]) or str(prompt)[:100]
-            for search_term in (subject_query, " ".join(words[:5])):
+            subject_query = " ".join(words[:6]) or str(prompt)[:80]
+            for search_term in (subject_query,):
                 search_params = {
                     "action": "query",
                     "format": "json",
                     "generator": "search",
                     "gsrnamespace": 6,
-                    "gsrlimit": 12,
+                    "gsrlimit": 6,
                     "gsrsearch": f"{search_term} filetype:bitmap",
                     "prop": "imageinfo",
                     "iiprop": "url|mime",
@@ -333,38 +418,6 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                     break
         except Exception as image_error:
             print(f"[Visual] Wikimedia image fallback unavailable: {type(image_error).__name__}: {image_error}")
-
-    # Keep the existing no-key image-generation fallback as another free option.
-    if not generated:
-        for attempt in range(2):
-            try:
-                safe_q = requests.utils.quote(full_prompt[:900])
-                seed = random.randint(1, 999999)
-                image_response = requests.get(
-                    f"https://image.pollinations.ai/prompt/{safe_q}?width=1920&height=1080&seed={seed}&nologo=true&enhance=true",
-                    headers={"User-Agent": "GlobalHistoryDocBot/1.0"},
-                    timeout=45,
-                )
-                content_type = image_response.headers.get("Content-Type", "")
-                print(f"[Visual] Pollinations attempt {attempt + 1}: HTTP {image_response.status_code}, type={content_type}, bytes={len(image_response.content)}.")
-                if image_response.status_code in (401, 402, 403):
-                    print("[Visual] Pollinations is unavailable without payment/auth; skipping provider.")
-                    break
-                if image_response.status_code == 429 or image_response.status_code >= 500:
-                    if attempt == 0:
-                        time.sleep(3)
-                    continue
-                if image_response.status_code == 200 and content_type.startswith("image/") and len(image_response.content) > 12000:
-                    with open(img_path, "wb") as image_file:
-                        image_file.write(image_response.content)
-                    if is_valid_image(img_path):
-                        generated = True
-                        print("[Visual] Pollinations historical image generation succeeded.")
-                        break
-            except Exception as image_error:
-                print(f"[Visual] Pollinations attempt {attempt + 1} failed: {type(image_error).__name__}: {image_error}")
-                if attempt == 0:
-                    time.sleep(2)
 
     if not generated:
         if os.path.exists(img_path):
