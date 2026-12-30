@@ -60,7 +60,7 @@ def _get_with_backoff(url, **kwargs):
                 delay = min(20, 2 ** attempt * 3)
             if attempt == 2:
                 return response
-            delay = min(5, max(1, delay))
+            delay = min(12, max(2, delay))
             print(f"[Archive Visual] HTTP {response.status_code}; retrying in {delay:.1f}s.")
             time.sleep(delay)
         except requests.RequestException as exc:
@@ -94,8 +94,13 @@ def _download_image(url):
                 chunks.append(chunk)
             content = b"".join(chunks)
             return content if len(content) >= 12000 else None
+    except requests.HTTPError as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", "unknown")
+        host = url.split("/", 3)[2] if isinstance(url, str) and url.count("/") >= 2 else "unknown"
+        print(f"[Archive Visual] Image download rejected: HTTP {status} from {host}; trying next candidate.")
+        return None
     except requests.RequestException as exc:
-        print(f"[Archive Visual] Image download skipped: {type(exc).__name__}.")
+        print(f"[Archive Visual] Image download skipped: {type(exc).__name__}; trying next candidate.")
         return None
 
 
@@ -121,7 +126,7 @@ def _ranked_overlap(query_tokens, title, description=""):
     return len(set(query_tokens).intersection(haystack))
 
 
-def _openverse(queries, query_tokens):
+def _openverse(queries, query_tokens, reject_candidate=None):
     """Search anonymous Openverse access for explicitly CC0/PDM-licensed images."""
     for query in queries:
         try:
@@ -174,6 +179,9 @@ def _openverse(queries, query_tokens):
                 content = _download_image(image_url)
                 if content:
                     break
+            if content and reject_candidate and reject_candidate(content):
+                print(f"[Visual Quality Gate] Openverse candidate is already used; trying next result: {title[:100]}")
+                continue
             if content:
                 print(f"[Archive Visual] Verified Openverse {item.get('license')} image ({overlap} subject matches): {title[:120]}")
                 return {
@@ -186,7 +194,7 @@ def _openverse(queries, query_tokens):
     return None
 
 
-def _wikimedia(queries, query_tokens):
+def _wikimedia(queries, query_tokens, reject_candidate=None):
     """Search Wikimedia Commons after Openverse; accept only PD/CC0/PDM files."""
     endpoint = "https://commons.wikimedia.org/w/api.php"
     for query in queries:
@@ -197,7 +205,7 @@ def _wikimedia(queries, query_tokens):
                     "action": "query", "format": "json", "generator": "search",
                     "gsrnamespace": 6, "gsrlimit": 20,
                     "gsrsearch": f"{query} filetype:bitmap",
-                    "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
+                    "prop": "imageinfo", "iiprop": "url|mime|extmetadata", "iiurlwidth": 1920,
                 },
                 headers=HEADERS, timeout=SEARCH_TIMEOUT,
             )
@@ -223,27 +231,39 @@ def _wikimedia(queries, query_tokens):
                 overlap = _ranked_overlap(query_tokens, title, description)
                 if query_tokens and overlap == 0:
                     continue
-                url = info.get("url")
-                if url:
-                    ranked.append((overlap, title, url, rights))
+                urls = []
+                for candidate in (info.get("thumburl"), info.get("url")):
+                    if isinstance(candidate, str) and candidate.startswith("https://") and candidate not in urls:
+                        urls.append(candidate)
+                if urls:
+                    ranked.append((overlap, title, urls, rights))
             ranked.sort(key=lambda item: item[0], reverse=True)
             print(f"[Archive Visual] Wikimedia query '{query[:80]}' returned {len(ranked)} rights-verified records.")
-            for overlap, title, url, rights in ranked[:5]:
-                content = _download_image(url)
+            for overlap, title, urls, rights in ranked[:12]:
+                content = None
+                used_url = None
+                for url in urls:
+                    content = _download_image(url)
+                    if content:
+                        used_url = url
+                        break
+                if content and reject_candidate and reject_candidate(content):
+                    print(f"[Visual Quality Gate] Wikimedia candidate is already used; trying next result: {title[:100]}")
+                    continue
                 if content:
                     return {
                         "source": "Wikimedia Commons",
                         "title": title or query,
                         "content": content,
                         "rights": rights,
-                        "source_url": url,
+                        "source_url": used_url,
                     }
         except (requests.RequestException, ValueError, TypeError) as exc:
             print(f"[Archive Visual] Wikimedia query unavailable: {type(exc).__name__}.")
     return None
 
 
-def _library_of_congress(queries, query_tokens):
+def _library_of_congress(queries, query_tokens, reject_candidate=None):
     for query in queries:
         try:
             response = _get_with_backoff(
@@ -285,13 +305,16 @@ def _library_of_congress(queries, query_tokens):
         ranked.sort(key=lambda row: row[0], reverse=True)
         for overlap, title, url, rights in ranked[:4]:
             content = _download_image(url)
+            if content and reject_candidate and reject_candidate(content):
+                print(f"[Visual Quality Gate] Library of Congress candidate is already used; trying next result: {title[:100]}")
+                continue
             if content:
                 print(f"[Archive Visual] Verified Library of Congress public-domain still ({overlap} subject matches): {title[:120]}")
                 return {"source": "Library of Congress", "title": title, "content": content, "rights": rights}
     return None
 
 
-def _internet_archive(queries, query_tokens):
+def _internet_archive(queries, query_tokens, reject_candidate=None):
     for query in queries:
         # Internet Archive's mediatype taxonomy does not use "image" as a
         # reliable top-level type. Search descriptive metadata broadly, then
@@ -374,6 +397,9 @@ def _internet_archive(queries, query_tokens):
                         + quote(filename, safe="/")
                     )
                     content = _download_image(url)
+                    if content and reject_candidate and reject_candidate(content):
+                        print(f"[Visual Quality Gate] Internet Archive candidate is already used; trying next result: {title[:100]}")
+                        continue
                     if content:
                         print(f"[Archive Visual] Verified Internet Archive public-domain still ({overlap} subject matches): {title[:120]}")
                         return {
@@ -387,7 +413,7 @@ def _internet_archive(queries, query_tokens):
     return None
 
 
-def fetch_free_historical_image(query, query_tokens=None):
+def fetch_free_historical_image(query, query_tokens=None, reject_candidate=None):
     """Return a verified, subject-relevant free image, or None."""
     supplied_tokens = set(query_tokens or ())
     # The visual renderer may pass the first words of a long scene prompt;
@@ -400,7 +426,7 @@ def fetch_free_historical_image(query, query_tokens=None):
         return None
     print(f"[Archive Visual] Trying free image sources with {len(queries)} bounded subject queries.")
     for source in (_openverse, _wikimedia, _internet_archive, _library_of_congress):
-        result = source(queries, tokens)
+        result = source(queries, tokens) if reject_candidate is None else source(queries, tokens, reject_candidate=reject_candidate)
         if result:
             return result
     print("[Archive Visual] Openverse, Wikimedia, Internet Archive and Library of Congress exhausted bounded relevant searches.")
