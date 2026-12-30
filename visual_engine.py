@@ -12,6 +12,28 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from huggingface_hub import InferenceClient
 
+import urllib.error
+import urllib.request
+
+
+def probe_hf_token(timeout=5.0):
+    """Return a non-secret HF token health status; never log or expose the token."""
+    token = (os.environ.get("HF_TOKEN") or "").strip()
+    if not token:
+        return "missing_hf_token"
+    request = urllib.request.Request(
+        "https://huggingface.co/api/whoami-v2",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return f"ok_http_{response.status}"
+    except urllib.error.HTTPError as exc:
+        return f"http_{exc.code}"
+    except Exception as exc:
+        return f"error_{type(exc).__name__}"
+
+
 HF_TOKEN = os.environ.get("HF_TOKEN")
 hf_client = InferenceClient(token=HF_TOKEN) if HF_TOKEN else None
 
@@ -251,8 +273,8 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
                         os.remove(raw_vid)
                     if is_valid_video(out_mp4):
                         return out_mp4
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[Visual Diagnostic] Wikimedia B-roll failed: {type(exc).__name__}: {exc}")
     return None
 
 
@@ -280,7 +302,8 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 if is_valid_image(img_path):
                     generated = True
                     break
-            except Exception:
+            except Exception as exc:
+                print(f"[Visual Diagnostic] HF image generation failed: {type(exc).__name__}: {exc}")
                 time.sleep(2)
 
     if not generated:
