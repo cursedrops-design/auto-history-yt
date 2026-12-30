@@ -133,6 +133,9 @@ def _openverse(queries, query_tokens):
             if response.status_code in (401, 403):
                 print(f"[Archive Visual] Openverse unavailable (HTTP {response.status_code}); moving to public archives.")
                 return None
+            if response.status_code in (429, 500, 502, 503, 504):
+                print(f"[Archive Visual] Openverse remains unavailable (HTTP {response.status_code}) after bounded backoff; moving to Wikimedia.")
+                return None
             response.raise_for_status()
             results = response.json().get("results", [])
             print(f"[Archive Visual] Openverse query '{query[:90]}' returned {len(results)} records.")
