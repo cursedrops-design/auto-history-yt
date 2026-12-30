@@ -1,15 +1,30 @@
 {
   "titles": [
     "bundled:ch01_s001_vis.mp4_base.png:39e3a9e1ead090852d68628a81b5e2196544c97b09637253e7c98af50aacacf0",
-    "file:arctic explorations- the second grinnell expedition in search of sir john franklin, 1853, '54, '55 (1856) (14598669377).jpg"
+    "file:arctic explorations- the second grinnell expedition in search of sir john franklin, 1853, '54, '55 (1856) (14598669377).jpg",
+    "john franklin",
+    "file:franklin expedition 1845 - hms terror - erebus.jpg",
+    "file:john franklin expedition crew 1845.jpg",
+    "file:daguerreotypes of the officers of the franklin expedition, 1845 - 02.jpg",
+    "file:daguerreotypes of the officers of the franklin expedition, 1845 - 04.jpg"
   ],
   "sha256": [
     "39e3a9e1ead090852d68628a81b5e2196544c97b09637253e7c98af50aacacf0",
-    "050aa445c82cdbbc3117d23497dfcccd4478f0664e53f06e889ec06b455e815e"
+    "050aa445c82cdbbc3117d23497dfcccd4478f0664e53f06e889ec06b455e815e",
+    "bf507752cb67feb75d80e8b25e40cdb02565e3cfd9a4228df1952060ace1938e",
+    "88cf2a3a90679526e5ebe14bbdd160d7c49be35ae4cb8e0012e928b561114bc9",
+    "e539447764af158c2b8599f2e4ed84fe786fddbb855f982bfd678b928fb1c112",
+    "c29d39442cf4c7ff0da2aaabb34685fb79065f83669c97f58e96e4a1d4a140d1",
+    "fc447ccf28446c56f96dfca93dfba676925961d103fc8fcee90627f5591da157"
   ],
   "phash": [
     "9c34334bc96963ce",
-    "ead0b52fc9629668"
+    "ead0b52fc9629668",
+    "9cd4e39e2cd139a4",
+    "ee81337a854fe413",
+    "af300d0f4d7153cb",
+    "91c82fe54a167e5a",
+    "88743497c3ce1f3c"
   ],
   "video_phash": [
     "9cb53743ca686aca",
@@ -17,6 +32,21 @@
     "9cb53743ca686aca",
     "cadda50de902b56a",
     "cadda50de902b56a",
-    "cadda50de902b56a"
+    "cadda50de902b56a",
+    "9cdcc29e6c90729d",
+    "9cdcc29e6c90729d",
+    "9cdcc29e6c90729d",
+    "ee8135ba036e94e3",
+    "ee8135ba036e94e3",
+    "ee8135ba036e94e3",
+    "c3f1338ab5a95247",
+    "c3f1338ab5a95247",
+    "c3f1338ab5a95247",
+    "b01e0fdb32ba6331",
+    "b01e0fdb32ba6331",
+    "b01e0fdb32ba6331",
+    "ca6c1d2c1a673ec9",
+    "ca6c1d2c1a673ec9",
+    "ca6c1d2c1a673ec9"
   ]
 }
