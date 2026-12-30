@@ -45,7 +45,7 @@ def main():
             ])
             segments.append(muxed)
         concat = temp / "concat.txt"
-        concat.write_text("".join(f"file '{p.as_posix()}'\\n" for p in segments), encoding="utf-8")
+        concat.write_text("".join(f"file '{p.as_posix()}'\n" for p in segments), encoding="utf-8")
         if OUTPUT.exists():
             OUTPUT.unlink()
         run([FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", str(concat), "-c", "copy", str(OUTPUT)])
@@ -63,12 +63,12 @@ def main():
         raise SystemExit(f"Smoke test failed: invalid decoded video proof ({width}x{height}, {frames} frames).")
     size = OUTPUT.stat().st_size
     summary = (
-        "## One-chapter production-renderer smoke test\\n"
-        f"- Result: PASS\\n- Output: output.mp4\\n- Size: {size:,} bytes\\n"
-        f"- Video: {width}x{height} at {fps:.2f} fps\\n"
-        f"- Decoded frame count: **{frames:,}**\\n"
+        "## One-chapter production-renderer smoke test\n"
+        f"- Result: PASS\n- Output: output.mp4\n- Size: {size:,} bytes\n"
+        f"- Video: {width}x{height} at {fps:.2f} fps\n"
+        f"- Decoded frame count: **{frames:,}**\n"
         "- Scope: three chapter visual segments rendered through visual_engine's bundled offline fallback, "
-        "audio-muxed and concatenated. AI-provider/TTS/YouTube OAuth are not exercised by this CI smoke.\\n"
+        "audio-muxed and concatenated. AI-provider/TTS/YouTube OAuth are not exercised by this CI smoke.\n"
     )
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
