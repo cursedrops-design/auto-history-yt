@@ -283,9 +283,8 @@ The example shows the shape only; return all 6 blocks and 18 complete segments.
     # Validate provider output inside the failover loop. A syntactically valid but
     # structurally wrong Gemini object must not prevent the independent Groq fallback.
     providers = [
-        ("Gemini", lambda: call_gemini_json_with_retry(prompt)),
-        ("Groq", lambda: call_groq_json(compact_prompt)),
-        ("Gemini compact retry", lambda: call_gemini_json_with_retry(compact_prompt)),
+        ("Gemini with rate-aware Groq fallback", lambda: call_gemini_json_with_retry(prompt)),
+        ("Groq compact JSON retry", lambda: call_groq_json(compact_prompt)),
     ]
     for provider_name, generate in providers:
         try:
@@ -360,7 +359,18 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
     ch_mp4 = os.path.join(WORK_DIR, f"chapter_{ch_num:02d}.mp4")
 
     print(f"[Chapter {ch_num}/{TOTAL_CHAPTERS}] Generating script & visuals...")
-    script_data = generate_chapter_script(topic, chapter_info, prev_hook, learning_brief)
+    script_cache = os.path.join(WORK_DIR, f"chapter_{ch_num:02d}_script.json")
+    if os.path.exists(script_cache):
+        try:
+            with open(script_cache, "r", encoding="utf-8") as handle:
+                script_data = _validate_chapter_script(json.load(handle))
+            print(f"[Checkpoint] Reusing saved Chapter {ch_num} script.")
+        except Exception as cache_error:
+            print(f"[Checkpoint] Saved Chapter {ch_num} script is invalid; regenerating: {cache_error}")
+            script_data = generate_chapter_script(topic, chapter_info, prev_hook, learning_brief)
+    else:
+        script_data = generate_chapter_script(topic, chapter_info, prev_hook, learning_brief)
+    _atomic_json_write(script_cache, script_data)
     seg_files = []
     last_narration = prev_hook
 
@@ -378,6 +388,10 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
             final_seg = f"{prefix}_merged.mp4"
 
             last_narration = narration
+            if os.path.exists(final_seg) and is_valid_video(final_seg):
+                print(f"[Checkpoint] Reusing completed Chapter {ch_num} segment {seg_counter}.")
+                seg_files.append(final_seg)
+                continue
             await synthesize_emotional_voice(narration, seg.get("emotion", "solemn"), voice_mp3)
             dur = max(3.0, get_audio_duration(voice_mp3) + 0.35)
 
