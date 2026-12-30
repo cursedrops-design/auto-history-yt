@@ -409,7 +409,7 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                 visual_attempts.append(("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
                 visual_attempts.append(("Wikimedia archival video", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
             elif vtype == "AI_MOTION":
-                visual_attempts.append(("AI motion image / parallax", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
+                visual_attempts.append(("Wikimedia image / parallax (no AI video API)", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
                 visual_attempts.append(("Wikimedia archival video", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
             else:
                 visual_attempts.append(("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
