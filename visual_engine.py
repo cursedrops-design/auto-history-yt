@@ -54,11 +54,11 @@ def commons_get(url, **kwargs):
         except (TypeError, ValueError):
             delay = 3 * (2 ** attempt)
         if attempt < 2:
-            delay = min(20.0, max(2.0, delay))
+            delay = min(6.0, max(2.0, delay))
             print(f"[Visual] Wikimedia HTTP {response.status_code}; retrying after {delay:.1f}s (attempt {attempt + 1}/3).")
             time.sleep(delay)
             continue
-        _COMMONS_BLOCKED_UNTIL = time.monotonic() + min(300.0, max(60.0, delay))
+        _COMMONS_BLOCKED_UNTIL = time.monotonic() + min(90.0, max(30.0, delay))
         print(f"[Visual] Wikimedia HTTP {response.status_code}; circuit breaker opened for {int(_COMMONS_BLOCKED_UNTIL - time.monotonic())}s.")
         return response
     return response
