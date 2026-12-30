@@ -610,7 +610,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     # Source queue: Openverse -> Wikimedia Commons -> Internet Archive -> LOC.
     archive_asset = None
     try:
-        archive_asset = fetch_free_historical_image(" ".join(words[:6]), query_tokens)
+        archive_asset = fetch_free_historical_image(" ".join(words[:6]), query_tokens, reject_candidate=lambda content: _is_near_duplicate_image(content, used_assets))
     except Exception as source_error:
         print(f"[Archive Visual] Source queue exhausted with {type(source_error).__name__}; checking local assets.")
     if archive_asset:
