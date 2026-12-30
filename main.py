@@ -490,7 +490,7 @@ def resolve_audio_path(path, allow_missing=False):
         if os.path.isfile(candidate) and os.path.getsize(candidate) > 1000:
             return candidate
     if allow_missing:
-        return path
+        return root + ".mp3" if ext.lower() in {".mp3", ".wav"} else path
     raise FileNotFoundError(f"Audio file is missing or empty (.mp3/.wav checked): {path}")
 
 
@@ -770,6 +770,14 @@ async def main():
             "[Checkpoint] Refusing to load a checkpoint from a different workflow run: "
             f"expected {current_run_id!r}, found {checkpoint_run_id!r}."
         )
+
+    # Migrate checkpoints written by earlier pipeline versions. A saved checkpoint
+    # remains resumable even when the previous run had no visual cache.
+    if checkpoint and not checkpoint.get("checkpoint_saved"):
+        checkpoint["checkpoint_saved"] = True
+        checkpoint["run_succeeded"] = checkpoint_state == "complete"
+        _save_pipeline_checkpoint(checkpoint)
+        print("[Checkpoint] Migrated legacy checkpoint markers; resume state preserved.")
 
     # Completed uploads are terminal. A rerun/recovery must never upload twice.
     if checkpoint_state == "complete":
