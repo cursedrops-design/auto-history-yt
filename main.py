@@ -340,10 +340,9 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                 visual_attempts.append(("Wikimedia B-roll", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
             elif vtype == "AI_MOTION":
                 visual_attempts.append(("AI motion", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
-            visual_attempts.extend([
-                ("2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)),
-                ("procedural scene", lambda: render_guaranteed_procedural_scene(vquery, dur, raw_vid)),
-            ])
+            visual_attempts.append(
+                ("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid))
+            )
 
             for visual_name, render_visual in visual_attempts:
                 try:
@@ -390,19 +389,10 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                     os.remove(tmp)
 
     if not seg_files:
-        fallback_vid = os.path.join(WORK_DIR, f"ch{ch_num:02d}_fallback.mp4")
-        fallback_mp3 = os.path.join(WORK_DIR, f"ch{ch_num:02d}_fallback.mp3")
-        await synthesize_emotional_voice(f"Chapter {ch_num}: {chapter_info['chapter_title']}.", "solemn", fallback_mp3)
-        fdur = get_audio_duration(fallback_mp3) + 0.5
-        render_guaranteed_procedural_scene(chapter_info["chapter_title"], fdur, fallback_vid)
-        fallback_merged = os.path.join(WORK_DIR, f"ch{ch_num:02d}_fmerged.mp4")
-        subprocess.run([
-            "ffmpeg", "-y", "-i", fallback_vid, "-i", fallback_mp3,
-            "-map", "0:v", "-map", "1:a",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-r", "24",
-            "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k", "-t", str(fdur), fallback_merged
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        seg_files.append(fallback_merged)
+        raise RuntimeError(
+            f"Chapter {ch_num} produced no historically grounded visual segments. "
+            "Refusing to publish a generic procedural placeholder."
+        )
 
     list_txt = os.path.join(WORK_DIR, f"ch{ch_num:02d}_list.txt")
     with open(list_txt, "w", encoding="utf-8") as f:
