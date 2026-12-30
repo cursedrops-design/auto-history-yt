@@ -6,7 +6,14 @@
     "file:franklin expedition 1845 - hms terror - erebus.jpg",
     "file:john franklin expedition crew 1845.jpg",
     "file:daguerreotypes of the officers of the franklin expedition, 1845 - 02.jpg",
-    "file:daguerreotypes of the officers of the franklin expedition, 1845 - 04.jpg"
+    "file:daguerreotypes of the officers of the franklin expedition, 1845 - 04.jpg",
+    "pollinations:3179c3d9f379e9386f446b0906034e47d0bce03834a8b3bb54610c43487d1a04",
+    "pollinations:a9e93751700038c7c3da56df20905d8c737dbf7193c85ed2807c8d48fb965390",
+    "pollinations:b2b132fb9ca65e9241df7d5d11e5939aa7006162428657b97da840ba77d83d83",
+    "file:daguerreotypes of the officers of the franklin expedition, 1845 - 03.jpg",
+    "pollinations:d8c10df76625df795c450befd5843f80a1d9e13752c5f137d05ca7f3834e2131",
+    "file:daguerreotypes of the officers of the franklin expedition, 1845 - 06.jpg",
+    "pollinations:be5688a2e869ca72bb615301503c7bc1d9fc6f751ae29cce7e306223be931426"
   ],
   "sha256": [
     "39e3a9e1ead090852d68628a81b5e2196544c97b09637253e7c98af50aacacf0",
@@ -15,7 +22,14 @@
     "88cf2a3a90679526e5ebe14bbdd160d7c49be35ae4cb8e0012e928b561114bc9",
     "e539447764af158c2b8599f2e4ed84fe786fddbb855f982bfd678b928fb1c112",
     "c29d39442cf4c7ff0da2aaabb34685fb79065f83669c97f58e96e4a1d4a140d1",
-    "fc447ccf28446c56f96dfca93dfba676925961d103fc8fcee90627f5591da157"
+    "fc447ccf28446c56f96dfca93dfba676925961d103fc8fcee90627f5591da157",
+    "3179c3d9f379e9386f446b0906034e47d0bce03834a8b3bb54610c43487d1a04",
+    "a9e93751700038c7c3da56df20905d8c737dbf7193c85ed2807c8d48fb965390",
+    "b2b132fb9ca65e9241df7d5d11e5939aa7006162428657b97da840ba77d83d83",
+    "61d6c4df94724ff509ba0cb67da193707fc03af1ad1ac8514e175aae24c93770",
+    "d8c10df76625df795c450befd5843f80a1d9e13752c5f137d05ca7f3834e2131",
+    "887deb9831fcd28b8f552ea45537802586435f385877fd5e499b01c82fbd9067",
+    "be5688a2e869ca72bb615301503c7bc1d9fc6f751ae29cce7e306223be931426"
   ],
   "phash": [
     "9c34334bc96963ce",
@@ -24,7 +38,14 @@
     "ee81337a854fe413",
     "af300d0f4d7153cb",
     "91c82fe54a167e5a",
-    "88743497c3ce1f3c"
+    "88743497c3ce1f3c",
+    "f733544d4a352966",
+    "87c71cbc07f06987",
+    "f0f00f740b0f3dc6",
+    "b8e5c5b2c64a5a1e",
+    "cf70243d1cc738ce",
+    "c1c51692169f3b6e",
+    "d526569552535adc"
   ],
   "video_phash": [
     "9cb53743ca686aca",
@@ -47,6 +68,27 @@
     "b01e0fdb32ba6331",
     "ca6c1d2c1a673ec9",
     "ca6c1d2c1a673ec9",
-    "ca6c1d2c1a673ec9"
+    "ca6c1d2c1a673ec9",
+    "f43bc5495e345943",
+    "f43bc5495e345943",
+    "f43bc5495e345943",
+    "c3c59c9e05f8bd81",
+    "c3c59c9e05f8bd81",
+    "c3c59c9e05f8bd81",
+    "f0b0473c822bfca7",
+    "f0b0473c822bfca7",
+    "f0b0473c822bfca7",
+    "ba4d78cb25926738",
+    "ba4d78cb25926738",
+    "ba4d78cb25926738",
+    "cf70c4398f6318c7",
+    "cf70c4398f6318c7",
+    "cf70c4398f6318c7",
+    "e9cb1b69caa42764",
+    "e9c91b69caa4a764",
+    "e9c91b69caa4a764",
+    "f52255a6571352d6",
+    "f52255a6571352d6",
+    "f52255a6571352d6"
   ]
 }
