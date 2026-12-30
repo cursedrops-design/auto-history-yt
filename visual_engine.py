@@ -599,7 +599,10 @@ def _select_ai_horde_models(model_rows):
             continue
         name = str(row.get("name") or "").strip()
         try:
-            online_workers = int(row.get("count", row.get("workers", 0)) or 0)
+            online_workers = max(
+                int(row.get("count") or 0),
+                int(row.get("workers") or 0),
+            )
         except (TypeError, ValueError):
             online_workers = 0
         if name and online_workers > 0 and any(
@@ -610,13 +613,13 @@ def _select_ai_horde_models(model_rows):
 
 
 def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
-    """Generate a fresh, scene-specific image through the free community AI Horde."""
+    """Generate a fresh scene image through AI Horde with bounded, cancellable queue polling."""
     api_root = "https://aihorde.net/api/v2"
     headers = {
         "apikey": os.environ.get("AI_HORDE_API_KEY", "0000000000"),
-        "Client-Agent": "auto-history-yt:2.0:documentary-visuals",
+        "Client-Agent": "auto-history-yt:2.1:documentary-visuals",
         "Content-Type": "application/json",
-        "User-Agent": "AutoHistoryYT/2.0 (free community AI image generation)",
+        "User-Agent": "AutoHistoryYT/2.1 (free community AI image generation)",
     }
     scene_prompt = (
         "Historically accurate cinematic documentary still, photorealistic reconstruction. "
@@ -630,9 +633,6 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
         "extra limbs, malformed hands, duplicate people, collage, split screen, low resolution"
     )
 
-    # Model names published by Horde vary as workers update backend/build labels.
-    # Match only explicitly approved model families and require an online worker.
-    model_names = _select_ai_horde_models([])
     try:
         model_response = requests.get(
             f"{api_root}/status/models", headers=headers, timeout=(8, 20)
@@ -640,25 +640,36 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
         if not model_response.ok:
             print(
                 f"[AI Horde] Model discovery failed (HTTP {model_response.status_code}); "
-                "will try the archive queue."
+                "archive failover follows."
             )
             return None
         model_rows = model_response.json()
         model_names = _select_ai_horde_models(model_rows)
-        row_count = len(model_rows) if isinstance(model_rows, list) else 0
+        normalized_rows = (
+            model_rows.get("models") or model_rows.get("results") or []
+            if isinstance(model_rows, dict) else model_rows
+        )
+        row_count = len(normalized_rows) if isinstance(normalized_rows, list) else 0
         print(
             f"[AI Horde] Model discovery: {len(model_names)} approved active model(s); "
             f"{row_count} model records received."
         )
     except (requests.RequestException, ValueError, TypeError) as exc:
-        print(f"[AI Horde] Model discovery error ({type(exc).__name__}); will try archive providers.")
+        print(f"[AI Horde] Model discovery error ({type(exc).__name__}); archive failover follows.")
         return None
+
     if not model_names:
         print(
-            "[AI Horde] No online worker for the approved free-license model families "
+            "[AI Horde] No online worker for approved free-license models "
             "(Flux.1-Schnell / Z-Image-Turbo); archive failover follows."
         )
         return None
+
+    try:
+        max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "180"))
+    except (TypeError, ValueError):
+        max_wait = 180
+    max_wait = min(300, max(45, max_wait))
 
     for attempt in range(max(1, int(max_attempts))):
         seed = random.randint(1, 2_000_000_000)
@@ -683,10 +694,11 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             "censor_nsfw": True,
             "trusted_workers": False,
             "slow_workers": False,
+            "models": model_names,
         }
-        if model_names:
-            payload["models"] = model_names
 
+        request_id = None
+        completed = False
         try:
             submitted = None
             for submit_attempt in range(3):
@@ -710,19 +722,18 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                         f"retrying after {delay:.1f}s ({submit_attempt + 1}/3)."
                     )
                     time.sleep(delay)
+
             if submitted is None or submitted.status_code not in (200, 202):
                 status_code = submitted.status_code if submitted is not None else "no-response"
-                print(
-                    f"[AI Horde] Submit failed ({status_code}) after bounded retries; "
-                    "trying archive providers."
-                )
-                continue
-            request_id = submitted.json().get("id")
-            if not request_id:
-                print("[AI Horde] No request ID returned; trying the next visual provider.")
+                print(f"[AI Horde] Submit failed (HTTP {status_code}); trying the next AI attempt.")
                 continue
 
-            deadline = time.monotonic() + 55
+            request_id = submitted.json().get("id")
+            if not request_id:
+                print("[AI Horde] Submit response had no request ID; trying the next AI attempt.")
+                continue
+
+            deadline = time.monotonic() + max_wait
             wait_seconds = 3
             while time.monotonic() < deadline:
                 time.sleep(wait_seconds)
@@ -735,67 +746,84 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     if check.status_code in (404, 429, 500, 502, 503, 504):
                         retry_after = check.headers.get("Retry-After", "")
                         try:
-                            wait_seconds = min(12, max(3, int(float(retry_after)))) if retry_after else min(10, wait_seconds + 2)
+                            wait_seconds = min(12, max(3, int(float(retry_after)))) if retry_after else min(10, wait_seconds + 1)
                         except (TypeError, ValueError):
-                            wait_seconds = min(10, wait_seconds + 2)
+                            wait_seconds = min(10, wait_seconds + 1)
                         continue
-                    print(f"[AI Horde] Queue check failed (HTTP {check.status_code}); moving to next provider.")
+                    print(f"[AI Horde] Queue check failed (HTTP {check.status_code}); abandoning this request.")
                     break
+
                 state = check.json()
-                estimated_wait = state.get("wait_time")
-                try:
-                    if estimated_wait is not None and float(estimated_wait) > 90:
-                        print(f"[AI Horde] Queue estimate is too long ({estimated_wait}s); moving to the next visual provider.")
-                        break
-                except (TypeError, ValueError):
-                    pass
                 if state.get("faulted"):
-                    print("[AI Horde] Community worker faulted this request.")
+                    print(f"[AI Horde] Worker faulted request {request_id}; trying another seed.")
                     break
-                if not state.get("done"):
-                    wait_seconds = min(10, wait_seconds + 1)
+                if state.get("is_possible") is False:
+                    print(
+                        f"[AI Horde] Request {request_id} is currently impossible "
+                        f"({state.get('impossible_reason') or 'no eligible workers'}); trying another seed."
+                    )
+                    break
+                if state.get("done"):
+                    completed = True
+                    break
+                wait_seconds = min(10, wait_seconds + 1)
+
+            if not completed:
+                # Do not leave abandoned jobs consuming community worker capacity.
+                try:
+                    requests.delete(
+                        f"{api_root}/generate/status/{request_id}",
+                        headers=headers,
+                        timeout=(5, 10),
+                    )
+                    print(f"[AI Horde] Cancelled unfinished request {request_id} after bounded wait.")
+                except requests.RequestException:
+                    print(f"[AI Horde] Could not cancel unfinished request {request_id}; it will expire server-side.")
+                continue
+
+            status = requests.get(
+                f"{api_root}/generate/status/{request_id}",
+                headers=headers,
+                timeout=(8, 25),
+            )
+            status.raise_for_status()
+            status_data = status.json()
+            generations = status_data.get("generations") or []
+            for generation in generations:
+                image_ref = generation.get("img")
+                if not isinstance(image_ref, str) or not image_ref:
+                    continue
+                if image_ref.startswith("data:image/") and "," in image_ref:
+                    import base64
+                    content = base64.b64decode(image_ref.split(",", 1)[1])
+                elif image_ref.startswith("https://"):
+                    image_response = requests.get(
+                        image_ref,
+                        headers={"User-Agent": headers["User-Agent"]},
+                        timeout=(8, 25),
+                    )
+                    image_response.raise_for_status()
+                    content = image_response.content
+                else:
                     continue
 
-                status = requests.get(
-                    f"{api_root}/generate/status/{request_id}",
-                    headers=headers,
-                    timeout=(5, 20),
+                if len(content) < 12000 or _is_near_duplicate_image(content, used_assets):
+                    print("[Visual Quality Gate] AI-generated image was invalid or repeated; requesting a new seed.")
+                    continue
+                print(
+                    f"[AI Horde] Fresh AI image generated by "
+                    f"{generation.get('worker_name', 'community worker')} "
+                    f"using {generation.get('model', 'an approved model')}."
                 )
-                status.raise_for_status()
-                generations = status.json().get("generations") or []
-                for generation in generations:
-                    image_ref = generation.get("img")
-                    if not isinstance(image_ref, str) or not image_ref:
-                        continue
-                    if image_ref.startswith("data:image/") and "," in image_ref:
-                        import base64
-                        content = base64.b64decode(image_ref.split(",", 1)[1])
-                    elif image_ref.startswith("https://"):
-                        image_response = requests.get(
-                            image_ref, headers={"User-Agent": headers["User-Agent"]},
-                            timeout=(8, 25),
-                        )
-                        image_response.raise_for_status()
-                        content = image_response.content
-                    else:
-                        continue
+                return content
 
-                    if len(content) < 12000 or _is_near_duplicate_image(content, used_assets):
-                        print("[Visual Quality Gate] AI-generated candidate was invalid or repeated; requesting a fresh seed.")
-                        continue
-                    print(
-                        f"[AI Horde] Fresh AI image generated with community worker "
-                        f"({generation.get('worker_name', 'worker')})."
-                    )
-                    return content
-                break
-
-            print("[AI Horde] Generation timed out or returned no usable image; moving to next provider.")
+            print(f"[AI Horde] Request {request_id} completed without a usable image; trying another seed.")
         except (requests.RequestException, ValueError, TypeError) as exc:
-            print(f"[AI Horde] Provider error ({type(exc).__name__}); moving to next provider.")
+            print(f"[AI Horde] Request failed ({type(exc).__name__}); trying another seed.")
         except Exception as exc:
-            print(f"[AI Horde] Unexpected provider error ({type(exc).__name__}); moving to next provider.")
+            print(f"[AI Horde] Unexpected provider error ({type(exc).__name__}); trying another seed.")
 
+    print("[AI Horde] All bounded generation attempts exhausted; archive providers are next.")
     return None
 
 
