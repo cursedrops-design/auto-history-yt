@@ -384,7 +384,7 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
         "action": "query", "format": "json", "generator": "search",
         "gsrnamespace": 6, "gsrlimit": 4,
         "gsrsearch": f"{search_term} filetype:video",
-        "prop": "imageinfo", "iiprop": "url",
+        "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
     }
     try:
         response = None
@@ -399,9 +399,25 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
             return None
         pages = response.json().get("query", {}).get("pages", {})
         print(f"[Visual] Wikimedia B-roll query '{search_term}' returned {len(pages)} files.")
+        used = _load_used_commons_assets(out_mp4)
+        used_hashes = set(used.get("sha256", []))
+        used_titles = set(used.get("titles", []))
         for page in pages.values():
             info = (page.get("imageinfo") or [{}])[0]
             vid_url = info.get("url", "")
+            title = str(page.get("title") or "")
+            metadata = info.get("extmetadata") or {}
+            license_name = str((metadata.get("LicenseShortName") or {}).get("value") or "")
+            usage_terms = str((metadata.get("UsageTerms") or {}).get("value") or "")
+            rights = (license_name + " " + usage_terms).lower()
+            if not (license_name.lower().startswith("cc0") or any(
+                marker in rights for marker in ("public domain", "no known copyright restrictions", "no known restrictions")
+            )):
+                print("[Visual] Wikimedia video skipped: license is not verified CC0/public domain.")
+                continue
+            if title.strip().lower() in used_titles:
+                print("[Visual Quality Gate] Previously used archival video title rejected.")
+                continue
             if not vid_url.lower().endswith((".webm", ".ogv", ".mp4")):
                 continue
             try:
@@ -411,6 +427,10 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
                     continue
                 r.raise_for_status()
                 if len(r.content) <= 50000:
+                    continue
+                video_digest = hashlib.sha256(r.content).hexdigest()
+                if video_digest in used_hashes:
+                    print("[Visual Quality Gate] Previously used archival video bytes rejected.")
                     continue
                 with open(raw_vid, "wb") as f:
                     f.write(r.content)
@@ -422,6 +442,7 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
                     "-pix_fmt", "yuv420p", "-r", "24", out_mp4
                 ])
                 if is_valid_video(out_mp4):
+                    _remember_commons_asset(out_mp4, title, r.content, source="Wikimedia Commons video")
                     return out_mp4
             except Exception as exc:
                 print(f"[Visual] Skipping Wikimedia B-roll candidate: {type(exc).__name__}: {exc}")
