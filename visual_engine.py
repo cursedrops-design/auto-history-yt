@@ -313,7 +313,7 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
     }
     try:
         response = None
-        for attempt in range(2):
+        for attempt in range(1):
             response = commons_get(url, params=params, headers=headers, timeout=15)
             if response.status_code != 429 and response.status_code < 500:
                 response.raise_for_status()
@@ -415,7 +415,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             "prop": "imageinfo", "iiprop": "url|mime",
         }
         response = None
-        for search_attempt in range(3):
+        for search_attempt in range(1):
             try:
                 response = commons_get(search_url, params=search_params, headers=headers, timeout=20)
                 if response.status_code == 429 or response.status_code >= 500:
@@ -464,7 +464,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 continue
 
             image_response = None
-            for download_attempt in range(3):
+            for download_attempt in range(1):
                 try:
                     image_response = commons_get(image_url, headers=headers, timeout=25)
                     if image_response.status_code == 429 or image_response.status_code >= 500:
