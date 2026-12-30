@@ -7,6 +7,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from googleapiclient.errors import HttpError
 import re
+import unicodedata
 
 CLIENT_ID = os.environ.get("YT_CLIENT_ID")
 CLIENT_SECRET = os.environ.get("YT_CLIENT_SECRET")
@@ -151,6 +152,43 @@ def _clean_text(text, limit):
     return s.strip()[:limit]
 
 
+def _sanitize_youtube_description(value, run_marker=None, byte_limit=5000):
+    """Build a YouTube-safe description within the API's UTF-8 byte limit."""
+    raw = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    raw = unicodedata.normalize("NFC", raw)
+    safe_chars = []
+    for char in raw:
+        category = unicodedata.category(char)
+        if char == "\n":
+            safe_chars.append(char)
+        elif category in ("Cc", "Cs", "Cn") or char in "<>":
+            safe_chars.append(" ")
+        else:
+            safe_chars.append(char)
+    cleaned = "".join(safe_chars)
+    cleaned = re.sub(r"[ \t]+", " ", cleaned)
+    cleaned = re.sub(r" *\n *", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+    marker = f"AUTO_HISTORY_YT_RUN_{run_marker}" if run_marker else ""
+    if marker:
+        cleaned = cleaned.replace(marker, "").rstrip()
+        suffix = "\n\n" + marker
+        budget = max(0, byte_limit - len(suffix.encode("utf-8")))
+    else:
+        suffix = ""
+        budget = byte_limit
+
+    encoded = cleaned.encode("utf-8")[:budget]
+    while True:
+        try:
+            cleaned = encoded.decode("utf-8").rstrip()
+            break
+        except UnicodeDecodeError:
+            encoded = encoded[:-1]
+    return cleaned + suffix
+
+
 def _verify_private_video(youtube, video_id):
     result = youtube.videos().list(part="status", id=video_id).execute()
     items = result.get("items", [])
@@ -169,26 +207,7 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     youtube, analytics = get_youtube_services()
     publish_at = get_best_publish_time_utc(analytics)
     marker = f"AUTO_HISTORY_YT_RUN_{run_marker}" if run_marker else ""
-    # YouTube rejects descriptions containing disallowed control characters.
-    full_description = str(description or "")
-    full_description = full_description.replace("\r\n", "\n").replace("\r", "\n")
-    full_description = "".join(
-        char if (char in "\n\t" or (ord(char) >= 32 and not 127 <= ord(char) <= 159)) else " "
-        for char in full_description
-    )
-    # Keep the upload description plain-text only; angle brackets can make
-    # generated markup/comment fragments invalid to the YouTube API.
-    full_description = full_description.replace("<", " ").replace(">", " ")
-    full_description = re.sub(r"[ \t]+", " ", full_description)
-    full_description = re.sub(r"\n{3,}", "\n\n", full_description).strip()
-
-    if marker and marker not in full_description:
-        available = max(0, 5000 - len(marker) - 2)
-        full_description = full_description[:available].rstrip() + "\n\n" + marker
-    else:
-        full_description = full_description[:5000]
-
-    clean_tags = _sanitize_tags(tags)
+    # Sanitize and byte-limit metadata before opening the upload session.\n    full_description = _sanitize_youtube_description(description, run_marker=run_marker)\n\n    clean_tags = _sanitize_tags(tags)
 
     total_tag_length = sum(len(tag) for tag in clean_tags)
     print(
@@ -235,8 +254,17 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
             status_code = getattr(getattr(exc, "resp", None), "status", None)
             detail = exc.content.decode("utf-8", errors="replace") if getattr(exc, "content", None) else str(exc)
             if status_code and 400 <= int(status_code) < 500 and int(status_code) != 429:
-                if int(status_code) == 400 and body.get("status", {}).get("publishAt"):
-                    print(f"[Upload Fallback] Scheduled request rejected with HTTP 400; retrying once as private without publishAt. Details: {detail}")
+                if int(status_code) == 400 and "invalidDescription" in detail:
+                    raise RuntimeError(
+                        "YouTube rejected the sanitized description (invalidDescription); "
+                        "stopping instead of retrying the same invalid metadata. "
+                        f"Description size: {len(body['snippet'].get('description', '').encode('utf-8'))} UTF-8 bytes. "
+                        f"API details: {detail}"
+                    ) from exc
+                if int(status_code) == 400 and body.get("status", {}).get("publishAt") and (
+                    "invalidPublishAt" in detail or "publishAt" in detail
+                ):
+                    print(f"[Upload Fallback] YouTube rejected publishAt; retrying once as private without scheduling. Details: {detail}")
                     fallback_body = {
                         "snippet": dict(body["snippet"]),
                         "status": {
