@@ -65,7 +65,16 @@ def commons_get(url, **kwargs):
 
 
 def _commons_used_assets_path(out_mp4):
-    return os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "used_commons_visuals.json")
+    # One registry shared by every chapter and documentary run. The workflow
+    # restores/saves this small file through Actions cache; media bytes are
+    # never cached for later reuse.
+    root = os.path.dirname(os.path.abspath(out_mp4))
+    while root != os.path.dirname(root) and os.path.basename(root) not in {"build_cache", "build"}:
+        root = os.path.dirname(root)
+    if os.path.basename(root) not in {"build_cache", "build"}:
+        root = os.path.join(os.getcwd(), "build_cache")
+    os.makedirs(root, exist_ok=True)
+    return os.path.join(root, "used_commons_visuals.json")
 
 
 def _load_used_commons_assets(out_mp4):
@@ -77,13 +86,49 @@ def _load_used_commons_assets(out_mp4):
             return {
                 "titles": list(data.get("titles", [])),
                 "sha256": list(data.get("sha256", [])),
+                "phash": list(data.get("phash", [])),
             }
     except (OSError, json.JSONDecodeError):
         pass
-    return {"titles": [], "sha256": []}
+    return {"titles": [], "sha256": [], "phash": []}
+
+
+def _perceptual_hash(content):
+    """Return a compact DCT perceptual fingerprint for near-duplicate stills."""
+    try:
+        raw = np.frombuffer(content, dtype=np.uint8)
+        image = cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE)
+        if image is None:
+            return ""
+        image = cv2.resize(image, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
+        dct = cv2.dct(image)
+        low = dct[:8, :8].flatten()
+        median = float(np.median(low[1:]))
+        bits = "".join("1" if value > median else "0" for value in low)
+        return f"{int(bits, 2):016x}"
+    except Exception:
+        return ""
+
+
+def _is_near_duplicate_image(content, used_assets, max_distance=6):
+    digest = hashlib.sha256(content).hexdigest()
+    if digest in set(used_assets.get("sha256", [])):
+        return True
+    fingerprint = _perceptual_hash(content)
+    if not fingerprint:
+        return False
+    candidate = int(fingerprint, 16)
+    for previous in used_assets.get("phash", []):
+        try:
+            if (candidate ^ int(previous, 16)).bit_count() <= max_distance:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
 
 
 def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons"):
+    """Persist fingerprints only; never retain media bytes for future reuse."""
     path = _commons_used_assets_path(out_mp4)
     data = _load_used_commons_assets(out_mp4)
     title_key = str(title).strip().lower()
@@ -92,52 +137,22 @@ def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons")
         data["titles"].append(title_key)
     if digest not in data["sha256"]:
         data["sha256"].append(digest)
+    fingerprint = _perceptual_hash(content)
+    if fingerprint and fingerprint not in data["phash"]:
+        data["phash"].append(fingerprint)
+    data["titles"] = data["titles"][-10000:]
+    data["sha256"] = data["sha256"][-10000:]
+    data["phash"] = data["phash"][-10000:]
     temp = path + ".tmp"
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
     os.replace(temp, path)
 
-    # Keep the original, verified subject-matched stills in this run's build
-    # cache so a temporary Commons outage does not force chapter regeneration.
-    pool_dir = os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "verified_historical_image_pool")
-    os.makedirs(pool_dir, exist_ok=True)
-    # Bound the reusable cache: reject unusually large originals and retain
-    # only the newest 80 verified stills to keep Actions cache size controlled.
-    if len(content) > 15 * 1024 * 1024:
-        print("[Visual Cache] Skipping oversized historical still (>15 MB).")
-        return
-    image_path = os.path.join(pool_dir, f"{digest}.img")
-    if not os.path.exists(image_path):
-        temp_image = image_path + ".tmp"
-        with open(temp_image, "wb") as handle:
-            handle.write(content)
-        os.replace(temp_image, image_path)
-    manifest_path = os.path.join(pool_dir, f"{digest}.json")
-    manifest_tmp = manifest_path + ".tmp"
-    with open(manifest_tmp, "w", encoding="utf-8") as handle:
-        json.dump({"title": str(title), "sha256": digest, "source": str(source), "saved_at": time.time()}, handle, ensure_ascii=False)
-    os.replace(manifest_tmp, manifest_path)
 
-    manifests = []
-    for filename in os.listdir(pool_dir):
-        if filename.endswith(".json"):
-            try:
-                with open(os.path.join(pool_dir, filename), "r", encoding="utf-8") as handle:
-                    entry = json.load(handle)
-                manifests.append((float(entry.get("saved_at", 0)), filename, str(entry.get("sha256", ""))))
-            except (OSError, ValueError, TypeError):
-                continue
-    manifests.sort(reverse=True)
-    for _, filename, old_digest in manifests[80:]:
-        for stale_path in (
-            os.path.join(pool_dir, filename),
-            os.path.join(pool_dir, f"{old_digest}.img"),
-        ):
-            try:
-                os.remove(stale_path)
-            except OSError:
-                pass
-
+def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
+    """Legacy compatibility shim: historical media is never reused."""
+    print("[Visual Quality Gate] Cross-scene and cross-video visual reuse is disabled.")
+    return None
 
 def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
     pool_dir = os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "verified_historical_image_pool")
@@ -408,7 +423,7 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
         "action": "query", "format": "json", "generator": "search",
         "gsrnamespace": 6, "gsrlimit": 4,
         "gsrsearch": f"{search_term} filetype:video",
-        "prop": "imageinfo", "iiprop": "url",
+        "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
     }
     try:
         response = None
@@ -423,9 +438,25 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
             return None
         pages = response.json().get("query", {}).get("pages", {})
         print(f"[Visual] Wikimedia B-roll query '{search_term}' returned {len(pages)} files.")
+        used = _load_used_commons_assets(out_mp4)
+        used_hashes = set(used.get("sha256", []))
+        used_titles = set(used.get("titles", []))
         for page in pages.values():
             info = (page.get("imageinfo") or [{}])[0]
             vid_url = info.get("url", "")
+            title = str(page.get("title") or "")
+            metadata = info.get("extmetadata") or {}
+            license_name = str((metadata.get("LicenseShortName") or {}).get("value") or "")
+            usage_terms = str((metadata.get("UsageTerms") or {}).get("value") or "")
+            rights = (license_name + " " + usage_terms).lower()
+            if not (license_name.lower().startswith("cc0") or any(
+                marker in rights for marker in ("public domain", "no known copyright restrictions", "no known restrictions")
+            )):
+                print("[Visual] Wikimedia video skipped: license is not verified CC0/public domain.")
+                continue
+            if title.strip().lower() in used_titles:
+                print("[Visual Quality Gate] Previously used archival video title rejected.")
+                continue
             if not vid_url.lower().endswith((".webm", ".ogv", ".mp4")):
                 continue
             try:
@@ -435,6 +466,10 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
                     continue
                 r.raise_for_status()
                 if len(r.content) <= 50000:
+                    continue
+                video_digest = hashlib.sha256(r.content).hexdigest()
+                if video_digest in used_hashes:
+                    print("[Visual Quality Gate] Previously used archival video bytes rejected.")
                     continue
                 with open(raw_vid, "wb") as f:
                     f.write(r.content)
@@ -446,6 +481,7 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
                     "-pix_fmt", "yuv420p", "-r", "24", out_mp4
                 ])
                 if is_valid_video(out_mp4):
+                    _remember_commons_asset(out_mp4, title, r.content, source="Wikimedia Commons video")
                     return out_mp4
             except Exception as exc:
                 print(f"[Visual] Skipping Wikimedia B-roll candidate: {type(exc).__name__}: {exc}")
@@ -577,8 +613,8 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 image_file.write(content)
             if is_valid_image(img_path):
                 digest = hashlib.sha256(content).hexdigest()
-                if digest in used_hashes:
-                    print("[Visual Quality Gate] Online source returned a previously used image; checking cache/local pack.")
+                if _is_near_duplicate_image(content, used_assets):
+                    print("[Visual Quality Gate] Online source returned an exact or perceptual duplicate; refusing reuse.")
                     os.remove(img_path)
                 else:
                     source_kind = "online_fetched"
@@ -597,21 +633,34 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             archive_asset = None
 
     if not os.path.isfile(img_path):
-        cached_title = _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes)
-        if cached_title:
-            source_kind = "verified_cache"
-            print("[Visual Quality Gate] Reusing a verified, subject-matched cached still.")
-        else:
-            fallback_path = _render_local_fallback_asset(prompt, out_mp4)
-            if not fallback_path:
-                print("[Visual Fallback] Online sources and bundled asset pack unavailable; refusing unrelated visuals.")
-                return None
-            img_path = fallback_path
-            source_kind = "bundled_fallback"
+        # Never substitute an asset used by an earlier scene or documentary.
+        fallback_path = _render_local_fallback_asset(prompt, out_mp4)
+        if not fallback_path:
+            print("[Visual Fallback] No fresh subject-matched visual is available; refusing reused or unrelated media.")
+            return None
+        with open(fallback_path, "rb") as fallback_file:
+            fallback_content = fallback_file.read()
+        fallback_digest = hashlib.sha256(fallback_content).hexdigest()
+        if _is_near_duplicate_image(fallback_content, used_assets):
+            print("[Visual Quality Gate] Bundled fallback is an exact or perceptual duplicate; refusing reuse.")
+            try:
+                os.remove(fallback_path)
+            except OSError:
+                pass
+            return None
+        _remember_commons_asset(
+            out_mp4, f"bundled:{os.path.basename(fallback_path)}:{fallback_digest}",
+            fallback_content, source="Bundled historical illustration",
+        )
+        img_path = fallback_path
+        source_kind = "bundled_fallback"
 
     try:
         total_frames = max(int(round(float(duration_sec) * 24)), 24)
-        motion_variant = sum(str(prompt).encode("utf-8")) % 4
+        motion_seed = hashlib.sha256(
+            str(prompt).encode("utf-8") + hashlib.sha256(open(img_path, "rb").read()).digest()
+        ).digest()
+        motion_variant = int.from_bytes(motion_seed[:4], "big") % 4
         center_x = "iw/2-(iw/zoom/2)"
         center_y = "ih/2-(ih/zoom/2)"
         pan_x = [
