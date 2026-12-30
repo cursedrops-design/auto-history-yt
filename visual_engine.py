@@ -588,8 +588,6 @@ def _render_local_fallback_asset(prompt, out_mp4):
 
 def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=1):
     """Generate a fresh, scene-specific image through the free community AI Horde."""
-    import uuid
-
     api_root = "https://aihorde.net/api/v2"
     headers = {
         "apikey": os.environ.get("AI_HORDE_API_KEY", "0000000000"),
@@ -828,7 +826,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 print(f"[Archive Visual] Could not stage source image: {type(stage_error).__name__}.")
                 archive_asset = None
     
-        if not os.path.isfile(img_path):
+    if not os.path.isfile(img_path):
         # Never substitute an asset used by an earlier scene or documentary.
         fallback_path = _render_local_fallback_asset(prompt, out_mp4)
         if not fallback_path:
