@@ -1,16 +1,22 @@
 {
   "titles": [
-    "bundled:ch01_s001_vis.mp4_base.png:39e3a9e1ead090852d68628a81b5e2196544c97b09637253e7c98af50aacacf0"
+    "bundled:ch01_s001_vis.mp4_base.png:39e3a9e1ead090852d68628a81b5e2196544c97b09637253e7c98af50aacacf0",
+    "file:arctic explorations- the second grinnell expedition in search of sir john franklin, 1853, '54, '55 (1856) (14598669377).jpg"
   ],
   "sha256": [
-    "39e3a9e1ead090852d68628a81b5e2196544c97b09637253e7c98af50aacacf0"
+    "39e3a9e1ead090852d68628a81b5e2196544c97b09637253e7c98af50aacacf0",
+    "050aa445c82cdbbc3117d23497dfcccd4478f0664e53f06e889ec06b455e815e"
   ],
   "phash": [
-    "9c34334bc96963ce"
+    "9c34334bc96963ce",
+    "ead0b52fc9629668"
   ],
   "video_phash": [
     "9cb53743ca686aca",
     "9cb53743ca686aca",
-    "9cb53743ca686aca"
+    "9cb53743ca686aca",
+    "cadda50de902b56a",
+    "cadda50de902b56a",
+    "cadda50de902b56a"
   ]
 }
