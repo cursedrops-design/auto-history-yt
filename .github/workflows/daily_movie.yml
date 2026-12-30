@@ -236,6 +236,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload compact checkpoint for post-upload learning
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: documentary-checkpoint-${{ github.run_id }}
+          path: build_cache/checkpoint.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Save Used Topic History
         if: success()
         shell: bash
