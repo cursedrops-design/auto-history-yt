@@ -27,7 +27,7 @@ _COMMONS_BLOCKED_UNTIL = 0.0
 def commons_get(url, **kwargs):
     global _COMMONS_NEXT_REQUEST_AT, _COMMONS_BLOCKED_UNTIL
     headers = dict(kwargs.pop("headers", {}) or {})
-    headers.setdefault("User-Agent", "GlobalHistoryDocBot/1.3 (documentary media retrieval)")
+    headers.setdefault("User-Agent", "AutoHistoryYT/2.0 (documentary visual retrieval; respectful rate limits)")
     kwargs["headers"] = headers
 
     now = time.monotonic()
@@ -37,22 +37,30 @@ def commons_get(url, **kwargs):
         blocked.url = url
         blocked._content = b"Wikimedia circuit breaker is open"
         blocked.headers["Retry-After"] = str(max(1, int(_COMMONS_BLOCKED_UNTIL - now)))
-        print("[Visual] Wikimedia circuit breaker open; skipping further requests for this cooldown.")
+        print("[Visual] Wikimedia circuit breaker open; using the next source in the queue.")
         return blocked
 
-    wait = _COMMONS_NEXT_REQUEST_AT - time.monotonic()
-    if wait > 0:
-        time.sleep(wait)
-    response = requests.get(url, **kwargs)
-    _COMMONS_NEXT_REQUEST_AT = time.monotonic() + 1.5
-    if response.status_code == 429:
+    for attempt in range(3):
+        wait = _COMMONS_NEXT_REQUEST_AT - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        response = requests.get(url, **kwargs)
+        _COMMONS_NEXT_REQUEST_AT = time.monotonic() + 1.5
+        if response.status_code not in (429, 500, 502, 503, 504):
+            return response
         retry_after = response.headers.get("Retry-After", "")
         try:
-            cooldown = float(retry_after) if retry_after else 120.0
+            delay = float(retry_after) if retry_after else 3 * (2 ** attempt)
         except (TypeError, ValueError):
-            cooldown = 120.0
-        _COMMONS_BLOCKED_UNTIL = time.monotonic() + min(300.0, max(60.0, cooldown))
-        print(f"[Visual] Wikimedia HTTP 429; opening {int(_COMMONS_BLOCKED_UNTIL - time.monotonic())}s circuit breaker.")
+            delay = 3 * (2 ** attempt)
+        if attempt < 2:
+            delay = min(6.0, max(2.0, delay))
+            print(f"[Visual] Wikimedia HTTP {response.status_code}; retrying after {delay:.1f}s (attempt {attempt + 1}/3).")
+            time.sleep(delay)
+            continue
+        _COMMONS_BLOCKED_UNTIL = time.monotonic() + min(90.0, max(30.0, delay))
+        print(f"[Visual] Wikimedia HTTP {response.status_code}; circuit breaker opened for {int(_COMMONS_BLOCKED_UNTIL - time.monotonic())}s.")
+        return response
     return response
 
 
@@ -457,11 +465,86 @@ def is_valid_image(img_path):
     return np.mean(img) > 15.0 and np.std(img) > 10.0
 
 
+def _render_local_fallback_asset(prompt, out_mp4):
+    """Render a bundled, clearly illustrative historical plate when every online source is unavailable."""
+    import shutil
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "historical_fallback")
+    words = set(re.findall(r"[a-z0-9]+", str(prompt or "").lower()))
+    packs = [
+        ({"ship", "ships", "maritime", "ocean", "sea", "voyage", "expedition", "naval", "franklin", "roanoke"}, "maritime_expedition.svg"),
+        ({"city", "cities", "civilization", "civilisation", "ruins", "temple", "empire", "roman", "egypt", "mesopotamia", "bronze", "dynasty", "pyramid"}, "ancient_city.svg"),
+        ({"manuscript", "scroll", "tablet", "code", "writing", "book", "document", "mechanism", "artifact", "artefact"}, "archive_artifact.svg"),
+        ({"battle", "war", "army", "siege", "fortress", "castle", "campaign"}, "historic_fortress.svg"),
+    ]
+    selected = next((filename for terms, filename in packs if words.intersection(terms)), "historic_atlas.svg")
+    source = os.path.join(root, selected)
+    if not os.path.isfile(source):
+        print(f"[Visual Fallback] Bundled asset is missing: {selected}.")
+        return None
+    converter = shutil.which("rsvg-convert")
+    target = f"{out_mp4}_base.png"
+    try:
+        if converter:
+            subprocess.run(
+                [converter, "-w", "2160", "-h", "1215", "-o", target, source],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        else:
+            # Pillow-only raster fallback keeps the repository pack usable on
+            # minimal runners without installing another system renderer.
+            from PIL import Image, ImageDraw
+            image = Image.new("RGB", (2160, 1215), "#26333b")
+            draw = ImageDraw.Draw(image)
+            for y in range(1215):
+                ratio = y / 1215
+                top = (28, 45, 58)
+                bottom = (151, 105, 69)
+                rgb = tuple(int(top[i] * (1 - ratio) + bottom[i] * ratio) for i in range(3))
+                draw.line((0, y, 2160, y), fill=rgb)
+            draw.ellipse((1530, 150, 1770, 390), fill="#e8c78e")
+            if selected == "maritime_expedition.svg":
+                draw.polygon([(0, 720), (2160, 680), (2160, 1215), (0, 1215)], fill="#234653")
+                draw.polygon([(430, 850), (1700, 850), (1510, 1010), (650, 1010)], fill="#49382d")
+                draw.line((1060, 260, 1060, 870), fill="#2b2421", width=24)
+                draw.polygon([(1045, 300), (700, 760), (1045, 760)], fill="#e3d1ad")
+                draw.polygon([(1080, 350), (1450, 760), (1080, 760)], fill="#c6b18d")
+            elif selected == "ancient_city.svg":
+                draw.polygon([(0, 800), (400, 520), (760, 800), (1120, 460), (1510, 800), (1900, 540), (2160, 800), (2160, 1215), (0, 1215)], fill="#4a4037")
+                for x, y, width in ((280, 530, 360), (820, 640, 390), (1390, 590, 420)):
+                    draw.rectangle((x, y, x + width, 1020), fill="#b88a59", outline="#4a3025", width=18)
+                    draw.polygon([(x - 35, y), (x + width // 2, y - 170), (x + width + 35, y)], fill="#b88a59")
+            elif selected == "archive_artifact.svg":
+                draw.rounded_rectangle((650, 150, 1510, 1080), radius=80, fill="#d4b98a", outline="#493628", width=28)
+                for y in (380, 510, 640, 770):
+                    draw.arc((820, y - 70, 1360, y + 70), 0, 180, fill="#60452f", width=18)
+                draw.ellipse((940, 440, 1220, 720), outline="#60452f", width=24)
+                draw.line((1080, 410, 1080, 750), fill="#60452f", width=18)
+            elif selected == "historic_fortress.svg":
+                draw.rectangle((350, 560, 1800, 1030), fill="#806044", outline="#342a25", width=20)
+                for x, y in ((300, 450), (700, 340), (1120, 390), (1530, 470)):
+                    draw.rectangle((x, y, x + 280, 1030), fill="#806044", outline="#342a25", width=18)
+                    draw.polygon([(x - 20, y), (x + 140, y - 180), (x + 300, y)], fill="#806044")
+            else:
+                for x in (250, 700, 1180, 1640):
+                    draw.arc((x, 220, x + 420, 1040), 190, 350, fill="#d7b783", width=10)
+                for y in (280, 480, 680, 880):
+                    draw.line((180, y, 1980, y), fill="#d7b783", width=6)
+            image.save(target, format="PNG")
+        if is_valid_image(target):
+            print(f"[Visual Fallback] Using bundled illustrative reconstruction: {selected}.")
+            return target
+    except Exception as exc:
+        print(f"[Visual Fallback] Could not render {selected}: {type(exc).__name__}: {exc}")
+    try:
+        os.remove(target)
+    except OSError:
+        pass
+    return None
+
+
 def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
-    """Animates a subject-matched Wikimedia historical image with fast FFmpeg camera motion."""
+    """Animate a verified subject-matched image, then a bundled contextual illustration."""
     img_path = f"{out_mp4}_base.png"
-    generated = False
-    # Wikimedia Commons is the only visual source: no hosted image-generation endpoint.
     stop_words = {
         "cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot",
         "photorealistic", "lighting", "dramatic", "detailed", "detail", "camera", "framing",
@@ -476,143 +559,57 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             words.append(word[:32])
         if len(words) >= 8:
             break
-
     query_tokens = {word.lower() for word in words if len(word) > 3}
     used_assets = _load_used_commons_assets(out_mp4)
-    used_titles = set(used_assets.get("titles", []))
     used_hashes = set(used_assets.get("sha256", []))
-    subject_words = words or ["history", "archive"]
-    search_terms = list(dict.fromkeys([
-        " ".join(subject_words),
-        " ".join(subject_words[:5]),
-        " ".join(subject_words[:3]),
-        " ".join(subject_words[:2]),
-    ]))
-    search_url = "https://commons.wikimedia.org/w/api.php"
-    headers = {"User-Agent": "GlobalHistoryDocBot/1.2 (documentary media retrieval)"}
+    source_kind = "none"
 
-    for search_term in search_terms:
-        search_params = {
-            "action": "query", "format": "json", "generator": "search",
-            "gsrnamespace": 6, "gsrlimit": 12,
-            "gsrsearch": f"{search_term} filetype:bitmap",
-            "prop": "imageinfo", "iiprop": "url|mime",
-        }
-        response = None
+    # Source queue: Openverse -> Wikimedia Commons -> Internet Archive -> LOC.
+    archive_asset = None
+    try:
+        archive_asset = fetch_free_historical_image(" ".join(words[:6]), query_tokens)
+    except Exception as source_error:
+        print(f"[Archive Visual] Source queue exhausted with {type(source_error).__name__}; checking local assets.")
+    if archive_asset:
+        content = archive_asset.get("content", b"")
         try:
-            response = commons_get(search_url, params=search_params, headers=headers, timeout=20)
-            response.raise_for_status()
-        except requests.RequestException as search_error:
-            print(f"[Visual] Wikimedia search failed after rate-aware retries: {type(search_error).__name__}: {search_error}")
-            response = None
-
-        if response is None:
-            continue
-        pages = list(response.json().get("query", {}).get("pages", {}).values())
-        print(f"[Visual] Wikimedia image search '{search_term[:90]}' returned {len(pages)} files.")
-
-        # Search ranking alone is not enough: require at least one meaningful
-        # subject-token match in the Commons filename/title before downloading.
-        def relevance(page):
-            title_tokens = set(re.findall(r"[a-z0-9]+", str(page.get("title", "")).lower()))
-            return len(query_tokens.intersection(title_tokens))
-
-        pages.sort(key=relevance, reverse=True)
-        for page in pages:
-            title = str(page.get("title", "untitled"))
-            if title.strip().lower() in used_titles:
-                print(f"[Visual Quality Gate] Skipping already-used Commons file: {title[:120]}")
-                continue
-            if query_tokens and relevance(page) < 1:
-                print(f"[Visual Quality Gate] Skipping weak Commons title match: {title[:120]}")
-                continue
-            info = (page.get("imageinfo") or [{}])[0]
-            mime, image_url = info.get("mime", ""), info.get("url", "")
-            if mime not in ("image/jpeg", "image/png", "image/webp") or not image_url:
-                continue
-
-            image_response = None
-            try:
-                image_response = commons_get(image_url, headers=headers, timeout=25)
-                image_response.raise_for_status()
-            except requests.RequestException as download_error:
-                print(f"[Visual] Skipping unavailable Wikimedia file after rate-aware retries: {type(download_error).__name__}.")
-                image_response = None
-
-            if image_response is None or len(image_response.content) < 12000:
-                continue
-            digest = hashlib.sha256(image_response.content).hexdigest()
-            if digest in used_hashes:
-                print(f"[Visual Quality Gate] Skipping duplicate Commons image bytes: {title[:120]}")
-                continue
             with open(img_path, "wb") as image_file:
-                image_file.write(image_response.content)
+                image_file.write(content)
             if is_valid_image(img_path):
-                generated = True
-                _remember_commons_asset(out_mp4, title, image_response.content)
-                used_titles.add(title.strip().lower())
-                used_hashes.add(digest)
-                print(f"[Visual] Using unique subject-matched Wikimedia Commons image ({relevance(page)} title-token matches): {title[:140]}")
-                break
-        if generated:
-            break
-
-    if not generated:
-        if os.path.exists(img_path):
-            os.remove(img_path)
-
-        # Try independent, free public-domain archives before reusing an older
-        # cached still. Both sources are keyless and have bounded request counts.
-        archive_query = " ".join(subject_words[:6])
-        print(f"[Archive Visual] Commons yielded no usable still; starting independent archive fallback for: {archive_query[:120]}")
-        try:
-            archive_asset = fetch_free_historical_image(archive_query, query_tokens)
-        except Exception as archive_error:
-            # Archive failures must never prevent the validated cache fallback.
-            print(f"[Archive Visual] Unexpected archive fallback error: {type(archive_error).__name__}; checking verified cache next.")
-            archive_asset = None
-        if archive_asset:
-            archive_bytes = archive_asset.get("content", b"")
-            try:
-                with open(img_path, "wb") as image_file:
-                    image_file.write(archive_bytes)
-                if is_valid_image(img_path):
-                    generated = True
+                digest = hashlib.sha256(content).hexdigest()
+                if digest in used_hashes:
+                    print("[Visual Quality Gate] Online source returned a previously used image; checking cache/local pack.")
+                    os.remove(img_path)
+                else:
+                    source_kind = "online_fetched"
                     _remember_commons_asset(
-                        out_mp4,
-                        archive_asset.get("title") or archive_query,
-                        archive_bytes,
-                        source=archive_asset.get("source") or "Public archive",
+                        out_mp4, archive_asset.get("title") or "Historical archive image",
+                        content, source=archive_asset.get("source") or "Public archive",
                     )
                     print(
-                        "[Visual] Using verified free public-domain archive image: "
-                        f"{archive_asset.get('source')} — {str(archive_asset.get('title', ''))[:120]}"
+                        f"[Visual] Using rights-verified {archive_asset.get('source')} image: "
+                        f"{str(archive_asset.get('title', ''))[:120]}"
                     )
-                else:
-                    print("[Archive Visual] Archive candidate failed image validation; checking verified cache next.")
-                    try:
-                        os.remove(img_path)
-                    except OSError:
-                        pass
-            except OSError as archive_write_error:
-                print(f"[Archive Visual] Could not stage archive image: {type(archive_write_error).__name__}; checking verified cache next.")
-                archive_asset = None
+            else:
+                os.remove(img_path)
+        except OSError as stage_error:
+            print(f"[Archive Visual] Could not stage source image: {type(stage_error).__name__}.")
+            archive_asset = None
 
-        if not generated:
-            cached_title = None
-        if not generated:
-            cached_title = _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes)
-        if not generated and cached_title:
-            generated = True
-            print("[Visual Quality Gate] Cached still passed subject-title relevance and image validation.")
-        elif not generated:
-            print("[Visual Quality Gate] No relevant verified public-domain archive or cached image was available; refusing abstract placeholder visuals.")
-            return None
+    if not os.path.isfile(img_path):
+        cached_title = _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes)
+        if cached_title:
+            source_kind = "verified_cache"
+            print("[Visual Quality Gate] Reusing a verified, subject-matched cached still.")
+        else:
+            fallback_path = _render_local_fallback_asset(prompt, out_mp4)
+            if not fallback_path:
+                print("[Visual Fallback] Online sources and bundled asset pack unavailable; refusing unrelated visuals.")
+                return None
+            img_path = fallback_path
+            source_kind = "bundled_fallback"
 
     try:
-        # Render camera motion in FFmpeg instead of drawing every frame in Python.
-        # The source remains a real, subject-matched Wikimedia image; no abstract
-        # particles or synthetic overlays are added over historical material.
         total_frames = max(int(round(float(duration_sec) * 24)), 24)
         motion_variant = sum(str(prompt).encode("utf-8")) % 4
         center_x = "iw/2-(iw/zoom/2)"
@@ -624,19 +621,14 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             center_x,
         ][motion_variant]
         pan_y = [
-            center_y,
-            center_y,
-            center_y,
+            center_y, center_y, center_y,
             f"(ih-ih/zoom)*on/{total_frames}",
         ][motion_variant]
-
         run_cmd([
-            "ffmpeg", "-y",
-            "-loop", "1", "-framerate", "24", "-i", img_path,
+            "ffmpeg", "-y", "-loop", "1", "-framerate", "24", "-i", img_path,
             "-t", str(max(float(duration_sec), 0.1)),
             "-vf",
-            "scale=2160:1215:force_original_aspect_ratio=increase,"
-            "crop=1920:1080,"
+            "scale=2160:1215:force_original_aspect_ratio=increase,crop=1920:1080,"
             f"zoompan=z='min(zoom+0.0001,1.12)':x='{pan_x}':y='{pan_y}':"
             "d=1:s=1920x1080:fps=24",
             "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
@@ -645,14 +637,24 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         if os.path.exists(img_path):
             os.remove(img_path)
         if is_valid_video(out_mp4):
-            print(f"[Visual] Historical still rendered with FFmpeg camera motion (variant {motion_variant + 1}/4).")
+            try:
+                capture = cv2.VideoCapture(out_mp4)
+                output_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+                capture.release()
+            except Exception:
+                output_frames = 0
+            fallback_frames = output_frames if source_kind in {"verified_cache", "bundled_fallback"} else 0
+            fetched = source_kind == "online_fetched"
+            print(
+                f"[Visual Proof] fetched={str(fetched).lower()} "
+                f"fallback_frames={fallback_frames} output_frames={output_frames} source={source_kind}."
+            )
+            print(f"[Visual] Subject-matched still rendered with FFmpeg camera motion (variant {motion_variant + 1}/4).")
             return out_mp4
     except Exception as render_error:
-        print(f"[Visual Diagnostic] FFmpeg historical-image motion failed: {type(render_error).__name__}: {render_error}")
+        print(f"[Visual Diagnostic] FFmpeg image motion failed: {type(render_error).__name__}: {render_error}")
         if os.path.exists(img_path):
             os.remove(img_path)
-
-    print("[Visual Quality Gate] Historical image animation failed; no generic placeholder will be rendered.")
     return None
 
 

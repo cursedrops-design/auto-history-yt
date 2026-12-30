@@ -139,6 +139,9 @@ jobs:
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
           RECOVERY_SOURCE_RUN_ID: ${{ github.event.inputs.recovery_run_id || '0' }}
+          ANALYTICS_TIMEZONE: Asia/Kolkata
+          PUBLISH_TIMEZONE: Asia/Kolkata
+          PUBLISH_HOUR_LOCAL: '19'
         shell: bash
         run: |
           for attempt in 1 2 3; do
@@ -193,12 +196,17 @@ jobs:
           fi
           python - <<'PY'
           import json
+          import os
           from pathlib import Path
           checkpoint = json.loads(Path("build_cache/checkpoint.json").read_text(encoding="utf-8"))
           run_marker = str(checkpoint.get("run_marker") or "")
           if not run_marker:
               raise SystemExit("Checkpoint has no run_marker.")
-          print(f"[Checkpoint] Saved state={checkpoint.get('state')} source_run={run_marker}")
+          if not checkpoint.get("checkpoint_saved"):
+              raise SystemExit("Checkpoint file exists but checkpoint_saved is not true.")
+          succeeded = bool(checkpoint.get("run_succeeded"))
+          print(f"[Checkpoint] checkpoint_saved=true state={checkpoint.get('state')} source_run={run_marker}")
+          print(f"[Run Status] run_succeeded={str(succeeded).lower()}")
           movie = Path("final_documentary_movie.mp4")
           if movie.exists():
               if movie.stat().st_size == 0:
@@ -207,7 +215,14 @@ jobs:
           elif "${{ job.status }}" == "success":
               raise SystemExit("Pipeline reported success but final MP4 is missing.")
           else:
-              print("[Recovery] No final MP4 yet; checkpoint retained for recovery.")
+              print("[Recovery] No final MP4 yet; saved checkpoint remains independently resumable.")
+          if "${{ job.status }}" == "success" and not succeeded:
+              raise SystemExit("Workflow reported success but run_succeeded is not true.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("## Documentary checkpoint proof\\n")
+              summary.write(f"- checkpoint_saved: {str(bool(checkpoint.get('checkpoint_saved'))).lower()}\\n")
+              summary.write(f"- run_succeeded: {str(succeeded).lower()}\\n")
+              summary.write(f"- state: {checkpoint.get('state')}\\n")
           PY
 
       - name: Upload Documentary Preview and Checkpoint Artifact
@@ -221,11 +236,58 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Save Topic and Learning History
+      - name: Upload compact checkpoint for post-upload learning
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: documentary-checkpoint-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: build_cache/checkpoint.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Save Used Topic History
         if: success()
         shell: bash
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add used_topics.json learning_history.json
+          git add used_topics.json
           git diff --quiet && git diff --staged --quiet || (git commit -m "Update documentary learning history" && git push)
+
+  post-upload-learning:
+    needs: produce-and-schedule
+    if: ${{ needs['produce-and-schedule'].result == 'success' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      - name: Download compact production checkpoint artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: documentary-checkpoint-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: build_cache
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Analytics client dependencies
+        run: python -m pip install google-api-python-client google-auth google-auth-oauthlib
+      - name: Refresh Analytics after successful upload
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          ANALYTICS_TIMEZONE: Asia/Kolkata
+        run: python post_upload_learning.py
+      - name: Save refreshed learning history
+        if: success()
+        shell: bash
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add learning_history.json
+          git diff --cached --quiet || (git commit -m "Refresh post-upload documentary analytics" && git push)

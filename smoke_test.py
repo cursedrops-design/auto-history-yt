@@ -1,0 +1,87 @@
+"""One-chapter visual/audio smoke test through the production visual renderer."""
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+import cv2
+import imageio_ffmpeg
+import visual_engine
+
+ROOT = Path(__file__).resolve().parent
+OUTPUT = ROOT / "output.mp4"
+FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def run(command):
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+def main():
+    # Force offline mode so this proof specifically exercises the bundled
+    # repository fallback rather than depending on archive uptime or API keys.
+    visual_engine.fetch_free_historical_image = lambda *args, **kwargs: None
+    visual_engine.run_cmd = lambda command: run([FFMPEG if command[0] == "ffmpeg" else command[0], *command[1:]])
+    scenes = [
+        ("Antikythera mechanism artifact", "archive_artifact"),
+        ("Bronze age ancient city ruins", "ancient_city"),
+        ("Sea peoples maritime expedition", "maritime_expedition"),
+    ]
+    with tempfile.TemporaryDirectory(prefix="history-smoke-") as temp_dir:
+        temp = Path(temp_dir)
+        # Missing coordinates must skip map rendering cleanly; the chapter's
+        # following visual path is then supplied by the bundled fallback pack.
+        missing_map = visual_engine.render_map_animation([], 2.5, str(temp / "missing_map.mp4"))
+        if missing_map is not None:
+            raise SystemExit("MAP renderer unexpectedly invented a route without verified coordinates.")
+        print("[Map Fallback] Missing route coordinates skipped safely; historical visual fallback follows.")
+        segments = []
+        for index, (prompt, label) in enumerate(scenes, start=1):
+            visual = temp / f"visual_{index}.mp4"
+            muxed = temp / f"segment_{index}.mp4"
+            rendered = visual_engine.generate_25d_parallax_vfx(prompt, 2.5, str(visual))
+            if not rendered or not visual_engine.is_valid_video(rendered):
+                raise SystemExit(f"Production visual renderer failed local fallback scene: {label}")
+            run([
+                FFMPEG, "-y", "-i", str(visual),
+                "-f", "lavfi", "-i", f"sine=frequency={390 + index * 70}:sample_rate=44100",
+                "-t", "2.5", "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-shortest", str(muxed),
+            ])
+            segments.append(muxed)
+        concat = temp / "concat.txt"
+        concat.write_text("".join(f"file '{p.as_posix()}'\n" for p in segments), encoding="utf-8")
+        if OUTPUT.exists():
+            OUTPUT.unlink()
+        run([FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", str(concat), "-c", "copy", str(OUTPUT)])
+
+    if not OUTPUT.is_file() or OUTPUT.stat().st_size <= 0:
+        raise SystemExit("Smoke test failed: output.mp4 is missing or empty.")
+    capture = cv2.VideoCapture(str(OUTPUT))
+    frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+    width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    fps = capture.get(cv2.CAP_PROP_FPS)
+    decoded, first_frame = capture.read()
+    capture.release()
+    if not decoded or first_frame is None or frames <= 0 or (width, height) != (1920, 1080):
+        raise SystemExit(f"Smoke test failed: invalid decoded video proof ({width}x{height}, {frames} frames).")
+    size = OUTPUT.stat().st_size
+    summary = (
+        "## One-chapter production-renderer smoke test\n"
+        f"- Result: PASS\n- Output: output.mp4\n- Size: {size:,} bytes\n"
+        f"- Video: {width}x{height} at {fps:.2f} fps\n"
+        f"- Decoded frame count: **{frames:,}**\n"
+        "- Scope: three chapter visual segments rendered through visual_engine's bundled offline fallback, "
+        "audio-muxed and concatenated. AI-provider/TTS/YouTube OAuth are not exercised by this CI smoke.\n"
+    )
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.write(summary)
+    print(summary)
+
+
+if __name__ == "__main__":
+    main()

@@ -14,8 +14,9 @@ from visual_engine import (
     render_guaranteed_procedural_scene,
     is_valid_video,
 )
-from youtube_manager import upload_and_schedule_movie, get_recent_video_performance
-from learning_engine import load_learning_history, build_learning_brief, append_learning_run
+from youtube_manager import upload_and_schedule_movie
+from learning_engine import load_learning_history, build_learning_brief
+from media_paths import resolve_audio_path
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -480,6 +481,7 @@ async def synthesize_emotional_voice(text, emotion, out_mp3):
 
 
 def get_audio_duration(path):
+    path = resolve_audio_path(path)
     res = subprocess.check_output([
         "ffprobe", "-v", "error", "-show_entries", "format=duration",
         "-of", "default=noprint_wrappers=1:nokey=1", path
@@ -518,10 +520,10 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
     voice_semaphore = asyncio.Semaphore(3)
 
     async def prepare_voice_track(narration_text, emotion, voice_path):
-        if os.path.exists(voice_path) and os.path.getsize(voice_path) > 1000:
+        if os.path.isfile(resolve_audio_path(voice_path, allow_missing=True)) and os.path.getsize(resolve_audio_path(voice_path, allow_missing=True)) > 1000:
             return
         async with voice_semaphore:
-            if not os.path.exists(voice_path) or os.path.getsize(voice_path) <= 1000:
+            if not os.path.isfile(resolve_audio_path(voice_path, allow_missing=True)) or os.path.getsize(resolve_audio_path(voice_path, allow_missing=True)) <= 1000:
                 await synthesize_emotional_voice(narration_text, emotion, voice_path)
 
     voice_tasks = []
@@ -533,7 +535,7 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                 continue
             preflight_counter += 1
             prefix = os.path.join(WORK_DIR, f"ch{ch_num:02d}_s{preflight_counter:03d}")
-            voice_path = f"{prefix}_voice.mp3"
+            voice_path = resolve_audio_path(f"{prefix}_voice.mp3", allow_missing=True)
             merged_path = f"{prefix}_merged.mp4"
             if os.path.exists(merged_path) and is_valid_video(merged_path):
                 completed_segments.add(preflight_counter)
@@ -563,7 +565,7 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
 
             seg_counter += 1
             prefix = os.path.join(WORK_DIR, f"ch{ch_num:02d}_s{seg_counter:03d}")
-            voice_mp3 = f"{prefix}_voice.mp3"
+            voice_mp3 = resolve_audio_path(f"{prefix}_voice.mp3", allow_missing=True)
             raw_vid = f"{prefix}_vis.mp4"
             final_seg = f"{prefix}_merged.mp4"
 
@@ -572,8 +574,9 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                 print(f"[Checkpoint] Reusing completed Chapter {ch_num} segment {seg_counter}.")
                 seg_files.append(final_seg)
                 continue
-            if not os.path.exists(voice_mp3) or os.path.getsize(voice_mp3) <= 1000:
+            if not os.path.isfile(resolve_audio_path(voice_mp3, allow_missing=True)) or os.path.getsize(resolve_audio_path(voice_mp3, allow_missing=True)) <= 1000:
                 await synthesize_emotional_voice(narration, seg.get("emotion", "solemn"), voice_mp3)
+            voice_mp3 = resolve_audio_path(voice_mp3)
             dur = max(3.0, get_audio_duration(voice_mp3) + 0.35)
 
             vtype = seg.get("visual_type", "VFX_SCENE")
@@ -619,7 +622,7 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                 )
 
             # Standardized 24fps 1080p video + 44.1kHz stereo AAC audio (NO CAPTIONS) for safe concatenation
-            sfx_file = "assets/sfx_map.mp3" if vtype == "MAP" else "assets/sfx_whoosh.mp3"
+            sfx_file = resolve_audio_path("assets/sfx_map.mp3" if vtype == "MAP" else "assets/sfx_whoosh.mp3", allow_missing=True)
             if os.path.exists(sfx_file) and os.path.getsize(sfx_file) > 1000:
                 subprocess.run([
                     "ffmpeg", "-y", "-i", vid_ready, "-i", voice_mp3, "-i", sfx_file,
@@ -660,7 +663,7 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-c", "copy", raw_ch_mp4
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    bgm_file = "assets/bgm_dark.mp3" if ch_num % 2 == 1 else "assets/bgm_mystery.mp3"
+    bgm_file = resolve_audio_path("assets/bgm_dark.mp3" if ch_num % 2 == 1 else "assets/bgm_mystery.mp3", allow_missing=True)
     if os.path.exists(bgm_file) and os.path.getsize(bgm_file) > 5000:
         subprocess.run([
             "ffmpeg", "-y", "-i", raw_ch_mp4, "-stream_loop", "-1", "-i", bgm_file,
@@ -702,6 +705,8 @@ def _load_pipeline_checkpoint():
 
 
 def _save_pipeline_checkpoint(checkpoint):
+    checkpoint["checkpoint_saved"] = True
+    checkpoint["run_succeeded"] = checkpoint.get("state") == "complete"
     _atomic_json_write(os.path.join(WORK_DIR, "checkpoint.json"), checkpoint)
 
 
@@ -752,6 +757,14 @@ async def main():
             f"expected {current_run_id!r}, found {checkpoint_run_id!r}."
         )
 
+    # Migrate checkpoints written by earlier pipeline versions. A saved checkpoint
+    # remains resumable even when the previous run had no visual cache.
+    if checkpoint and not checkpoint.get("checkpoint_saved"):
+        checkpoint["checkpoint_saved"] = True
+        checkpoint["run_succeeded"] = checkpoint_state == "complete"
+        _save_pipeline_checkpoint(checkpoint)
+        print("[Checkpoint] Migrated legacy checkpoint markers; resume state preserved.")
+
     # Completed uploads are terminal. A rerun/recovery must never upload twice.
     if checkpoint_state == "complete":
         if not checkpoint.get("video_id"):
@@ -767,8 +780,9 @@ async def main():
     )
     used_topics = load_used_topics()
     learning_history = load_learning_history()
-    performance = get_recent_video_performance()
-    learning_brief = build_learning_brief(performance, learning_history)
+    # Core rendering consumes only the last saved learning snapshot. Live Analytics
+    # refresh runs in a separate post-upload workflow job so API outages cannot block video creation.
+    learning_brief = build_learning_brief({"videos": []}, learning_history)
     print("[Learning] Previous-video performance analysis prepared for the next documentary.")
 
     blueprint = checkpoint.get("blueprint")
@@ -779,6 +793,8 @@ async def main():
         blueprint = _validate_blueprint(generate_movie_blueprint(used_topics, learning_brief))
         checkpoint = {
             "state": "building",
+            "checkpoint_saved": True,
+            "run_succeeded": False,
             "run_marker": run_marker,
             "blueprint": blueprint,
             "chapters": {},
@@ -915,17 +931,8 @@ async def main():
     _save_pipeline_checkpoint(checkpoint)
 
     save_used_topic(topic)
-    append_learning_run(
-        learning_history,
-        performance,
-        {
-            "video_id": video_id,
-            "topic": topic,
-            "title": blueprint["youtube_title"],
-            "chapter_count": len(blueprint["chapters"]),
-        },
-    )
     checkpoint["state"] = "complete"
+    checkpoint["run_succeeded"] = True
     _save_pipeline_checkpoint(checkpoint)
     print(f"[Success] YouTube video {video_id} verified and scheduled.")
     print("=== Daily Movie Pipeline Complete! ===")
