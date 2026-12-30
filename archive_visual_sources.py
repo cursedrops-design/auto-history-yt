@@ -205,7 +205,7 @@ def _wikimedia(queries, query_tokens, reject_candidate=None):
                     "action": "query", "format": "json", "generator": "search",
                     "gsrnamespace": 6, "gsrlimit": 20,
                     "gsrsearch": f"{query} filetype:bitmap",
-                    "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
+                    "prop": "imageinfo", "iiprop": "url|mime|extmetadata", "iiurlwidth": 1920,
                 },
                 headers=HEADERS, timeout=SEARCH_TIMEOUT,
             )
