@@ -564,28 +564,39 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         # Try independent, free public-domain archives before reusing an older
         # cached still. Both sources are keyless and have bounded request counts.
         archive_query = " ".join(subject_words[:6])
-        archive_asset = fetch_free_historical_image(archive_query, query_tokens)
+        print(f"[Archive Visual] Commons yielded no usable still; starting independent archive fallback for: {archive_query[:120]}")
+        try:
+            archive_asset = fetch_free_historical_image(archive_query, query_tokens)
+        except Exception as archive_error:
+            # Archive failures must never prevent the validated cache fallback.
+            print(f"[Archive Visual] Unexpected archive fallback error: {type(archive_error).__name__}; checking verified cache next.")
+            archive_asset = None
         if archive_asset:
             archive_bytes = archive_asset.get("content", b"")
-            with open(img_path, "wb") as image_file:
-                image_file.write(archive_bytes)
-            if is_valid_image(img_path):
-                generated = True
-                _remember_commons_asset(
-                    out_mp4,
-                    archive_asset.get("title") or archive_query,
-                    archive_bytes,
-                    source=archive_asset.get("source") or "Public archive",
-                )
-                print(
-                    "[Visual] Using verified free public-domain archive image: "
-                    f"{archive_asset.get('source')} — {str(archive_asset.get('title', ''))[:120]}"
-                )
-            else:
-                try:
-                    os.remove(img_path)
-                except OSError:
-                    pass
+            try:
+                with open(img_path, "wb") as image_file:
+                    image_file.write(archive_bytes)
+                if is_valid_image(img_path):
+                    generated = True
+                    _remember_commons_asset(
+                        out_mp4,
+                        archive_asset.get("title") or archive_query,
+                        archive_bytes,
+                        source=archive_asset.get("source") or "Public archive",
+                    )
+                    print(
+                        "[Visual] Using verified free public-domain archive image: "
+                        f"{archive_asset.get('source')} — {str(archive_asset.get('title', ''))[:120]}"
+                    )
+                else:
+                    print("[Archive Visual] Archive candidate failed image validation; checking verified cache next.")
+                    try:
+                        os.remove(img_path)
+                    except OSError:
+                        pass
+            except OSError as archive_write_error:
+                print(f"[Archive Visual] Could not stage archive image: {type(archive_write_error).__name__}; checking verified cache next.")
+                archive_asset = None
 
         if not generated:
             cached_title = None
