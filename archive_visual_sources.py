@@ -32,7 +32,6 @@ def _public_domain(text):
         "no known restrictions",
         "creativecommons.org/publicdomain",
         "creativecommons.org/licenses/publicdomain",
-        "creativecommons.org/licenses/by/4.0",
     ))
 
 
@@ -142,7 +141,7 @@ def _internet_archive(query, query_tokens):
             )
             meta_response.raise_for_status()
             metadata = meta_response.json().get("metadata", {})
-            license_text = " ".join(str(metadata.get(k) or "") for k in ("licenseurl", "rights", "description"))
+            license_text = " ".join(str(metadata.get(k) or "") for k in ("licenseurl", "rights"))
             if not _public_domain(license_text):
                 continue
             files = meta_response.json().get("files", [])
