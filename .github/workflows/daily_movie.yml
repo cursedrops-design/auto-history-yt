@@ -169,7 +169,7 @@ jobs:
         run: |
           mkdir -p build_cache
           if [ ! -s build_cache/used_commons_visuals.json ]; then
-            printf '{"titles":[],"sha256":[]}' > build_cache/used_commons_visuals.json
+            printf '{"titles":[],"sha256":[],"phash":[],"video_phash":[]}' > build_cache/used_commons_visuals.json
           fi
 
       - name: Save Global Used-Visual Fingerprint Registry
@@ -248,14 +248,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Save Used Topic History
+      - name: Save Used Topic and Permanent Visual History
         if: success()
         shell: bash
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           git add used_topics.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update documentary learning history" && git push)
+          git add -f build_cache/used_commons_visuals.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update documentary topic and visual reuse history" && git push)
 
   post-upload-learning:
     needs: produce-and-schedule
