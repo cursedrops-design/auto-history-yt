@@ -586,7 +586,7 @@ def _render_local_fallback_asset(prompt, out_mp4):
 
 
 
-def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
+def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=1):
     """Generate a fresh, scene-specific image through the free community AI Horde."""
     import uuid
 
@@ -678,7 +678,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 print("[AI Horde] No request ID returned; trying the next visual provider.")
                 continue
 
-            deadline = time.monotonic() + 150
+            deadline = time.monotonic() + 55
             wait_seconds = 3
             while time.monotonic() < deadline:
                 time.sleep(wait_seconds)
@@ -693,6 +693,13 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                         continue
                     break
                 state = check.json()
+                estimated_wait = state.get("wait_time")
+                try:
+                    if estimated_wait is not None and float(estimated_wait) > 90:
+                        print(f"[AI Horde] Queue estimate is too long ({estimated_wait}s); moving to the next visual provider.")
+                        break
+                except (TypeError, ValueError):
+                    pass
                 if state.get("faulted"):
                     print("[AI Horde] Community worker faulted this request.")
                     break
