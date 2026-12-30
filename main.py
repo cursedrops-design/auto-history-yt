@@ -372,7 +372,8 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
             if vtype == "MAP":
                 visual_attempts.append(("map", lambda: render_map_animation(seg.get("route_points", []), dur, raw_vid)))
             elif vtype == "BROLL":
-                visual_attempts.append(("Wikimedia B-roll", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
+                visual_attempts.append(("Pollinations image / 2.5D motion", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+                visual_attempts.append(("Wikimedia B-roll fallback", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
             elif vtype == "AI_MOTION":
                 visual_attempts.append(("AI motion", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
             visual_attempts.append(
@@ -396,9 +397,15 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                     print(f"[Visual Diagnostic] {reason}")
             if not vid_ready or not is_valid_video(vid_ready):
                 details = "; ".join(visual_diagnostics) or "no renderer diagnostics"
-                raise RuntimeError(
-                    f"VISUAL_RENDERERS_FAILED: Chapter {ch_num}, segment {seg_counter}; {details}"
-                )
+                print(f"[Visual Recovery] All grounded providers failed; creating offline non-black emergency motion scene. Details: {details}")
+                emergency = render_guaranteed_procedural_scene(vquery, dur, raw_vid)
+                if emergency and is_valid_video(emergency):
+                    vid_ready = emergency
+                    print("[Visual Recovery] Offline emergency motion scene passed black-frame validation.")
+                else:
+                    raise RuntimeError(
+                        f"VISUAL_RENDERERS_FAILED: Chapter {ch_num}, segment {seg_counter}; {details}; offline fallback invalid"
+                    )
 
             # Standardized 24fps 1080p video + 44.1kHz stereo AAC audio (NO CAPTIONS) for safe concatenation
             sfx_file = "assets/sfx_map.mp3" if vtype == "MAP" else "assets/sfx_whoosh.mp3"
