@@ -207,7 +207,10 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     youtube, analytics = get_youtube_services()
     publish_at = get_best_publish_time_utc(analytics)
     marker = f"AUTO_HISTORY_YT_RUN_{run_marker}" if run_marker else ""
-    # Sanitize and byte-limit metadata before opening the upload session.\n    full_description = _sanitize_youtube_description(description, run_marker=run_marker)\n\n    clean_tags = _sanitize_tags(tags)
+    # Sanitize and byte-limit metadata before opening the upload session.
+    full_description = _sanitize_youtube_description(description, run_marker=run_marker)
+
+    clean_tags = _sanitize_tags(tags)
 
     total_tag_length = sum(len(tag) for tag in clean_tags)
     print(
