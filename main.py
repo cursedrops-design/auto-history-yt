@@ -85,60 +85,77 @@ def parse_json_response(raw_text):
         raise ValueError("AI response contained an incomplete JSON object.") from original_error
 
 
+_GROQ_NEXT_REQUEST_AT = 0.0
+
 def call_groq_json(prompt):
-    """Free-tier Groq text fallback. Requires GROQ_API_KEY in the environment."""
+    """Single, rate-limit-aware Groq JSON request with bounded 429 retries."""
     api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
-        raise RuntimeError(
-            "Gemini is unavailable and GROQ_API_KEY is not configured. "
-            "Add GROQ_API_KEY to GitHub Actions secrets to enable text fallback."
-        )
+        raise RuntimeError("GROQ_API_KEY is not configured; cannot use Groq fallback.")
 
+    import re
     import requests
 
+    global _GROQ_NEXT_REQUEST_AT
     model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
     messages = [
-        {
-            "role": "system",
-            "content": "Return only valid JSON. Do not include markdown fences or commentary.",
-        },
+        {"role": "system", "content": "Return one valid JSON object only. No markdown or commentary."},
         {"role": "user", "content": prompt},
     ]
-    base_payload = {"model": model, "messages": messages}
-    # Try JSON mode first, then a plain-chat compatibility request. The latter
-    # still requests JSON in the system prompt and avoids model/endpoint-specific
-    # optional-parameter rejections.
-    request_variants = [
-        {**base_payload, "response_format": {"type": "json_object"}, "temperature": 0.7},
-        base_payload,
-    ]
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    payload = {
+        "model": model,
+        "messages": messages,
+        "response_format": {"type": "json_object"},
+        "temperature": 0.2,
+        "max_completion_tokens": 2400,
+    }
+
     errors = []
-    for attempt, request_payload in enumerate(request_variants, start=1):
+    for attempt in range(3):
+        wait_for_slot = _GROQ_NEXT_REQUEST_AT - time.monotonic()
+        if wait_for_slot > 0:
+            print(f"[Groq Queue] Waiting {wait_for_slot:.1f}s before the next request.")
+            time.sleep(wait_for_slot)
         try:
             response = requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=request_payload,
-                timeout=120,
+                headers=headers, json=payload, timeout=120,
             )
+            _GROQ_NEXT_REQUEST_AT = time.monotonic() + 2.0
+            if response.status_code == 429:
+                body = response.text or ""
+                retry_after = response.headers.get("Retry-After", "")
+                match = re.search(r"try again in ([0-9.]+)s", body, re.I)
+                try:
+                    delay = float(retry_after) if retry_after else (float(match.group(1)) if match else 8.0)
+                except (TypeError, ValueError):
+                    delay = 8.0
+                delay = min(90.0, max(4.0, delay + 1.0))
+                errors.append(f"HTTP 429; waiting {delay:.1f}s")
+                if attempt < 2:
+                    print(f"[Groq Rate Limit] TPM limit reached; one request will retry in {delay:.1f}s.")
+                    time.sleep(delay)
+                    continue
             if not response.ok:
-                detail = (response.text or response.reason or "No error body")[:2000]
+                detail = (response.text or response.reason or "No error body")[:1200]
                 raise RuntimeError(f"Groq HTTP {response.status_code}: {detail}")
-            payload = response.json()
-            content = payload["choices"][0]["message"]["content"]
-            result = parse_json_response(content)
-            print(
-                f"[AI Fallback] Groq model {model} generated valid JSON "
-                f"(request variant {attempt})."
-            )
-            return result
+            result = response.json()
+            choices = result.get("choices") or []
+            content = (choices[0].get("message") or {}).get("content") if choices else None
+            if isinstance(content, list):
+                content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+            parsed = parse_json_response(content)
+            if not isinstance(parsed, dict):
+                raise ValueError("Groq JSON response must be an object.")
+            print(f"[AI Fallback] Groq model {model} returned valid JSON.")
+            return parsed
         except Exception as exc:
-            errors.append(f"variant {attempt}: {type(exc).__name__}: {exc}")
-            print(f"[AI Fallback] Groq request variant {attempt}/2 failed: {errors[-1]}")
-    raise RuntimeError("All Groq request variants failed. " + " | ".join(errors))
+            errors.append(f"{type(exc).__name__}: {exc}")
+            print(f"[AI Fallback] Groq attempt {attempt + 1}/3 failed: {errors[-1]}")
+            if attempt < 2 and "HTTP 429" not in str(exc):
+                break
+    raise RuntimeError("Groq JSON generation failed. " + " | ".join(errors))
 
 
 def call_gemini_json_with_retry(prompt, max_retries=3):
@@ -154,7 +171,7 @@ def call_gemini_json_with_retry(prompt, max_retries=3):
         except Exception as e:
             last_error = e
             if attempt + 1 < max_retries:
-                wait_sec = 5 * (2 ** attempt)
+                wait_sec = 10 * (2 ** attempt)
                 print(
                     f"[Gemini Retry {attempt + 1}/{max_retries}] {e}. "
                     f"Retrying in {wait_sec}s..."
@@ -266,9 +283,8 @@ The example shows the shape only; return all 6 blocks and 18 complete segments.
     # Validate provider output inside the failover loop. A syntactically valid but
     # structurally wrong Gemini object must not prevent the independent Groq fallback.
     providers = [
-        ("Gemini", lambda: call_gemini_json_with_retry(prompt)),
-        ("Groq", lambda: call_groq_json(compact_prompt)),
-        ("Gemini compact retry", lambda: call_gemini_json_with_retry(compact_prompt)),
+        ("Gemini with rate-aware Groq fallback", lambda: call_gemini_json_with_retry(prompt)),
+        ("Groq compact JSON retry", lambda: call_groq_json(compact_prompt)),
     ]
     for provider_name, generate in providers:
         try:
@@ -343,7 +359,18 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
     ch_mp4 = os.path.join(WORK_DIR, f"chapter_{ch_num:02d}.mp4")
 
     print(f"[Chapter {ch_num}/{TOTAL_CHAPTERS}] Generating script & visuals...")
-    script_data = generate_chapter_script(topic, chapter_info, prev_hook, learning_brief)
+    script_cache = os.path.join(WORK_DIR, f"chapter_{ch_num:02d}_script.json")
+    if os.path.exists(script_cache):
+        try:
+            with open(script_cache, "r", encoding="utf-8") as handle:
+                script_data = _validate_chapter_script(json.load(handle))
+            print(f"[Checkpoint] Reusing saved Chapter {ch_num} script.")
+        except Exception as cache_error:
+            print(f"[Checkpoint] Saved Chapter {ch_num} script is invalid; regenerating: {cache_error}")
+            script_data = generate_chapter_script(topic, chapter_info, prev_hook, learning_brief)
+    else:
+        script_data = generate_chapter_script(topic, chapter_info, prev_hook, learning_brief)
+    _atomic_json_write(script_cache, script_data)
     seg_files = []
     last_narration = prev_hook
 
@@ -361,25 +388,31 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
             final_seg = f"{prefix}_merged.mp4"
 
             last_narration = narration
+            if os.path.exists(final_seg) and is_valid_video(final_seg):
+                print(f"[Checkpoint] Reusing completed Chapter {ch_num} segment {seg_counter}.")
+                seg_files.append(final_seg)
+                continue
             await synthesize_emotional_voice(narration, seg.get("emotion", "solemn"), voice_mp3)
             dur = max(3.0, get_audio_duration(voice_mp3) + 0.35)
 
             vtype = seg.get("visual_type", "VFX_SCENE")
             # Put the real documentary subject first so image search does not index cinematic adjectives.
-            vquery = " ".join((str(topic), str(chapter_info.get("chapter_title", "")), str(seg.get("visual_query", "")), str(narration)))
+            vquery = " ".join((str(topic), str(chapter_info.get("chapter_title", "")), str(seg.get("visual_query", ""))))
             vid_ready = None
 
             visual_attempts = []
             if vtype == "MAP":
-                visual_attempts.append(("map", lambda: render_map_animation(seg.get("route_points", []), dur, raw_vid)))
+                visual_attempts.append(("verified route map", lambda: render_map_animation(seg.get("route_points", []), dur, raw_vid)))
+                # If a route is absent or invalid, fall back to a subject-matched historical image.
+                visual_attempts.append(("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
             elif vtype == "BROLL":
-                visual_attempts.append(("Pollinations image / 2.5D motion", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
-                visual_attempts.append(("Wikimedia B-roll fallback", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
+                visual_attempts.append(("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+                visual_attempts.append(("Wikimedia archival video", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
             elif vtype == "AI_MOTION":
-                visual_attempts.append(("AI motion", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
-            visual_attempts.append(
-                ("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid))
-            )
+                visual_attempts.append(("AI motion image / parallax", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
+                visual_attempts.append(("Wikimedia archival video", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
+            else:
+                visual_attempts.append(("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
 
             visual_diagnostics = []
             for visual_name, render_visual in visual_attempts:

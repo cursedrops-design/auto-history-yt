@@ -229,7 +229,7 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
         clean = "".join(ch for ch in word if ch.isalnum() or ch in "'")
         if clean and len(clean) > 2 and clean.lower() not in stop_words and clean.lower() not in {w.lower() for w in words}:
             words.append(clean[:32])
-        if len(words) >= 9:
+        if len(words) >= 5:
             break
     search_term = " ".join(words) or "history archive"
     url = "https://commons.wikimedia.org/w/api.php"
@@ -376,10 +376,18 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 word = "".join(ch for ch in raw_word.strip(".,:;()[]{}") if ch.isalnum() or ch in "'")
                 if word and len(word) > 2 and word.lower() not in stop_words and word.lower() not in {w.lower() for w in words}:
                     words.append(word[:32])
-                if len(words) >= 9:
+                if len(words) >= 5:
                     break
             subject_query = " ".join(words) or "history archive"
-            for search_term in (subject_query,):
+            # Long shot descriptions often return no Commons matches; retry with
+            # progressively shorter subject-only searches before giving up.
+            subject_words = subject_query.split()
+            search_terms = list(dict.fromkeys([
+                subject_query,
+                " ".join(subject_words[:3]),
+                " ".join(subject_words[:2]),
+            ]))
+            for search_term in search_terms:
                 search_params = {
                     "action": "query",
                     "format": "json",
