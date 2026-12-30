@@ -63,7 +63,10 @@ def _load_used_commons_assets(out_mp4):
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
         if isinstance(data, dict):
-            return data
+            return {
+                "titles": list(data.get("titles", [])),
+                "sha256": list(data.get("sha256", [])),
+            }
     except (OSError, json.JSONDecodeError):
         pass
     return {"titles": [], "sha256": []}
