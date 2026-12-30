@@ -186,6 +186,7 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
 
     clean_tags = _sanitize_tags(tags)
 
+    total_tag_length = sum(len(tag) for tag in clean_tags)
     print(
         f"[Upload] Sanitized metadata: description={len(full_description)} chars, "
         f"tags={len(clean_tags)} tags/{total_tag_length} chars."
