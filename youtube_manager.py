@@ -127,12 +127,12 @@ def _find_existing_run_upload(youtube, run_marker, content_markers=(), identity_
                     snippet = video.get("snippet", {})
                     description = snippet.get("description", "")
                     existing_title = str(snippet.get("title") or "").strip().casefold()
-                    if identity_title and existing_title == identity_title:
-                        print(f"[Duplicate Guard] Documentary title already exists on the channel: {video['id']}; skipping re-upload.")
-                        return video["id"], "content"
                     if run_marker and run_marker in description:
                         print(f"[Upload Recovery] Found existing upload for this run: {video['id']}")
                         return video["id"], "run"
+                    if identity_title and existing_title == identity_title:
+                        print(f"[Duplicate Guard] Documentary title already exists on the channel: {video['id']}; skipping re-upload.")
+                        return video["id"], "content"
                     if any(marker and marker in description for marker in content_markers):
                         print(f"[Duplicate Guard] This documentary already exists on the channel: {video['id']}; skipping re-upload.")
                         return video["id"], "content"
