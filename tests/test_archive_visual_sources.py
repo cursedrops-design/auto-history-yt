@@ -1,0 +1,66 @@
+import unittest
+from unittest.mock import Mock, patch
+
+import archive_visual_sources as sources
+
+
+class ArchiveVisualSourceTests(unittest.TestCase):
+    def test_query_variants_remove_generic_words(self):
+        variants = sources._query_variants(
+            "The Antikythera Mechanism Ancient Greek Computer documentary",
+            {"antikythera", "mechanism", "greek"},
+        )
+        self.assertEqual(variants[0], "Antikythera Mechanism Greek")
+        self.assertNotIn("documentary", " ".join(variants).lower())
+
+    def test_openverse_accepts_only_cc0_or_public_domain_mark(self):
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {
+            "results": [
+                {
+                    "title": "Antikythera mechanism",
+                    "description": "Ancient Greek astronomical device",
+                    "license": "cc-by",
+                    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+                    "url": "https://example.test/by.jpg",
+                },
+                {
+                    "title": "Antikythera mechanism",
+                    "description": "Ancient Greek astronomical device",
+                    "license": "cc0",
+                    "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+                    "url": "https://example.test/cc0.jpg",
+                    "foreign_landing_url": "https://example.test/item",
+                },
+            ]
+        }
+        with patch.object(sources.requests, "get", return_value=response) as get:
+            with patch.object(sources, "_download_image", return_value=b"x" * 12000):
+                found = sources._openverse(
+                    ["Antikythera Mechanism"], {"antikythera", "mechanism"}
+                )
+        self.assertIsNotNone(found)
+        self.assertEqual(found["source"], "Openverse")
+        self.assertIn("cc0", found["rights"])
+        self.assertTrue(found["content"])
+        self.assertEqual(get.call_count, 1)
+
+    def test_openverse_rate_limit_falls_through_without_sleeping(self):
+        response = Mock()
+        response.status_code = 429
+        with patch.object(sources.requests, "get", return_value=response):
+            self.assertIsNone(sources._openverse(["Antikythera"], {"antikythera"}))
+
+    def test_internet_archive_query_does_not_filter_on_invalid_image_mediatype(self):
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {"response": {"docs": []}}
+        with patch.object(sources.requests, "get", return_value=response) as get:
+            sources._internet_archive(["Antikythera Mechanism"], {"antikythera", "mechanism"})
+        params = get.call_args.kwargs["params"]
+        self.assertNotIn("mediatype:image", params["q"])
+
+
+if __name__ == "__main__":
+    unittest.main()
