@@ -510,7 +510,7 @@ def fetch_internet_archive_broll(query, duration_sec, out_mp4):
                 print("[Visual Quality Gate] Internet Archive video was empty or previously used.")
                 continue
             run_cmd([
-                "ffmpeg", "-y", "-i", raw_path, "-t", str(max(float(duration_sec), 0.1)),
+                "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_path, "-t", str(max(float(duration_sec), 0.1)),
                 "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080",
                 "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                 "-pix_fmt", "yuv420p", "-r", "24", out_mp4
