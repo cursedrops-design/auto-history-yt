@@ -164,6 +164,15 @@ jobs:
           echo "Documentary pipeline failed after 3 checkpoint-aware attempts." >&2
           exit 1
 
+      - name: Ensure Global Used-Visual Registry Exists
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p build_cache
+          if [ ! -s build_cache/used_commons_visuals.json ]; then
+            printf '{"titles":[],"sha256":[]}' > build_cache/used_commons_visuals.json
+          fi
+
       - name: Save Global Used-Visual Fingerprint Registry
         if: always()
         uses: actions/cache/save@v4
