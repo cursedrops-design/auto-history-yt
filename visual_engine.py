@@ -217,15 +217,21 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
     """Fetches archival video from Wikimedia with concise queries and bounded 429 backoff."""
     raw_vid = f"{out_mp4}_raw.webm"
     headers = {"User-Agent": "GlobalHistoryDocBot/1.1 (documentary media retrieval)"}
-    stop_words = {"cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot"}
+    stop_words = {
+        "cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot",
+        "photorealistic", "lighting", "dramatic", "detailed", "detail", "camera", "framing",
+        "golden", "hour", "torchlight", "illumination", "period", "accurate", "setting",
+        "clothing", "objects", "action", "portrait", "aging", "faded", "featuring", "showing",
+        "with", "from", "into", "over", "under", "the", "and", "for", "that", "this",
+    }
     words = []
     for word in str(query or "").replace("/", " ").replace("-", " ").split():
         clean = "".join(ch for ch in word if ch.isalnum() or ch in "'")
-        if clean and clean.lower() not in stop_words and clean.lower() not in {w.lower() for w in words}:
+        if clean and len(clean) > 2 and clean.lower() not in stop_words and clean.lower() not in {w.lower() for w in words}:
             words.append(clean[:32])
-        if len(words) >= 6:
+        if len(words) >= 9:
             break
-    search_term = " ".join(words) or "historical archive"
+    search_term = " ".join(words) or "history archive"
     url = "https://commons.wikimedia.org/w/api.php"
     params = {
         "action": "query", "format": "json", "generator": "search",
@@ -357,8 +363,22 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     if not generated:
         try:
             search_url = "https://commons.wikimedia.org/w/api.php"
-            words = [w.strip(".,:;()[]{}") for w in str(prompt).split()]
-            subject_query = " ".join(words[:6]) or str(prompt)[:80]
+            # Search with topic/chapter nouns supplied by main.py before the shot-description text.
+            stop_words = {
+                "cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot",
+                "photorealistic", "lighting", "dramatic", "detailed", "detail", "camera", "framing",
+                "golden", "hour", "torchlight", "illumination", "period", "accurate", "setting",
+                "clothing", "objects", "action", "portrait", "aging", "faded", "featuring", "showing",
+                "with", "from", "into", "over", "under", "the", "and", "for", "that", "this",
+            }
+            words = []
+            for raw_word in str(prompt).replace("/", " ").replace("-", " ").split():
+                word = "".join(ch for ch in raw_word.strip(".,:;()[]{}") if ch.isalnum() or ch in "'")
+                if word and len(word) > 2 and word.lower() not in stop_words and word.lower() not in {w.lower() for w in words}:
+                    words.append(word[:32])
+                if len(words) >= 9:
+                    break
+            subject_query = " ".join(words) or "history archive"
             for search_term in (subject_query,):
                 search_params = {
                     "action": "query",
