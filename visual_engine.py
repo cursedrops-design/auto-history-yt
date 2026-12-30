@@ -27,7 +27,7 @@ _COMMONS_BLOCKED_UNTIL = 0.0
 def commons_get(url, **kwargs):
     global _COMMONS_NEXT_REQUEST_AT, _COMMONS_BLOCKED_UNTIL
     headers = dict(kwargs.pop("headers", {}) or {})
-    headers.setdefault("User-Agent", "GlobalHistoryDocBot/1.3 (documentary media retrieval)")
+    headers.setdefault("User-Agent", "AutoHistoryYT/2.0 (documentary visual retrieval; respectful rate limits)")
     kwargs["headers"] = headers
 
     now = time.monotonic()
@@ -37,22 +37,30 @@ def commons_get(url, **kwargs):
         blocked.url = url
         blocked._content = b"Wikimedia circuit breaker is open"
         blocked.headers["Retry-After"] = str(max(1, int(_COMMONS_BLOCKED_UNTIL - now)))
-        print("[Visual] Wikimedia circuit breaker open; skipping further requests for this cooldown.")
+        print("[Visual] Wikimedia circuit breaker open; using the next source in the queue.")
         return blocked
 
-    wait = _COMMONS_NEXT_REQUEST_AT - time.monotonic()
-    if wait > 0:
-        time.sleep(wait)
-    response = requests.get(url, **kwargs)
-    _COMMONS_NEXT_REQUEST_AT = time.monotonic() + 1.5
-    if response.status_code == 429:
+    for attempt in range(3):
+        wait = _COMMONS_NEXT_REQUEST_AT - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        response = requests.get(url, **kwargs)
+        _COMMONS_NEXT_REQUEST_AT = time.monotonic() + 1.5
+        if response.status_code not in (429, 500, 502, 503, 504):
+            return response
         retry_after = response.headers.get("Retry-After", "")
         try:
-            cooldown = float(retry_after) if retry_after else 120.0
+            delay = float(retry_after) if retry_after else 3 * (2 ** attempt)
         except (TypeError, ValueError):
-            cooldown = 120.0
-        _COMMONS_BLOCKED_UNTIL = time.monotonic() + min(300.0, max(60.0, cooldown))
-        print(f"[Visual] Wikimedia HTTP 429; opening {int(_COMMONS_BLOCKED_UNTIL - time.monotonic())}s circuit breaker.")
+            delay = 3 * (2 ** attempt)
+        if attempt < 2:
+            delay = min(20.0, max(2.0, delay))
+            print(f"[Visual] Wikimedia HTTP {response.status_code}; retrying after {delay:.1f}s (attempt {attempt + 1}/3).")
+            time.sleep(delay)
+            continue
+        _COMMONS_BLOCKED_UNTIL = time.monotonic() + min(300.0, max(60.0, delay))
+        print(f"[Visual] Wikimedia HTTP {response.status_code}; circuit breaker opened for {int(_COMMONS_BLOCKED_UNTIL - time.monotonic())}s.")
+        return response
     return response
 
 
