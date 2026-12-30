@@ -212,10 +212,10 @@ Performance lessons (use only if supported by measurements):
 Return JSON only, with exactly 6 blocks and exactly 3 segments per block (18 segments total).
 Each block should contain about 150-170 spoken words across its three segments.
 Each segment must contain:
-- narration: roughly 50-56 spoken words, no stage directions or markdown
-- emotion: suspense, dramatic, or solemn
+- narration: roughly 50-56 spoken words, written for compelling spoken performance, not an encyclopedia. Use varied sentence lengths, natural contractions where appropriate, deliberate punctuation, occasional short dramatic sentences, and meaningful pauses through punctuation. Never add stage directions or markdown.
+- emotion: suspense, dramatic, or solemn; choose the emotion that genuinely fits this exact moment.
 - visual_type: MAP, BROLL, AI_MOTION, or VFX_SCENE
-- visual_query: concise historically grounded visual description
+- visual_query: a specific, historically grounded shot brief (subject, period-accurate setting/clothing/objects, action, camera framing and lighting). Avoid vague phrases, generic radar graphics, abstract particles, repeated establishing shots, and modern objects.
 - route_points: include 2-3 real geographic coordinates only for MAP; otherwise []
 End the third segment of every block with a meaningful curiosity hook.
 Do not invent quotations, facts, dates, or evidence. Vary visual types naturally.
@@ -251,28 +251,40 @@ The example shows the shape only; return all 6 blocks and 18 complete segments.
 
 
 async def synthesize_emotional_voice(text, emotion, out_mp3):
-    clean_text = text.strip() or "History holds secrets waiting to be uncovered."
-    voices = ["en-GB-RyanNeural", "en-US-ChristopherNeural", "en-US-GuyNeural"]
-    if emotion == "suspense":
-        rate, pitch = "-6%", "-4Hz"
-    elif emotion == "dramatic":
-        rate, pitch = "+2%", "+2Hz"
-    else:
-        rate, pitch = "-8%", "-6Hz"
+    # Edge Neural voices do not expose reliable emotion-style controls through edge-tts.
+    # Use distinct natural voices, restrained prosody, and script punctuation instead
+    # of pretending that a pitch-only change creates emotion.
+    clean_text = " ".join(str(text or "").split())
+    if not clean_text:
+        raise ValueError("Narration text is empty; refusing to synthesize placeholder speech.")
 
-    for attempt in range(4):
-        voice = voices[attempt % len(voices)]
+    emotion_profiles = {
+        "suspense": ("en-US-ChristopherNeural", "-8%", "-2Hz"),
+        "dramatic": ("en-US-GuyNeural", "+3%", "+2Hz"),
+        "solemn": ("en-GB-RyanNeural", "-5%", "-1Hz"),
+    }
+    voice, rate, pitch = emotion_profiles.get(
+        emotion, emotion_profiles["solemn"]
+    )
+
+    for attempt in range(3):
         try:
-            communicate = edge_tts.Communicate(clean_text, voice, rate=rate, pitch=pitch)
+            communicate = edge_tts.Communicate(
+                clean_text, voice, rate=rate, pitch=pitch, volume="+0%"
+            )
             await communicate.save(out_mp3)
             if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 1000:
+                print(
+                    f"[Narration] Emotion profile={emotion}; voice={voice}; "
+                    f"rate={rate}; pitch={pitch}."
+                )
                 return
         except Exception as e:
-            print(f"[TTS Retry {attempt + 1}/4] {e}")
+            print(f"[TTS Retry {attempt + 1}/3] {e}")
             await asyncio.sleep(3)
 
     raise RuntimeError(
-        "All Edge TTS voice attempts failed; refusing to substitute silent narration."
+        f"Edge TTS failed for the {emotion} narration profile; refusing flat/placeholder audio."
     )
 
 
