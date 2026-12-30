@@ -68,6 +68,33 @@ class ArchiveVisualSourceTests(unittest.TestCase):
         params = get.call_args.kwargs["params"]
         self.assertNotIn("mediatype:image", params["q"])
 
+    def test_wikimedia_accepts_versioned_cc0_and_sends_user_agent(self):
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {
+            "query": {
+                "pages": {
+                    "1": {
+                        "title": "File:Antikythera mechanism.jpg",
+                        "imageinfo": [{
+                            "mime": "image/jpeg",
+                            "url": "https://example.test/antikythera.jpg",
+                            "extmetadata": {
+                                "LicenseShortName": {"value": "CC0 1.0"},
+                                "ImageDescription": {"value": "Ancient Greek mechanism"},
+                            },
+                        }],
+                    }
+                }
+            }
+        }
+        with patch.object(sources.requests, "get", return_value=response) as get:
+            with patch.object(sources, "_download_image", return_value=b"x" * 12000):
+                found = sources._wikimedia(["Antikythera mechanism"], {"antikythera", "mechanism"})
+        self.assertIsNotNone(found)
+        self.assertEqual(found["source"], "Wikimedia Commons")
+        self.assertTrue(get.call_args.kwargs["headers"]["User-Agent"])
+
     def test_source_queue_order_is_openverse_wikimedia_ia_then_loc(self):
         calls = []
         def record(source):
