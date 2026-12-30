@@ -4,6 +4,8 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
+import base64
 
 import cv2
 import imageio_ffmpeg
@@ -40,8 +42,41 @@ def test_ai_horde_model_discovery():
     print("[AI Horde Test] Case-insensitive approved model discovery and online-worker filtering passed.")
 
 
+def test_ai_horde_queue_wait_and_result():
+    class FakeResponse:
+        def __init__(self, payload, status_code=200):
+            self.payload = payload
+            self.status_code = status_code
+            self.ok = 200 <= status_code < 300
+            self.headers = {}
+
+        def json(self):
+            return self.payload
+
+        def raise_for_status(self):
+            if not self.ok:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    image_bytes = b"\\x89PNG\\r\\n\\x1a\\n" + (b"fresh-ai-image" * 1100)
+    image_data = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
+    responses = [
+        FakeResponse([{"name": "Z-Image-Turbo", "count": 1}]),
+        # A high queue estimate is not proof that an otherwise possible job
+        # cannot finish. The renderer must keep polling within its hard deadline.
+        FakeResponse({"done": False, "faulted": False, "is_possible": True, "wait_time": 240}),
+        FakeResponse({"done": True, "faulted": False, "is_possible": True}),
+        FakeResponse({"generations": [{"img": image_data, "worker_name": "test-worker", "model": "Z-Image-Turbo"}]}),
+    ]
+    with patch.object(visual_engine.requests, "get", side_effect=responses), patch.object(visual_engine.requests, "post", return_value=FakeResponse({"id": "test-request"}, 202)), patch.object(visual_engine.time, "sleep", return_value=None), patch.object(visual_engine, "_is_near_duplicate_image", return_value=False):
+        result = visual_engine._generate_ai_horde_image("test historical scene", "unused.mp4", {})
+    if result != image_bytes:
+        raise SystemExit("AI Horde queue lifecycle regression: did not retrieve completed image.")
+    print("[AI Horde Test] Long-but-possible queue is polled to completion and image is retrieved.")
+
+
 def main():
     test_ai_horde_model_discovery()
+    test_ai_horde_queue_wait_and_result()
     # Force offline mode so this proof specifically exercises the bundled
     # repository fallback rather than depending on archive uptime or API keys.
     visual_engine.fetch_free_historical_image = lambda *args, **kwargs: None
