@@ -438,27 +438,6 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
 
 
 def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
-    """Attempts Hugging Face Text-to-Video for 1-minute hook scenes; falls back safely."""
-    if hf_client:
-        try:
-            video_bytes = hf_client.text_to_video(
-                f"Cinematic historical documentary shot, {prompt}, warm dramatic lighting, slow camera motion, 4k",
-                model="Wan-AI/Wan2.1-T2V-1.3B",
-            )
-            raw_ai = f"{out_mp4}_ai.mp4"
-            with open(raw_ai, "wb") as f:
-                f.write(video_bytes)
-            run_cmd([
-                "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_ai,
-                "-t", str(duration_sec),
-                "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080",
-                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                "-pix_fmt", "yuv420p", "-r", "24", out_mp4
-            ])
-            if os.path.exists(raw_ai):
-                os.remove(raw_ai)
-            if is_valid_video(out_mp4):
-                return out_mp4
-        except Exception:
-            pass
+    """Uses the no-key historical image/parallax route; paid HF video inference is disabled."""
+    print("[Visual] Paid Hugging Face text-to-video is disabled; using free historical image fallback.")
     return generate_25d_parallax_vfx(prompt, duration_sec, out_mp4)
