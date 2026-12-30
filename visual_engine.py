@@ -638,12 +638,9 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             os.remove(img_path)
         if is_valid_video(out_mp4):
             try:
-                probe = subprocess.check_output([
-                    "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
-                    "-show_entries", "stream=nb_read_frames", "-of", "default=nokey=1:noprint_wrappers=1",
-                    out_mp4,
-                ], text=True, timeout=15)
-                output_frames = int(probe.strip() or 0)
+                capture = cv2.VideoCapture(out_mp4)
+                output_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+                capture.release()
             except Exception:
                 output_frames = 0
             fallback_frames = output_frames if source_kind in {"verified_cache", "bundled_fallback"} else 0
