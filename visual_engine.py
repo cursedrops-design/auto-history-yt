@@ -175,7 +175,6 @@ def claim_unique_rendered_visual(video_path, label="documentary visual", max_dis
         print(f"[Visual Quality Gate] Repeated/near-repeated video footage rejected: {label}.")
         return False
     data["video_phash"].extend(candidate_hashes)
-    data["video_phash"] = data["video_phash"][-30000:]
     temp = path + ".tmp"
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
@@ -197,9 +196,6 @@ def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons")
     fingerprint = _perceptual_hash(content)
     if fingerprint and fingerprint not in data["phash"]:
         data["phash"].append(fingerprint)
-    data["titles"] = data["titles"][-10000:]
-    data["sha256"] = data["sha256"][-10000:]
-    data["phash"] = data["phash"][-10000:]
     temp = path + ".tmp"
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
