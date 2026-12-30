@@ -13,6 +13,7 @@ from PIL import Image
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from archive_visual_sources import fetch_free_historical_image
 def run_cmd(cmd):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -74,7 +75,7 @@ def _load_used_commons_assets(out_mp4):
     return {"titles": [], "sha256": []}
 
 
-def _remember_commons_asset(out_mp4, title, content):
+def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons"):
     path = _commons_used_assets_path(out_mp4)
     data = _load_used_commons_assets(out_mp4)
     title_key = str(title).strip().lower()
@@ -106,7 +107,7 @@ def _remember_commons_asset(out_mp4, title, content):
     manifest_path = os.path.join(pool_dir, f"{digest}.json")
     manifest_tmp = manifest_path + ".tmp"
     with open(manifest_tmp, "w", encoding="utf-8") as handle:
-        json.dump({"title": str(title), "sha256": digest, "saved_at": time.time()}, handle, ensure_ascii=False)
+        json.dump({"title": str(title), "sha256": digest, "source": str(source), "saved_at": time.time()}, handle, ensure_ascii=False)
     os.replace(manifest_tmp, manifest_path)
 
     manifests = []
@@ -559,12 +560,40 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     if not generated:
         if os.path.exists(img_path):
             os.remove(img_path)
-        cached_title = _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes)
-        if cached_title:
+
+        # Try independent, free public-domain archives before reusing an older
+        # cached still. Both sources are keyless and have bounded request counts.
+        archive_query = " ".join(subject_words[:6])
+        archive_asset = fetch_free_historical_image(archive_query, query_tokens)
+        if archive_asset:
+            archive_bytes = archive_asset.get("content", b"")
+            with open(img_path, "wb") as image_file:
+                image_file.write(archive_bytes)
+            if is_valid_image(img_path):
+                generated = True
+                _remember_commons_asset(
+                    out_mp4,
+                    archive_asset.get("title") or archive_query,
+                    archive_bytes,
+                    source=archive_asset.get("source") or "Public archive",
+                )
+                print(
+                    "[Visual] Using verified free public-domain archive image: "
+                    f"{archive_asset.get('source')} — {str(archive_asset.get('title', ''))[:120]}"
+                )
+            else:
+                try:
+                    os.remove(img_path)
+                except OSError:
+                    pass
+
+        if not generated:
+            cached_title = _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes)
+        if not generated and cached_title:
             generated = True
             print("[Visual Quality Gate] Cached still passed subject-title relevance and image validation.")
-        else:
-            print("[Visual Quality Gate] No relevant verified historical image was available; refusing abstract placeholder visuals.")
+        elif not generated:
+            print("[Visual Quality Gate] No relevant verified public-domain archive or cached image was available; refusing abstract placeholder visuals.")
             return None
 
     try:
