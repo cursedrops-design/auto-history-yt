@@ -284,68 +284,68 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 time.sleep(2)
 
     if not generated:
-        # Free Wikimedia Commons archival imagery is the next fallback. Unlike
-        # abstract procedural graphics, it can preserve the actual historical subject.
+        # Search Commons with a concise subject phrase first; long cinematic prompts
+        # often produce zero search matches even when relevant archival images exist.
         try:
             search_url = "https://commons.wikimedia.org/w/api.php"
-            search_params = {
-                "action": "query",
-                "format": "json",
-                "generator": "search",
-                "gsrnamespace": 6,
-                "gsrlimit": 8,
-                "gsrsearch": f"{prompt} filetype:bitmap",
-                "prop": "imageinfo",
-                "iiprop": "url|mime",
-            }
-            response = requests.get(
-                search_url,
-                params=search_params,
-                headers={"User-Agent": "GlobalHistoryDocBot/1.0"},
-                timeout=20,
-            )
-            response.raise_for_status()
-            pages = response.json().get("query", {}).get("pages", {})
-            for page in pages.values():
-                info = (page.get("imageinfo") or [{}])[0]
-                mime = info.get("mime", "")
-                image_url = info.get("url", "")
-                if mime not in ("image/jpeg", "image/png", "image/webp") or not image_url:
-                    continue
-                image_response = requests.get(
-                    image_url,
-                    headers={"User-Agent": "GlobalHistoryDocBot/1.0"},
-                    timeout=25,
+            words = [w.strip(".,:;()[]{}") for w in str(prompt).split()]
+            subject_query = " ".join(words[:9]) or str(prompt)[:100]
+            for search_term in (subject_query, " ".join(words[:5])):
+                search_params = {
+                    "action": "query",
+                    "format": "json",
+                    "generator": "search",
+                    "gsrnamespace": 6,
+                    "gsrlimit": 12,
+                    "gsrsearch": f"{search_term} filetype:bitmap",
+                    "prop": "imageinfo",
+                    "iiprop": "url|mime",
+                }
+                response = requests.get(
+                    search_url, params=search_params,
+                    headers={"User-Agent": "GlobalHistoryDocBot/1.0 (documentary media retrieval)"},
+                    timeout=20,
                 )
-                image_response.raise_for_status()
-                if len(image_response.content) < 12000:
-                    continue
-                with open(img_path, "wb") as image_file:
-                    image_file.write(image_response.content)
-                if is_valid_image(img_path):
-                    generated = True
-                    print(
-                        "[Visual] Using historically relevant Wikimedia Commons image: "
-                        + str(page.get("title", "untitled"))[:140]
+                response.raise_for_status()
+                pages = response.json().get("query", {}).get("pages", {})
+                print(f"[Visual] Wikimedia image search '{search_term[:90]}' returned {len(pages)} files.")
+                for page in pages.values():
+                    info = (page.get("imageinfo") or [{}])[0]
+                    mime, image_url = info.get("mime", ""), info.get("url", "")
+                    if mime not in ("image/jpeg", "image/png", "image/webp") or not image_url:
+                        continue
+                    image_response = requests.get(
+                        image_url, headers={"User-Agent": "GlobalHistoryDocBot/1.0"},
+                        timeout=25,
                     )
+                    image_response.raise_for_status()
+                    if len(image_response.content) < 12000:
+                        continue
+                    with open(img_path, "wb") as image_file:
+                        image_file.write(image_response.content)
+                    if is_valid_image(img_path):
+                        generated = True
+                        print("[Visual] Using Wikimedia Commons image: " + str(page.get("title", "untitled"))[:140])
+                        break
+                if generated:
                     break
         except Exception as image_error:
-            print(
-                f"[Visual] Wikimedia image fallback unavailable: "
-                f"{type(image_error).__name__}: {image_error}"
-            )
+            print(f"[Visual] Wikimedia image fallback unavailable: {type(image_error).__name__}: {image_error}")
 
     # Keep the existing no-key image-generation fallback as another free option.
     if not generated:
-        for _ in range(2):
+        for attempt in range(2):
             try:
-                safe_q = requests.utils.quote(full_prompt)
+                safe_q = requests.utils.quote(full_prompt[:900])
                 seed = random.randint(1, 999999)
                 image_response = requests.get(
                     f"https://image.pollinations.ai/prompt/{safe_q}?width=1920&height=1080&seed={seed}&nologo=true&enhance=true",
-                    timeout=35,
+                    headers={"User-Agent": "GlobalHistoryDocBot/1.0"},
+                    timeout=45,
                 )
-                if image_response.status_code == 200 and len(image_response.content) > 12000:
+                content_type = image_response.headers.get("Content-Type", "")
+                print(f"[Visual] Pollinations attempt {attempt + 1}: HTTP {image_response.status_code}, type={content_type}, bytes={len(image_response.content)}.")
+                if image_response.status_code == 200 and content_type.startswith("image/") and len(image_response.content) > 12000:
                     with open(img_path, "wb") as image_file:
                         image_file.write(image_response.content)
                     if is_valid_image(img_path):
@@ -353,10 +353,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                         print("[Visual] Free Pollinations historical image generation succeeded.")
                         break
             except Exception as image_error:
-                print(
-                    f"[Visual] Pollinations attempt failed: "
-                    f"{type(image_error).__name__}: {image_error}"
-                )
+                print(f"[Visual] Pollinations attempt {attempt + 1} failed: {type(image_error).__name__}: {image_error}")
                 time.sleep(2)
 
     if not generated:
