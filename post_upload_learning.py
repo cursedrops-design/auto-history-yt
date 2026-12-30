@@ -22,10 +22,18 @@ def main():
         print("[Learning] Analytics returned no usable rows. Core production remains successful; saved history is unchanged.")
         return
     history = load_learning_history()
+    video_id = checkpoint.get("video_id")
+    already_saved = any(
+        (run.get("next_video") or {}).get("video_id") == video_id
+        for run in history.get("runs", [])
+    )
+    if already_saved:
+        print(f"[Learning] Analytics for video {video_id} are already in learning_history.json.")
+        return
     append_learning_run(
         history, performance,
         {
-            "video_id": checkpoint.get("video_id"),
+            "video_id": video_id,
             "topic": (checkpoint.get("blueprint") or {}).get("topic"),
             "title": (checkpoint.get("blueprint") or {}).get("youtube_title"),
             "chapter_count": len((checkpoint.get("blueprint") or {}).get("chapters", [])),
