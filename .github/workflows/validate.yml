@@ -20,4 +20,4 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile Python modules
-        run: python -m py_compile main.py youtube_manager.py learning_engine.py
+        run: python -m py_compile main.py visual_engine.py youtube_manager.py learning_engine.py

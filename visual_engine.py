@@ -132,10 +132,9 @@ def render_map_animation(route_points, duration_sec, out_mp4):
                         pass
 
         if len(valid_pts) < 2:
-            valid_pts = [
-                {"name": "Rome", "lat": 41.9, "lon": 12.5},
-                {"name": "Constantinople", "lat": 41.0, "lon": 28.9},
-            ]
+            # Never invent a generic route for an unrelated historical scene.
+            print("[Visual Quality Gate] MAP segment has no verified route coordinates; skipping map.")
+            return None
 
         lats = [p["lat"] for p in valid_pts]
         lons = [p["lon"] for p in valid_pts]
@@ -285,27 +284,86 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 time.sleep(2)
 
     if not generated:
+        # Free Wikimedia Commons archival imagery is the next fallback. Unlike
+        # abstract procedural graphics, it can preserve the actual historical subject.
+        try:
+            search_url = "https://commons.wikimedia.org/w/api.php"
+            search_params = {
+                "action": "query",
+                "format": "json",
+                "generator": "search",
+                "gsrnamespace": 6,
+                "gsrlimit": 8,
+                "gsrsearch": f"{prompt} filetype:bitmap",
+                "prop": "imageinfo",
+                "iiprop": "url|mime",
+            }
+            response = requests.get(
+                search_url,
+                params=search_params,
+                headers={"User-Agent": "GlobalHistoryDocBot/1.0"},
+                timeout=20,
+            )
+            response.raise_for_status()
+            pages = response.json().get("query", {}).get("pages", {})
+            for page in pages.values():
+                info = (page.get("imageinfo") or [{}])[0]
+                mime = info.get("mime", "")
+                image_url = info.get("url", "")
+                if mime not in ("image/jpeg", "image/png", "image/webp") or not image_url:
+                    continue
+                image_response = requests.get(
+                    image_url,
+                    headers={"User-Agent": "GlobalHistoryDocBot/1.0"},
+                    timeout=25,
+                )
+                image_response.raise_for_status()
+                if len(image_response.content) < 12000:
+                    continue
+                with open(img_path, "wb") as image_file:
+                    image_file.write(image_response.content)
+                if is_valid_image(img_path):
+                    generated = True
+                    print(
+                        "[Visual] Using historically relevant Wikimedia Commons image: "
+                        + str(page.get("title", "untitled"))[:140]
+                    )
+                    break
+        except Exception as image_error:
+            print(
+                f"[Visual] Wikimedia image fallback unavailable: "
+                f"{type(image_error).__name__}: {image_error}"
+            )
+
+    # Keep the existing no-key image-generation fallback as another free option.
+    if not generated:
         for _ in range(2):
             try:
                 safe_q = requests.utils.quote(full_prompt)
                 seed = random.randint(1, 999999)
-                r = requests.get(
-                    f"https://image.pollinations.ai/prompt/{safe_q}?width=1920&height=1080&seed={seed}&nologo=true",
+                image_response = requests.get(
+                    f"https://image.pollinations.ai/prompt/{safe_q}?width=1920&height=1080&seed={seed}&nologo=true&enhance=true",
                     timeout=35,
                 )
-                if r.status_code == 200:
-                    with open(img_path, "wb") as f:
-                        f.write(r.content)
+                if image_response.status_code == 200 and len(image_response.content) > 12000:
+                    with open(img_path, "wb") as image_file:
+                        image_file.write(image_response.content)
                     if is_valid_image(img_path):
                         generated = True
+                        print("[Visual] Free Pollinations historical image generation succeeded.")
                         break
-            except Exception:
+            except Exception as image_error:
+                print(
+                    f"[Visual] Pollinations attempt failed: "
+                    f"{type(image_error).__name__}: {image_error}"
+                )
                 time.sleep(2)
 
     if not generated:
         if os.path.exists(img_path):
             os.remove(img_path)
-        return render_guaranteed_procedural_scene(prompt, duration_sec, out_mp4)
+        print("[Visual Quality Gate] No real or generated historical image was available; refusing abstract placeholder visuals.")
+        return None
 
     try:
         base = cv2.imread(img_path)
@@ -368,7 +426,8 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     except Exception:
         pass
 
-    return render_guaranteed_procedural_scene(prompt, duration_sec, out_mp4)
+    print("[Visual Quality Gate] Historical image animation failed; no generic placeholder will be rendered.")
+    return None
 
 
 def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
