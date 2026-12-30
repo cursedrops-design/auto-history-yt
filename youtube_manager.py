@@ -146,9 +146,9 @@ def _sanitize_tags(tags):
         total_len += len(tag)
     return cleaned
 
-def _clean_text(value, limit):
-    cleaned = re.sub(r"[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f]+", " ", str(value or ""))
-    return cleaned.strip()[:limit]
+def _clean_text(text, limit):
+    s = "".join(ch if (ord(ch) >= 32 or ch == "\n") else " " for ch in str(text or ""))
+    return s.strip()[:limit]
 
 
 def _verify_private_video(youtube, video_id):
