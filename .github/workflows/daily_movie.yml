@@ -71,9 +71,9 @@ jobs:
       - name: Install FFmpeg & System Dependencies
         shell: bash
         run: |
-          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v rsvg-convert >/dev/null 2>&1 || ! dpkg -s libgl1 >/dev/null 2>&1; then
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! dpkg -s libgl1 >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y ffmpeg libgl1 librsvg2-bin
+            sudo apt-get install -y ffmpeg libgl1
           else
             echo "[Setup] Runner already has FFmpeg and libgl1; skipping apt installation."
           fi
