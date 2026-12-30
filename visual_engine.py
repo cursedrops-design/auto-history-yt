@@ -586,7 +586,30 @@ def _render_local_fallback_asset(prompt, out_mp4):
 
 
 
-def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=1):
+def _select_ai_horde_models(model_rows):
+    """Select online Horde workers from the known permissive-license model families."""
+    if isinstance(model_rows, dict):
+        model_rows = model_rows.get("models") or model_rows.get("results") or []
+    if not isinstance(model_rows, list):
+        return []
+    approved_families = ("flux.1-schnell", "z-image-turbo")
+    selected = []
+    for row in model_rows:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        try:
+            online_workers = int(row.get("count", row.get("workers", 0)) or 0)
+        except (TypeError, ValueError):
+            online_workers = 0
+        if name and online_workers > 0 and any(
+            family in name.casefold() for family in approved_families
+        ):
+            selected.append(name)
+    return list(dict.fromkeys(selected))
+
+
+def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
     """Generate a fresh, scene-specific image through the free community AI Horde."""
     api_root = "https://aihorde.net/api/v2"
     headers = {
@@ -607,26 +630,34 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=1):
         "extra limbs, malformed hands, duplicate people, collage, split screen, low resolution"
     )
 
-    # Use only models whose published license permits commercial use (Apache-2.0).
-    approved_models = {"Flux.1-Schnell fp8 (Compact)", "Z-Image-Turbo"}
-    model_names = []
+    # Model names published by Horde vary as workers update backend/build labels.
+    # Match only explicitly approved model families and require an online worker.
+    model_names = _select_ai_horde_models([])
     try:
         model_response = requests.get(
-            f"{api_root}/status/models", headers=headers, timeout=(5, 12)
+            f"{api_root}/status/models", headers=headers, timeout=(8, 20)
         )
-        if model_response.ok:
-            model_rows = model_response.json()
-            if isinstance(model_rows, list):
-                model_names = [
-                    str(row.get("name")) for row in model_rows
-                    if isinstance(row, dict)
-                    and row.get("name") in approved_models
-                    and int(row.get("count", 0) or 0) > 0
-                ]
-    except (requests.RequestException, ValueError, TypeError):
-        pass
+        if not model_response.ok:
+            print(
+                f"[AI Horde] Model discovery failed (HTTP {model_response.status_code}); "
+                "will try the archive queue."
+            )
+            return None
+        model_rows = model_response.json()
+        model_names = _select_ai_horde_models(model_rows)
+        row_count = len(model_rows) if isinstance(model_rows, list) else 0
+        print(
+            f"[AI Horde] Model discovery: {len(model_names)} approved active model(s); "
+            f"{row_count} model records received."
+        )
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        print(f"[AI Horde] Model discovery error ({type(exc).__name__}); will try archive providers.")
+        return None
     if not model_names:
-        print("[AI Horde] No active Apache-2.0 image worker is available; checking archive providers.")
+        print(
+            "[AI Horde] No online worker for the approved free-license model families "
+            "(Flux.1-Schnell / Z-Image-Turbo); archive failover follows."
+        )
         return None
 
     for attempt in range(max(1, int(max_attempts))):
@@ -702,8 +733,13 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=1):
                 )
                 if not check.ok:
                     if check.status_code in (404, 429, 500, 502, 503, 504):
-                        wait_seconds = min(10, wait_seconds + 2)
+                        retry_after = check.headers.get("Retry-After", "")
+                        try:
+                            wait_seconds = min(12, max(3, int(float(retry_after)))) if retry_after else min(10, wait_seconds + 2)
+                        except (TypeError, ValueError):
+                            wait_seconds = min(10, wait_seconds + 2)
                         continue
+                    print(f"[AI Horde] Queue check failed (HTTP {check.status_code}); moving to next provider.")
                     break
                 state = check.json()
                 estimated_wait = state.get("wait_time")
