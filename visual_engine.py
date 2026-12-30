@@ -10,34 +10,6 @@ from PIL import Image
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from huggingface_hub import InferenceClient
-
-import urllib.error
-import urllib.request
-
-
-def probe_hf_token(timeout=5.0):
-    """Return a non-secret HF token health status; never log or expose the token."""
-    token = (os.environ.get("HF_TOKEN") or "").strip()
-    if not token:
-        return "missing_hf_token"
-    request = urllib.request.Request(
-        "https://huggingface.co/api/whoami-v2",
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return f"ok_http_{response.status}"
-    except urllib.error.HTTPError as exc:
-        return f"http_{exc.code}"
-    except Exception as exc:
-        return f"error_{type(exc).__name__}"
-
-
-HF_TOKEN = os.environ.get("HF_TOKEN")
-hf_client = InferenceClient(token=HF_TOKEN) if HF_TOKEN else None
-
-
 def run_cmd(cmd):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -293,18 +265,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     full_prompt = f"Cinematic historical documentary still, {prompt}, warm golden hour and torchlight illumination, rich detail, 8k film grain, photorealistic, no text"
 
     generated = False
-    if hf_client:
-        for _ in range(2):
-            try:
-                image = hf_client.text_to_image(full_prompt, model="black-forest-labs/FLUX.1-schnell")
-                image = image.resize((1920, 1080))
-                image.save(img_path)
-                if is_valid_image(img_path):
-                    generated = True
-                    break
-            except Exception as exc:
-                print(f"[Visual Diagnostic] HF image generation failed: {type(exc).__name__}: {exc}")
-                time.sleep(2)
+    # Paid Hugging Face FLUX inference is disabled (HTTP 402; no billing).
 
     if not generated:
         # Search Commons with a concise subject phrase first; long cinematic prompts
