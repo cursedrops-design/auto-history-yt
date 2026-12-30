@@ -76,7 +76,7 @@ def _download_image(url):
     if not isinstance(url, str) or not url.startswith("https://"):
         return None
     try:
-        with requests.get(
+        with _get_with_backoff(
             url, headers=HEADERS, timeout=DOWNLOAD_TIMEOUT, stream=True
         ) as response:
             response.raise_for_status()
