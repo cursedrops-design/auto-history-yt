@@ -20,46 +20,17 @@ def get_youtube_services():
         client_secret=CLIENT_SECRET,
         scopes=[
             "https://www.googleapis.com/auth/youtube.upload",
-            "https://www.googleapis.com/auth/youtube.readonly",
-            "https://www.googleapis.com/auth/yt-analytics.readonly",
         ],
     )
     creds.refresh(Request())
     youtube = build("youtube", "v3", credentials=creds)
-    analytics = build("youtubeAnalytics", "v2", credentials=creds)
-    return youtube, analytics
+    return youtube
 
 
-def get_best_publish_time_utc(analytics):
-    """Choose a measured publish window; use a safe UTC fallback if Analytics has no rows."""
+def get_scheduled_publish_time_utc():
+    """Use one fixed daily publish time without performance-based scheduling."""
     now = datetime.datetime.now(datetime.timezone.utc)
-    end_date = now.date()
-    start_date = end_date - datetime.timedelta(days=14)
-    best_hour_utc = 17
-    try:
-        report = analytics.reports().query(
-            ids="channel==MINE",
-            startDate=start_date.isoformat(),
-            endDate=end_date.isoformat(),
-            metrics="views,estimatedMinutesWatched",
-            dimensions="day",
-            sort="-estimatedMinutesWatched",
-        ).execute()
-        rows = report.get("rows", []) or []
-        if rows:
-            top_day = rows[0][0]
-            weekday = datetime.date.fromisoformat(top_day).weekday()
-            best_hour_utc = 15 if weekday in (5, 6) else 17
-            print(
-                f"[Analytics] Highest watch-time day: {top_day}; "
-                f"using the {best_hour_utc}:00 UTC publish-time heuristic."
-            )
-        else:
-            print("[Analytics] No daily rows yet; using the safe 17:00 UTC scheduling fallback.")
-    except Exception as exc:
-        print(f"[Analytics] Could not read publish-time data; using 17:00 UTC fallback: {exc}")
-
-    target = now.replace(hour=best_hour_utc, minute=0, second=0, microsecond=0)
+    target = now.replace(hour=17, minute=0, second=0, microsecond=0)
     if target <= now + datetime.timedelta(minutes=30):
         target += datetime.timedelta(days=1)
     return target.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -128,8 +99,8 @@ def _verify_scheduled_video(youtube, video_id, publish_at):
     raise RuntimeError(f"YouTube upload could not be verified as scheduled: {last_error}") from last_error
 
 def upload_and_schedule_movie(video_path, title, description, tags, run_marker=None):
-    youtube, analytics = get_youtube_services()
-    publish_at = get_best_publish_time_utc(analytics)
+    youtube = get_youtube_services()
+    publish_at = get_scheduled_publish_time_utc()
     marker = f"<!-- auto-history-yt-run:{run_marker} -->" if run_marker else ""
     full_description = (description or "").strip()
     if marker and marker not in full_description:
@@ -194,82 +165,3 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     _verify_scheduled_video(youtube, video_id, publish_at)
     print(f"[Success] Video ID {video_id} uploaded and its scheduled status verified.")
     return video_id
-
-def get_recent_video_performance(days=90, limit=50):
-    """
-    Read existing channel Analytics for individual videos. Uses the same
-    YouTube OAuth credentials/scopes already required by this project.
-    Returns an empty dataset when the channel has no report rows yet.
-    """
-    end_date = datetime.datetime.now(datetime.timezone.utc).date()
-    start_date = end_date - datetime.timedelta(days=days)
-    metrics = (
-        "views,estimatedMinutesWatched,averageViewDuration,"
-        "averageViewPercentage,likes,comments,shares,subscribersGained"
-    )
-
-    try:
-        youtube, analytics = get_youtube_services()
-        report = analytics.reports().query(
-            ids="channel==MINE",
-            startDate=start_date.isoformat(),
-            endDate=end_date.isoformat(),
-            metrics=metrics,
-            dimensions="video",
-            sort="-estimatedMinutesWatched",
-            maxResults=limit,
-        ).execute()
-        headers = [column.get("name") for column in report.get("columnHeaders", [])]
-        rows = report.get("rows", []) or []
-        raw_records = [dict(zip(headers, row)) for row in rows]
-        video_ids = [str(row.get("video")) for row in raw_records if row.get("video")]
-
-        details = {}
-        for offset in range(0, len(video_ids), 50):
-            batch = video_ids[offset:offset + 50]
-            if not batch:
-                continue
-            response = youtube.videos().list(
-                part="snippet,statistics",
-                id=",".join(batch),
-                maxResults=len(batch),
-            ).execute()
-            for item in response.get("items", []):
-                details[item["id"]] = item
-
-        videos = []
-        for row in raw_records:
-            video_id = str(row.get("video") or "")
-            item = details.get(video_id, {})
-            snippet = item.get("snippet", {})
-            record = {"videoId": video_id, "title": snippet.get("title", video_id)}
-            for metric in (
-                "views", "estimatedMinutesWatched", "averageViewDuration",
-                "averageViewPercentage", "likes", "comments", "shares", "subscribersGained",
-            ):
-                try:
-                    record[metric] = float(row.get(metric, 0) or 0)
-                except (TypeError, ValueError):
-                    record[metric] = 0
-            record["publishedAt"] = snippet.get("publishedAt")
-            videos.append(record)
-
-        print(
-            f"[Learning] Retrieved {len(videos)} video-level Analytics rows "
-            f"from {start_date.isoformat()} through {end_date.isoformat()}."
-        )
-        return {
-            "period_start": start_date.isoformat(),
-            "period_end": end_date.isoformat(),
-            "videos": videos,
-        }
-    except Exception as exc:
-        print(
-            "[Learning] Video-level Analytics unavailable; the pipeline will "
-            f"use its last saved snapshot or a neutral baseline. Details: {exc}"
-        )
-        return {
-            "period_start": start_date.isoformat(),
-            "period_end": end_date.isoformat(),
-            "videos": [],
-        }
