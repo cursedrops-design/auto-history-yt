@@ -45,44 +45,74 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Restore Reusable Local Audio Assets
+        id: audio-assets
+        uses: actions/cache/restore@v4
+        with:
+          path: assets
+          key: documentary-audio-assets-v1-${{ runner.os }}-${{ hashFiles('generate_assets.py') }}
 
       - name: Install FFmpeg & System Dependencies
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libgl1
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! dpkg -s libgl1 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg libgl1
+          else
+            echo "[Setup] Runner already has FFmpeg and libgl1; skipping apt installation."
+          fi
 
       - name: Install Python Packages
         run: |
-          python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
       - name: Generate Copyright-Free BGM & SFX With Recovery
         shell: bash
         run: |
+          required=(
+            "assets/bgm_dark.mp3"
+            "assets/bgm_mystery.mp3"
+            "assets/sfx_whoosh.mp3"
+            "assets/sfx_map.mp3"
+          )
+          missing=()
+          for file in "${required[@]}"; do
+            if [ ! -s "$file" ]; then missing+=("$file"); fi
+          done
+
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "[Assets] Reusing all verified cached BGM/SFX files; generation skipped."
+            exit 0
+          fi
+
+          echo "[Assets] Missing cached files: ${missing[*]}; generating local assets."
           for attempt in 1 2 3; do
             echo "[Asset Recovery] Generation attempt $attempt/3"
             if python generate_assets.py; then
-              if python - <<'PY'
-          from pathlib import Path
-          required = [
-              "assets/bgm_dark.mp3",
-              "assets/bgm_mystery.mp3",
-              "assets/sfx_whoosh.mp3",
-              "assets/sfx_map.mp3",
-          ]
-          missing = [name for name in required if not Path(name).is_file() or Path(name).stat().st_size == 0]
-          if missing:
-              raise SystemExit("Missing/empty generated assets: " + ", ".join(missing))
-          print("[Assets] All required local BGM/SFX files verified.")
-          PY
-              then
+              missing=()
+              for file in "${required[@]}"; do
+                if [ ! -s "$file" ]; then missing+=("$file"); fi
+              done
+              if [ "${#missing[@]}" -eq 0 ]; then
+                echo "[Assets] All required local BGM/SFX files verified."
                 exit 0
               fi
+              echo "[Assets] Missing/empty generated assets: ${missing[*]}" >&2
             fi
             if [ "$attempt" -lt 3 ]; then sleep $((attempt * 10)); fi
           done
           echo "Asset generation failed after 3 attempts." >&2
           exit 1
+
+      - name: Save Reusable Local Audio Assets
+        if: success() && steps.audio-assets.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: assets
+          key: documentary-audio-assets-v1-${{ runner.os }}-${{ hashFiles('generate_assets.py') }}
 
       - name: Run Full Documentary Movie Engine With Recovery
         env:
