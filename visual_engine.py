@@ -607,7 +607,8 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=1):
         "extra limbs, malformed hands, duplicate people, collage, split screen, low resolution"
     )
 
-    # Discover currently active community models instead of assuming a model is online.
+    # Use only models whose published license permits commercial use (Apache-2.0).
+    approved_models = {"Flux.1-Schnell fp8 (Compact)", "Z-Image-Turbo"}
     model_names = []
     try:
         model_response = requests.get(
@@ -616,20 +617,17 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=1):
         if model_response.ok:
             model_rows = model_response.json()
             if isinstance(model_rows, list):
-                ranked = sorted(
-                    (row for row in model_rows if isinstance(row, dict)),
-                    key=lambda row: (
-                        int(row.get("count", 0) or 0),
-                        float(row.get("performance", 0) or 0),
-                    ),
-                    reverse=True,
-                )
                 model_names = [
-                    str(row.get("name")) for row in ranked
-                    if row.get("name") and int(row.get("count", 0) or 0) > 0
-                ][:4]
+                    str(row.get("name")) for row in model_rows
+                    if isinstance(row, dict)
+                    and row.get("name") in approved_models
+                    and int(row.get("count", 0) or 0) > 0
+                ]
     except (requests.RequestException, ValueError, TypeError):
         pass
+    if not model_names:
+        print("[AI Horde] No active Apache-2.0 image worker is available; checking archive providers.")
+        return None
 
     for attempt in range(max(1, int(max_attempts))):
         seed = random.randint(1, 2_000_000_000)
@@ -638,8 +636,8 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=1):
             "params": {
                 "sampler_name": "k_euler",
                 "cfg_scale": 7.0,
-                "height": 768,
-                "width": 1360,
+                "height": 576,
+                "width": 1024,
                 "steps": 24,
                 "n": 1,
                 "seed": str(seed),
