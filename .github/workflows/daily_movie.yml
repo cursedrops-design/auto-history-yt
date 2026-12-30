@@ -46,6 +46,14 @@ jobs:
           restore-keys: |
             documentary-recovery-${{ github.event.inputs.recovery_run_id != '' && github.event.inputs.recovery_run_id != '0' && github.event.inputs.recovery_run_id || github.run_id }}-
 
+      - name: Restore Reusable Verified Historical Visual Pool
+        uses: actions/cache/restore@v4
+        with:
+          path: build_cache/verified_historical_image_pool
+          key: documentary-verified-visual-pool-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            documentary-verified-visual-pool-${{ runner.os }}-
+
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
@@ -135,8 +143,16 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             echo "[Pipeline Recovery] Full pipeline attempt $attempt/3"
-            if python main.py; then
+            set +e
+            python main.py 2>&1 | tee pipeline_attempt.log
+            pipeline_status=${PIPESTATUS[0]}
+            set -e
+            if [ "$pipeline_status" -eq 0 ]; then
               exit 0
+            fi
+            if grep -q "NON_RETRYABLE_VISUAL_FAILURE" pipeline_attempt.log; then
+              echo "[Pipeline Recovery] Stopping: deterministic visual-source failure is not repaired by rerunning the full pipeline." >&2
+              exit "$pipeline_status"
             fi
             if [ "$attempt" -lt 3 ]; then
               sleep $((attempt * 30))
@@ -144,6 +160,17 @@ jobs:
           done
           echo "Documentary pipeline failed after 3 checkpoint-aware attempts." >&2
           exit 1
+
+      - name: Prepare Reusable Verified Historical Visual Pool
+        if: always()
+        run: mkdir -p build_cache/verified_historical_image_pool
+
+      - name: Save Reusable Verified Historical Visual Pool
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: build_cache/verified_historical_image_pool
+          key: documentary-verified-visual-pool-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save Documentary Checkpoints
         if: always()

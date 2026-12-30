@@ -13,6 +13,7 @@ from PIL import Image
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from archive_visual_sources import fetch_free_historical_image
 def run_cmd(cmd):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -20,37 +21,39 @@ def run_cmd(cmd):
 # Wikimedia Commons asks clients to avoid burst traffic. Keep requests spaced
 # across every visual segment in this process and respect server Retry-After.
 _COMMONS_NEXT_REQUEST_AT = 0.0
+_COMMONS_BLOCKED_UNTIL = 0.0
 
 
 def commons_get(url, **kwargs):
-    global _COMMONS_NEXT_REQUEST_AT
+    global _COMMONS_NEXT_REQUEST_AT, _COMMONS_BLOCKED_UNTIL
     headers = dict(kwargs.pop("headers", {}) or {})
     headers.setdefault("User-Agent", "GlobalHistoryDocBot/1.3 (documentary media retrieval)")
     kwargs["headers"] = headers
-    last_response = None
-    for attempt in range(4):
-        wait = _COMMONS_NEXT_REQUEST_AT - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        response = requests.get(url, **kwargs)
-        _COMMONS_NEXT_REQUEST_AT = time.monotonic() + 1.5
-        last_response = response
-        if response.status_code != 429 and response.status_code < 500:
-            return response
-        if attempt == 3:
-            return response
+
+    now = time.monotonic()
+    if now < _COMMONS_BLOCKED_UNTIL:
+        blocked = requests.Response()
+        blocked.status_code = 429
+        blocked.url = url
+        blocked._content = b"Wikimedia circuit breaker is open"
+        blocked.headers["Retry-After"] = str(max(1, int(_COMMONS_BLOCKED_UNTIL - now)))
+        print("[Visual] Wikimedia circuit breaker open; skipping further requests for this cooldown.")
+        return blocked
+
+    wait = _COMMONS_NEXT_REQUEST_AT - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    response = requests.get(url, **kwargs)
+    _COMMONS_NEXT_REQUEST_AT = time.monotonic() + 1.5
+    if response.status_code == 429:
         retry_after = response.headers.get("Retry-After", "")
         try:
-            delay = float(retry_after) if retry_after else (3 * (2 ** attempt))
+            cooldown = float(retry_after) if retry_after else 120.0
         except (TypeError, ValueError):
-            delay = 3 * (2 ** attempt)
-        delay = min(30.0, max(2.0, delay))
-        print(
-            f"[Visual] Wikimedia HTTP {response.status_code}; "
-            f"rate-aware retry {attempt + 1}/3 in {delay:.1f}s."
-        )
-        time.sleep(delay)
-    return last_response
+            cooldown = 120.0
+        _COMMONS_BLOCKED_UNTIL = time.monotonic() + min(300.0, max(60.0, cooldown))
+        print(f"[Visual] Wikimedia HTTP 429; opening {int(_COMMONS_BLOCKED_UNTIL - time.monotonic())}s circuit breaker.")
+    return response
 
 
 def _commons_used_assets_path(out_mp4):
@@ -72,7 +75,7 @@ def _load_used_commons_assets(out_mp4):
     return {"titles": [], "sha256": []}
 
 
-def _remember_commons_asset(out_mp4, title, content):
+def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons"):
     path = _commons_used_assets_path(out_mp4)
     data = _load_used_commons_assets(out_mp4)
     title_key = str(title).strip().lower()
@@ -85,6 +88,94 @@ def _remember_commons_asset(out_mp4, title, content):
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
     os.replace(temp, path)
+
+    # Keep the original, verified subject-matched stills in this run's build
+    # cache so a temporary Commons outage does not force chapter regeneration.
+    pool_dir = os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "verified_historical_image_pool")
+    os.makedirs(pool_dir, exist_ok=True)
+    # Bound the reusable cache: reject unusually large originals and retain
+    # only the newest 80 verified stills to keep Actions cache size controlled.
+    if len(content) > 15 * 1024 * 1024:
+        print("[Visual Cache] Skipping oversized historical still (>15 MB).")
+        return
+    image_path = os.path.join(pool_dir, f"{digest}.img")
+    if not os.path.exists(image_path):
+        temp_image = image_path + ".tmp"
+        with open(temp_image, "wb") as handle:
+            handle.write(content)
+        os.replace(temp_image, image_path)
+    manifest_path = os.path.join(pool_dir, f"{digest}.json")
+    manifest_tmp = manifest_path + ".tmp"
+    with open(manifest_tmp, "w", encoding="utf-8") as handle:
+        json.dump({"title": str(title), "sha256": digest, "source": str(source), "saved_at": time.time()}, handle, ensure_ascii=False)
+    os.replace(manifest_tmp, manifest_path)
+
+    manifests = []
+    for filename in os.listdir(pool_dir):
+        if filename.endswith(".json"):
+            try:
+                with open(os.path.join(pool_dir, filename), "r", encoding="utf-8") as handle:
+                    entry = json.load(handle)
+                manifests.append((float(entry.get("saved_at", 0)), filename, str(entry.get("sha256", ""))))
+            except (OSError, ValueError, TypeError):
+                continue
+    manifests.sort(reverse=True)
+    for _, filename, old_digest in manifests[80:]:
+        for stale_path in (
+            os.path.join(pool_dir, filename),
+            os.path.join(pool_dir, f"{old_digest}.img"),
+        ):
+            try:
+                os.remove(stale_path)
+            except OSError:
+                pass
+
+
+def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
+    pool_dir = os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "verified_historical_image_pool")
+    if not os.path.isdir(pool_dir):
+        return None
+    candidates = []
+    for name in os.listdir(pool_dir):
+        if not name.endswith(".json"):
+            continue
+        meta_path = os.path.join(pool_dir, name)
+        try:
+            with open(meta_path, "r", encoding="utf-8") as handle:
+                meta = json.load(handle)
+            title = str(meta.get("title", ""))
+            digest = str(meta.get("sha256", ""))
+            title_tokens = set(re.findall(r"[a-z0-9]+", title.lower()))
+            matches = len(query_tokens.intersection(title_tokens))
+            image_path = os.path.join(pool_dir, f"{digest}.img")
+            if digest and os.path.isfile(image_path) and matches > 0:
+                candidates.append((matches, title, digest, image_path))
+        except (OSError, ValueError, TypeError):
+            continue
+    if not candidates:
+        return None
+    # Prefer the strongest title match; rotate deterministically across matches.
+    candidates.sort(
+        key=lambda item: (
+            -item[0],
+            -os.path.getmtime(item[3]),
+            item[2],
+        )
+    )
+    selected = candidates[0]
+    with open(selected[3], "rb") as source, open(f"{out_mp4}_base.png", "wb") as target:
+        target.write(source.read())
+    if not is_valid_image(f"{out_mp4}_base.png"):
+        try:
+            os.remove(f"{out_mp4}_base.png")
+        except OSError:
+            pass
+        return None
+    print(
+        "[Visual] Reusing cached verified historical still "
+        f"({selected[0]} subject-token matches): {selected[1][:120]}"
+    )
+    return selected[1]
 
 
 def is_valid_video(path):
@@ -469,8 +560,43 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     if not generated:
         if os.path.exists(img_path):
             os.remove(img_path)
-        print("[Visual Quality Gate] No real or generated historical image was available; refusing abstract placeholder visuals.")
-        return None
+
+        # Try independent, free public-domain archives before reusing an older
+        # cached still. Both sources are keyless and have bounded request counts.
+        archive_query = " ".join(subject_words[:6])
+        archive_asset = fetch_free_historical_image(archive_query, query_tokens)
+        if archive_asset:
+            archive_bytes = archive_asset.get("content", b"")
+            with open(img_path, "wb") as image_file:
+                image_file.write(archive_bytes)
+            if is_valid_image(img_path):
+                generated = True
+                _remember_commons_asset(
+                    out_mp4,
+                    archive_asset.get("title") or archive_query,
+                    archive_bytes,
+                    source=archive_asset.get("source") or "Public archive",
+                )
+                print(
+                    "[Visual] Using verified free public-domain archive image: "
+                    f"{archive_asset.get('source')} — {str(archive_asset.get('title', ''))[:120]}"
+                )
+            else:
+                try:
+                    os.remove(img_path)
+                except OSError:
+                    pass
+
+        if not generated:
+            cached_title = None
+        if not generated:
+            cached_title = _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes)
+        if not generated and cached_title:
+            generated = True
+            print("[Visual Quality Gate] Cached still passed subject-title relevance and image validation.")
+        elif not generated:
+            print("[Visual Quality Gate] No relevant verified public-domain archive or cached image was available; refusing abstract placeholder visuals.")
+            return None
 
     try:
         # Render camera motion in FFmpeg instead of drawing every frame in Python.
