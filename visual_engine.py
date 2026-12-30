@@ -302,63 +302,12 @@ def is_valid_image(img_path):
 
 
 def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
-    """Generates a high-res historical scene and applies 2.5D depth parallax + moving dust/embers VFX."""
+    """Animates a Wikimedia Commons historical image with 2.5D parallax and restrained VFX."""
     img_path = f"{out_mp4}_base.png"
     full_prompt = f"Cinematic historical documentary still, {prompt}, warm golden hour and torchlight illumination, rich detail, 8k film grain, photorealistic, no text"
 
     generated = False
-    # Paid Hugging Face FLUX inference is disabled (HTTP 402; no billing).
-    cache_dir = os.path.join("build_cache", "pollinations_image_cache")
-    os.makedirs(cache_dir, exist_ok=True)
-    cache_key = hashlib.sha256(full_prompt.encode("utf-8")).hexdigest()
-    cache_path = os.path.join(cache_dir, cache_key + ".jpg")
-    if os.path.exists(cache_path) and os.path.getsize(cache_path) > 12000 and is_valid_image(cache_path):
-        try:
-            import shutil
-            shutil.copy2(cache_path, img_path)
-            generated = is_valid_image(img_path)
-            if generated:
-                print("[Visual] Pollinations disk cache hit.")
-        except Exception as cache_error:
-            print(f"[Visual] Pollinations cache read skipped: {type(cache_error).__name__}.")
-
-    # Primary no-key image provider: Pollinations (bounded retries, no billing).
-    if not generated:
-        for attempt in range(2):
-            try:
-                safe_q = requests.utils.quote(full_prompt[:900])
-                seed = int(cache_key[:8], 16) % 999999 + 1
-                image_response = requests.get(
-                    f"https://image.pollinations.ai/prompt/{safe_q}?width=1920&height=1080&seed={seed}&nologo=true&enhance=true",
-                    headers={"User-Agent": "GlobalHistoryDocBot/1.0"},
-                    timeout=45,
-                )
-                content_type = image_response.headers.get("Content-Type", "")
-                print(f"[Visual] Pollinations attempt {attempt + 1}: HTTP {image_response.status_code}, type={content_type}, bytes={len(image_response.content)}.")
-                if image_response.status_code in (401, 402, 403):
-                    print("[Visual] Pollinations is unavailable without payment/auth; skipping provider.")
-                    break
-                if image_response.status_code == 429 or image_response.status_code >= 500:
-                    if attempt == 0:
-                        time.sleep(1.5)
-                    continue
-                if image_response.status_code == 200 and content_type.startswith("image/") and len(image_response.content) > 12000:
-                    with open(img_path, "wb") as image_file:
-                        image_file.write(image_response.content)
-                    if is_valid_image(img_path):
-                        generated = True
-                        try:
-                            import shutil
-                            shutil.copy2(img_path, cache_path)
-                        except Exception as cache_error:
-                            print(f"[Visual] Pollinations cache write skipped: {type(cache_error).__name__}.")
-                        print("[Visual] Pollinations historical image generation succeeded and cached.")
-                        break
-            except Exception as image_error:
-                print(f"[Visual] Pollinations attempt {attempt + 1} failed: {type(image_error).__name__}: {image_error}")
-                if attempt == 0:
-                    time.sleep(1.5)
-
+    # Wikimedia Commons is the only visual retrieval fallback; no paid or hosted image API.
     # Secondary fallback: Wikimedia Commons, only when Pollinations did not work.
     if not generated:
         try:
