@@ -22,6 +22,7 @@ def main():
     # Force offline mode so this proof specifically exercises the bundled
     # repository fallback rather than depending on archive uptime or API keys.
     visual_engine.fetch_free_historical_image = lambda *args, **kwargs: None
+    visual_engine._generate_ai_horde_image = lambda *args, **kwargs: None
     visual_engine.run_cmd = lambda command: run([FFMPEG if command[0] == "ffmpeg" else command[0], *command[1:]])
     scenes = [
         ("Antikythera mechanism artifact", "archive_artifact"),
