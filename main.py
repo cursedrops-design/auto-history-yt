@@ -269,60 +269,140 @@ def _validate_chapter_script(data):
     return data
 
 
+def _validate_chapter_block(data, expected_block_num):
+    """Validate one independently generated three-segment block."""
+    if not isinstance(data, dict):
+        raise ValueError(f"Block {expected_block_num} response must be a JSON object.")
+
+    # Accept only the documented single-block envelope or its direct object.
+    if isinstance(data.get("block"), dict):
+        block = data["block"]
+    elif isinstance(data.get("blocks"), list) and len(data["blocks"]) == 1:
+        block = data["blocks"][0]
+    else:
+        block = data
+
+    if not isinstance(block, dict):
+        raise ValueError(f"Block {expected_block_num} is not an object.")
+    returned_num = block.get("block_num")
+    if returned_num is not None and int(returned_num) != expected_block_num:
+        raise ValueError(
+            f"Expected block_num {expected_block_num}, received {returned_num!r}."
+        )
+    segments = block.get("segments")
+    if not isinstance(segments, list) or len(segments) != 3:
+        raise ValueError(
+            f"Block {expected_block_num} must contain exactly 3 visual segments."
+        )
+
+    block["block_num"] = expected_block_num
+    for segment_index, segment in enumerate(segments, start=1):
+        if not isinstance(segment, dict) or not str(segment.get("narration", "")).strip():
+            raise ValueError(
+                f"Block {expected_block_num}, segment {segment_index} has no narration."
+            )
+        if segment.get("visual_type") not in {"MAP", "BROLL", "AI_MOTION", "VFX_SCENE"}:
+            segment["visual_type"] = "VFX_SCENE"
+        if segment.get("emotion") not in {"suspense", "dramatic", "solemn"}:
+            segment["emotion"] = "solemn"
+        segment.setdefault("visual_query", "Historically accurate documentary scene")
+        if not isinstance(segment.get("route_points"), list):
+            segment["route_points"] = []
+        if segment["visual_type"] != "MAP":
+            segment["route_points"] = []
+    return block
+
+
 def generate_chapter_script(topic, chapter_info, prev_hook, learning_brief):
-    chapter_num = chapter_info["chapter_num"]
-    # Keep the prompt bounded: large learning reports can crowd out the actual script.
+    """Generate and checkpoint-ready validate six blocks independently.
+
+    A malformed response only costs a retry for that block; completed blocks
+    remain in memory and are never regenerated while this chapter is assembled.
+    """
+    chapter_num = int(chapter_info["chapter_num"])
     lessons = (learning_brief or "")[:2500]
-    prompt = f"""
-Create a factual, cinematic English documentary script for Chapter {chapter_num}: "{chapter_info['chapter_title']}".
+    blocks = []
+    errors = []
+
+    for block_num in range(1, 7):
+        continuity_hook = (
+            str(blocks[-1]["segments"][-1]["narration"]).strip()
+            if blocks else str(prev_hook or "")
+        )
+        prompt = f"""
+Create ONLY block {block_num} of 6 for a factual, cinematic English documentary.
 Movie: "{topic}"
+Chapter {chapter_num}: "{chapter_info['chapter_title']}"
 Chapter focus: {chapter_info['summary_focus']}
-Previous chapter hook: "{prev_hook}"
+Previous chapter/block ending to continue naturally from: "{continuity_hook}"
 Performance lessons (use only if supported by measurements):
 {lessons}
 
-Return JSON only. The top-level "blocks" array MUST contain exactly 6 objects, with block_num values 1, 2, 3, 4, 5, 6 in order. Every block MUST contain exactly 3 segment objects (18 segments total); never stop after 5 blocks.
-Each block should contain about 150-170 spoken words across its three segments.
-Each segment must contain:
-- narration: roughly 50-56 spoken words, written for compelling spoken performance, not an encyclopedia. Use varied sentence lengths, natural contractions where appropriate, deliberate punctuation, occasional short dramatic sentences, and meaningful pauses through punctuation. Build a clear emotional beat for the selected emotion; vary intensity naturally, avoid repetitive dramatic clichés, and make the wording sound natural when read aloud. Never add stage directions or markdown.
-- emotion: suspense, dramatic, or solemn; choose the emotion that genuinely fits this exact moment.
+Return one JSON object only, with this exact shape:
+{{"block":{{"block_num":{block_num},"segments":[
+  {{"narration":"...","emotion":"suspense","visual_type":"BROLL","visual_query":"...","route_points":[]}},
+  {{"narration":"...","emotion":"dramatic","visual_type":"VFX_SCENE","visual_query":"...","route_points":[]}},
+  {{"narration":"...","emotion":"solemn","visual_type":"MAP","visual_query":"...","route_points":[[0,0],[1,1]]}}
+]}}}}
+
+The block MUST have block_num={block_num} and exactly 3 complete segments.
+Each narration should be roughly 50-56 spoken words (about 150-170 words total).
+Write for compelling spoken performance, not an encyclopedia: vary sentence lengths,
+use natural contractions where appropriate, deliberate punctuation and meaningful
+pauses. Build a clear emotional beat for the selected emotion; vary intensity naturally,
+avoid repetitive dramatic clichés, and never include stage directions or markdown.
+Each segment must include:
+- narration: original, factual spoken narration, roughly 50-56 words
+- emotion: suspense, dramatic, or solemn; fit this exact moment
 - visual_type: MAP, BROLL, AI_MOTION, or VFX_SCENE
-- visual_query: a specific, historically grounded shot brief (subject, period-accurate setting/clothing/objects, action, camera framing and lighting). Avoid vague phrases, generic radar graphics, abstract particles, repeated establishing shots, and modern objects. Vary composition across segments (wide, medium, close-up, aerial, artifact detail) and describe a distinct camera move or viewpoint for each scene.
-- route_points: include 2-3 real geographic coordinates only for MAP; otherwise []
-End the third segment of every block with a meaningful curiosity hook.
-Do not invent quotations, facts, dates, or evidence. Vary visual types naturally.
-
-Required JSON shape:
-{{"blocks":[{{"block_num":1,"segments":[{{"narration":"...","emotion":"suspense","visual_type":"BROLL","visual_query":"...","route_points":[]}}]}}]}}
-The example shows the shape only; return all 6 blocks and 18 complete segments.
+- visual_query: a specific, historically grounded shot brief with subject, period-accurate
+  setting/clothing/objects, action, camera framing and lighting. Avoid vague phrases,
+  generic radar graphics, abstract particles, repeated establishing shots and modern
+  objects. Vary wide, medium, close-up, aerial and artifact-detail compositions.
+- route_points: 2-3 real geographic coordinate pairs only for MAP; otherwise []
+End segment 3 with a meaningful curiosity hook that naturally leads into the next block.
+Do not invent quotations, facts, dates or evidence. Do not write any other blocks.
 """
-    errors = []
-    compact_prompt = (
-        "Return compact valid JSON only. Exactly 6 blocks, 3 segments each. "
-        "Each narration 45-55 words. No markdown. Keep visual_query concise. "
-        "The top-level JSON object MUST contain a key named blocks whose value is an array.\n"
-        + prompt[:5000]
-    )
-    # Validate provider output inside the failover loop. A syntactically valid but
-    # structurally wrong Gemini object must not prevent the independent Groq fallback.
-    providers = [
-        ("Gemini with rate-aware Groq fallback", lambda: call_gemini_json_with_retry(prompt)),
-        ("Groq compact JSON retry", lambda: call_groq_json(compact_prompt)),
-    ]
-    for provider_name, generate in providers:
-        try:
-            result = _validate_chapter_script(generate())
-            print(f"[Chapter {chapter_num}] Script validated: 6 blocks, 18 narration segments ({provider_name}).")
-            return result
-        except Exception as exc:
-            errors.append(f"{provider_name}: {type(exc).__name__}: {exc}")
-            print(f"[Chapter {chapter_num}] {provider_name} script attempt failed: {type(exc).__name__}: {exc}")
-            time.sleep(3)
-    raise RuntimeError(
-        f"Chapter {chapter_num} script generation failed after Gemini/Groq schema-aware failover. "
-        f"No placeholder was substituted. Details: {' | '.join(errors)}"
-    )
 
+        block_error = None
+        for attempt in range(1, 4):
+            try:
+                generated = call_gemini_json_with_retry(prompt)
+                block = _validate_chapter_block(generated, block_num)
+                blocks.append(block)
+                print(
+                    f"[Chapter {chapter_num}] Block {block_num}/6 validated "
+                    f"({len(block['segments'])} narration segments)."
+                )
+                block_error = None
+                break
+            except Exception as exc:
+                block_error = exc
+                errors.append(
+                    f"block {block_num} attempt {attempt}/3: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                print(
+                    f"[Chapter {chapter_num}] Block {block_num}/6 attempt "
+                    f"{attempt}/3 failed: {type(exc).__name__}: {exc}"
+                )
+                if attempt < 3:
+                    time.sleep(min(12, 3 * attempt))
+
+        if block_error is not None:
+            raise RuntimeError(
+                f"Chapter {chapter_num} block {block_num} failed after 3 "
+                f"independent attempts. No placeholder was substituted. "
+                f"Details: {block_error}"
+            ) from block_error
+
+    # Final whole-chapter validation remains the gate before writing script cache.
+    result = _validate_chapter_script({"blocks": blocks})
+    print(
+        f"[Chapter {chapter_num}] Complete script validated: "
+        "6 independently generated blocks, 18 narration segments."
+    )
+    return result
 
 async def synthesize_emotional_voice(text, emotion, out_mp3):
     # Edge Neural voices do not expose reliable emotion-style controls through edge-tts.
