@@ -132,20 +132,19 @@ def _verify_scheduled_video(youtube, video_id, publish_at):
 
 def _sanitize_tags(tags):
     cleaned = []
-    total_len = 0
     seen = set()
-    for raw in (tags or []):
-        tag = re.sub(r"[\\r\\n\\t<>]+", " ", str(raw or "")).strip().lstrip("#")[:30]
-        key = tag.casefold()
+    total_len = 0
+    for item in (tags or []):
+        tag = re.sub(r"[\r\n\t<>]+", " ", str(item or "")).strip().lstrip("#")[:30]
+        key = tag.lower()
         if not tag or key in seen:
             continue
         if len(cleaned) >= 15 or total_len + len(tag) > 450:
-            continue
-        cleaned.append(tag)
+            break
         seen.add(key)
+        cleaned.append(tag)
         total_len += len(tag)
     return cleaned
-
 
 def _clean_text(value, limit):
     cleaned = re.sub(r"[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f]+", " ", str(value or ""))
