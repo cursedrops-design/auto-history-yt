@@ -65,7 +65,16 @@ def commons_get(url, **kwargs):
 
 
 def _commons_used_assets_path(out_mp4):
-    return os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "used_commons_visuals.json")
+    # One registry shared by every chapter and documentary run. The workflow
+    # restores/saves this small file through Actions cache; media bytes are
+    # never cached for later reuse.
+    root = os.path.dirname(os.path.abspath(out_mp4))
+    while root != os.path.dirname(root) and os.path.basename(root) not in {"build_cache", "build"}:
+        root = os.path.dirname(root)
+    if os.path.basename(root) not in {"build_cache", "build"}:
+        root = os.path.join(os.getcwd(), "build_cache")
+    os.makedirs(root, exist_ok=True)
+    return os.path.join(root, "used_commons_visuals.json")
 
 
 def _load_used_commons_assets(out_mp4):
@@ -84,6 +93,7 @@ def _load_used_commons_assets(out_mp4):
 
 
 def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons"):
+    """Persist fingerprints only; never retain media bytes for future reuse."""
     path = _commons_used_assets_path(out_mp4)
     data = _load_used_commons_assets(out_mp4)
     title_key = str(title).strip().lower()
@@ -92,52 +102,18 @@ def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons")
         data["titles"].append(title_key)
     if digest not in data["sha256"]:
         data["sha256"].append(digest)
+    data["titles"] = data["titles"][-10000:]
+    data["sha256"] = data["sha256"][-10000:]
     temp = path + ".tmp"
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
     os.replace(temp, path)
 
-    # Keep the original, verified subject-matched stills in this run's build
-    # cache so a temporary Commons outage does not force chapter regeneration.
-    pool_dir = os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "verified_historical_image_pool")
-    os.makedirs(pool_dir, exist_ok=True)
-    # Bound the reusable cache: reject unusually large originals and retain
-    # only the newest 80 verified stills to keep Actions cache size controlled.
-    if len(content) > 15 * 1024 * 1024:
-        print("[Visual Cache] Skipping oversized historical still (>15 MB).")
-        return
-    image_path = os.path.join(pool_dir, f"{digest}.img")
-    if not os.path.exists(image_path):
-        temp_image = image_path + ".tmp"
-        with open(temp_image, "wb") as handle:
-            handle.write(content)
-        os.replace(temp_image, image_path)
-    manifest_path = os.path.join(pool_dir, f"{digest}.json")
-    manifest_tmp = manifest_path + ".tmp"
-    with open(manifest_tmp, "w", encoding="utf-8") as handle:
-        json.dump({"title": str(title), "sha256": digest, "source": str(source), "saved_at": time.time()}, handle, ensure_ascii=False)
-    os.replace(manifest_tmp, manifest_path)
 
-    manifests = []
-    for filename in os.listdir(pool_dir):
-        if filename.endswith(".json"):
-            try:
-                with open(os.path.join(pool_dir, filename), "r", encoding="utf-8") as handle:
-                    entry = json.load(handle)
-                manifests.append((float(entry.get("saved_at", 0)), filename, str(entry.get("sha256", ""))))
-            except (OSError, ValueError, TypeError):
-                continue
-    manifests.sort(reverse=True)
-    for _, filename, old_digest in manifests[80:]:
-        for stale_path in (
-            os.path.join(pool_dir, filename),
-            os.path.join(pool_dir, f"{old_digest}.img"),
-        ):
-            try:
-                os.remove(stale_path)
-            except OSError:
-                pass
-
+def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
+    """Legacy compatibility shim: historical media is never reused."""
+    print("[Visual Quality Gate] Cross-scene and cross-video visual reuse is disabled.")
+    return None
 
 def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
     pool_dir = os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "verified_historical_image_pool")
@@ -597,21 +573,34 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             archive_asset = None
 
     if not os.path.isfile(img_path):
-        cached_title = _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes)
-        if cached_title:
-            source_kind = "verified_cache"
-            print("[Visual Quality Gate] Reusing a verified, subject-matched cached still.")
-        else:
-            fallback_path = _render_local_fallback_asset(prompt, out_mp4)
-            if not fallback_path:
-                print("[Visual Fallback] Online sources and bundled asset pack unavailable; refusing unrelated visuals.")
-                return None
-            img_path = fallback_path
-            source_kind = "bundled_fallback"
+        # Never substitute an asset used by an earlier scene or documentary.
+        fallback_path = _render_local_fallback_asset(prompt, out_mp4)
+        if not fallback_path:
+            print("[Visual Fallback] No fresh subject-matched visual is available; refusing reused or unrelated media.")
+            return None
+        with open(fallback_path, "rb") as fallback_file:
+            fallback_content = fallback_file.read()
+        fallback_digest = hashlib.sha256(fallback_content).hexdigest()
+        if fallback_digest in used_hashes:
+            print("[Visual Quality Gate] Bundled fallback was used previously; refusing duplicate visual.")
+            try:
+                os.remove(fallback_path)
+            except OSError:
+                pass
+            return None
+        _remember_commons_asset(
+            out_mp4, f"bundled:{os.path.basename(fallback_path)}:{fallback_digest}",
+            fallback_content, source="Bundled historical illustration",
+        )
+        img_path = fallback_path
+        source_kind = "bundled_fallback"
 
     try:
         total_frames = max(int(round(float(duration_sec) * 24)), 24)
-        motion_variant = sum(str(prompt).encode("utf-8")) % 4
+        motion_seed = hashlib.sha256(
+            str(prompt).encode("utf-8") + hashlib.sha256(open(img_path, "rb").read()).digest()
+        ).digest()
+        motion_variant = int.from_bytes(motion_seed[:4], "big") % 4
         center_x = "iw/2-(iw/zoom/2)"
         center_y = "ih/2-(ih/zoom/2)"
         pan_x = [
