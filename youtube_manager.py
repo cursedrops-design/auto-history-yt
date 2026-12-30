@@ -66,11 +66,10 @@ def get_best_publish_time_utc(analytics):
         rows = report.get("rows", []) or []
         if rows:
             top_day = rows[0][0]
-            weekday = datetime.date.fromisoformat(top_day).weekday()
             best_hour_local = fallback_hour
             print(
                 f"[Analytics] Highest watch-time day: {top_day}; "
-                f"using {best_hour_local:02d}:00 {timezone_name} on the corresponding weekday."
+                f"using the explicit {best_hour_local:02d}:00 {timezone_name} publish window."
             )
         else:
             print(
