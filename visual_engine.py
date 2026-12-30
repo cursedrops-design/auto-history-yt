@@ -588,6 +588,8 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                     pass
 
         if not generated:
+            cached_title = None
+        if not generated:
             cached_title = _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes)
         if not generated and cached_title:
             generated = True
