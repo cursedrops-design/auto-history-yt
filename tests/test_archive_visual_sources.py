@@ -13,6 +13,11 @@ class ArchiveVisualSourceTests(unittest.TestCase):
         self.assertEqual(variants[0], "Antikythera Mechanism Greek")
         self.assertNotIn("documentary", " ".join(variants).lower())
 
+    def test_supplied_prompt_tokens_are_normalized_before_search(self):
+        noisy = {"antikythera", "mechanism", "ancient", "computer", "unsolved", "secrets"}
+        normalized = sources._tokens(" ".join(noisy))
+        self.assertEqual(normalized, {"antikythera", "mechanism"})
+
     def test_openverse_accepts_only_cc0_or_public_domain_mark(self):
         response = Mock()
         response.status_code = 200
