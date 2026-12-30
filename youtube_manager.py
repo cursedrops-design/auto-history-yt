@@ -168,14 +168,19 @@ def _verify_private_video(youtube, video_id):
 def upload_and_schedule_movie(video_path, title, description, tags, run_marker=None):
     youtube, analytics = get_youtube_services()
     publish_at = get_best_publish_time_utc(analytics)
-    marker = f"<!-- auto-history-yt-run:{run_marker} -->" if run_marker else ""
+    marker = f"AUTO_HISTORY_YT_RUN_{run_marker}" if run_marker else ""
     # YouTube rejects descriptions containing disallowed control characters.
     full_description = str(description or "")
     full_description = full_description.replace("\r\n", "\n").replace("\r", "\n")
     full_description = "".join(
-        char for char in full_description
-        if char in "\n\t" or (ord(char) >= 32 and not 127 <= ord(char) <= 159)
-    ).strip()
+        char if (char in "\n\t" or (ord(char) >= 32 and not 127 <= ord(char) <= 159)) else " "
+        for char in full_description
+    )
+    # Keep the upload description plain-text only; angle brackets can make
+    # generated markup/comment fragments invalid to the YouTube API.
+    full_description = full_description.replace("<", " ").replace(">", " ")
+    full_description = re.sub(r"[ \t]+", " ", full_description)
+    full_description = re.sub(r"\n{3,}", "\n\n", full_description).strip()
 
     if marker and marker not in full_description:
         available = max(0, 5000 - len(marker) - 2)
