@@ -67,10 +67,7 @@ def test_ai_horde_queue_wait_and_result():
         FakeResponse({"done": True, "faulted": False, "is_possible": True}),
         FakeResponse({"generations": [{"img": image_data, "worker_name": "test-worker", "model": "Z-Image-Turbo"}]}),
     ]
-    with patch.object(visual_engine.requests, "get", side_effect=responses), \\
-         patch.object(visual_engine.requests, "post", return_value=FakeResponse({"id": "test-request"}, 202)), \\
-         patch.object(visual_engine.time, "sleep", return_value=None), \\
-         patch.object(visual_engine, "_is_near_duplicate_image", return_value=False):
+    with patch.object(visual_engine.requests, "get", side_effect=responses), patch.object(visual_engine.requests, "post", return_value=FakeResponse({"id": "test-request"}, 202)), patch.object(visual_engine.time, "sleep", return_value=None), patch.object(visual_engine, "_is_near_duplicate_image", return_value=False):
         result = visual_engine._generate_ai_horde_image("test historical scene", "unused.mp4", {})
     if result != image_bytes:
         raise SystemExit("AI Horde queue lifecycle regression: did not retrieve completed image.")
