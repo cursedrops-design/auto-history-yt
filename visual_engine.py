@@ -482,15 +482,54 @@ def _render_local_fallback_asset(prompt, out_mp4):
         print(f"[Visual Fallback] Bundled asset is missing: {selected}.")
         return None
     converter = shutil.which("rsvg-convert")
-    if not converter:
-        print("[Visual Fallback] rsvg-convert is unavailable; cannot render bundled SVG asset.")
-        return None
     target = f"{out_mp4}_base.png"
     try:
-        subprocess.run(
-            [converter, "-w", "2160", "-h", "1215", "-o", target, source],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        if converter:
+            subprocess.run(
+                [converter, "-w", "2160", "-h", "1215", "-o", target, source],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        else:
+            # Pillow-only raster fallback keeps the repository pack usable on
+            # minimal runners without installing another system renderer.
+            from PIL import Image, ImageDraw
+            image = Image.new("RGB", (2160, 1215), "#26333b")
+            draw = ImageDraw.Draw(image)
+            for y in range(1215):
+                ratio = y / 1215
+                top = (28, 45, 58)
+                bottom = (151, 105, 69)
+                rgb = tuple(int(top[i] * (1 - ratio) + bottom[i] * ratio) for i in range(3))
+                draw.line((0, y, 2160, y), fill=rgb)
+            draw.ellipse((1530, 150, 1770, 390), fill="#e8c78e")
+            if selected == "maritime_expedition.svg":
+                draw.polygon([(0, 720), (2160, 680), (2160, 1215), (0, 1215)], fill="#234653")
+                draw.polygon([(430, 850), (1700, 850), (1510, 1010), (650, 1010)], fill="#49382d")
+                draw.line((1060, 260, 1060, 870), fill="#2b2421", width=24)
+                draw.polygon([(1045, 300), (700, 760), (1045, 760)], fill="#e3d1ad")
+                draw.polygon([(1080, 350), (1450, 760), (1080, 760)], fill="#c6b18d")
+            elif selected == "ancient_city.svg":
+                draw.polygon([(0, 800), (400, 520), (760, 800), (1120, 460), (1510, 800), (1900, 540), (2160, 800), (2160, 1215), (0, 1215)], fill="#4a4037")
+                for x, y, width in ((280, 530, 360), (820, 640, 390), (1390, 590, 420)):
+                    draw.rectangle((x, y, x + width, 1020), fill="#b88a59", outline="#4a3025", width=18)
+                    draw.polygon([(x - 35, y), (x + width // 2, y - 170), (x + width + 35, y)], fill="#b88a59")
+            elif selected == "archive_artifact.svg":
+                draw.rounded_rectangle((650, 150, 1510, 1080), radius=80, fill="#d4b98a", outline="#493628", width=28)
+                for y in (380, 510, 640, 770):
+                    draw.arc((820, y - 70, 1360, y + 70), 0, 180, fill="#60452f", width=18)
+                draw.ellipse((940, 440, 1220, 720), outline="#60452f", width=24)
+                draw.line((1080, 410, 1080, 750), fill="#60452f", width=18)
+            elif selected == "historic_fortress.svg":
+                draw.rectangle((350, 560, 1800, 1030), fill="#806044", outline="#342a25", width=20)
+                for x, y in ((300, 450), (700, 340), (1120, 390), (1530, 470)):
+                    draw.rectangle((x, y, x + 280, 1030), fill="#806044", outline="#342a25", width=18)
+                    draw.polygon([(x - 20, y), (x + 140, y - 180), (x + 300, y)], fill="#806044")
+            else:
+                for x in (250, 700, 1180, 1640):
+                    draw.arc((x, 220, x + 420, 1040), 190, 350, fill="#d7b783", width=10)
+                for y in (280, 480, 680, 880):
+                    draw.line((180, y, 1980, y), fill="#d7b783", width=6)
+            image.save(target, format="PNG")
         if is_valid_image(target):
             print(f"[Visual Fallback] Using bundled illustrative reconstruction: {selected}.")
             return target
