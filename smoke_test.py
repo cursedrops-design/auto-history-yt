@@ -20,6 +20,69 @@ def run(command):
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
+def test_internet_archive_public_domain_video():
+    class FakeResponse:
+        def __init__(self, payload=None, content=b"", status_code=200):
+            self.payload = payload or {}
+            self.content = content
+            self.status_code = status_code
+            self.ok = 200 <= status_code < 300
+            self.headers = {}
+
+        def json(self):
+            return self.payload
+
+        def raise_for_status(self):
+            if not self.ok:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_content(self, chunk_size):
+            yield self.content
+
+    video_bytes = b"archival-video-content" * 3000
+    def fake_get(url, **kwargs):
+        if "advancedsearch.php" in url:
+            return FakeResponse({"response": {"docs": [{
+                "identifier": "test-franklin-film",
+                "title": "Franklin expedition public domain film",
+                "licenseurl": "https://creativecommons.org/publicdomain/mark/1.0/",
+            }]}})
+        if "/metadata/test-franklin-film" in url:
+            return FakeResponse({"files": [{
+                "name": "franklin.mp4", "format": "MPEG4", "size": str(len(video_bytes))
+            }]})
+        if "/download/test-franklin-film/" in url:
+            return FakeResponse(content=video_bytes)
+        raise AssertionError(f"Unexpected Internet Archive URL: {url}")
+
+    with tempfile.TemporaryDirectory(prefix="ia-video-test-") as temp_dir:
+        registry = Path(temp_dir) / "used_visuals.json"
+        output = Path(temp_dir) / "clip.mp4"
+        original_path = visual_engine._commons_used_assets_path
+        visual_engine._commons_used_assets_path = lambda _path: str(registry)
+        try:
+            with patch.object(visual_engine.requests, "get", side_effect=fake_get), \
+                 patch.object(visual_engine, "run_cmd", side_effect=lambda command: Path(command[-1]).write_bytes(b"rendered-video")), \
+                 patch.object(visual_engine, "is_valid_video", return_value=True):
+                result = visual_engine.fetch_internet_archive_broll(
+                    "Franklin expedition Arctic ship", 4.0, str(output)
+                )
+            if result != str(output) or not output.exists():
+                raise SystemExit("Internet Archive public-domain video was not rendered.")
+            stored = json.loads(registry.read_text(encoding="utf-8"))
+            if not any("internet-archive:test-franklin-film" in title for title in stored["titles"]):
+                raise SystemExit("Internet Archive source identity was not persisted for duplicate prevention.")
+        finally:
+            visual_engine._commons_used_assets_path = original_path
+    print("[Internet Archive Test] Explicit public-domain video retrieval, render and source fingerprint passed.")
+
+
 def test_ai_horde_model_discovery():
     selected = visual_engine._select_ai_horde_models([
         {"name": "Flux.1-Schnell fp8 (Compact)", "count": 2},
@@ -101,6 +164,7 @@ def test_ai_horde_queue_wait_and_result():
 
 def main():
     test_ai_horde_model_discovery()
+    test_internet_archive_public_domain_video()
     test_ai_horde_queue_wait_and_result()
     test_pollinations_free_provider_fallback()
     # Force offline mode so this proof specifically exercises the bundled
