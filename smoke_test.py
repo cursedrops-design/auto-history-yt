@@ -18,7 +18,30 @@ def run(command):
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
+def test_ai_horde_model_discovery():
+    selected = visual_engine._select_ai_horde_models([
+        {"name": "Flux.1-Schnell fp8 (Compact)", "count": 2},
+        {"name": "flux.1-schnell (new worker build)", "count": 1},
+        {"name": "Z-Image-Turbo", "count": 1},
+        {"name": "Unknown commercial model", "count": 99},
+        {"name": "Flux.1-Schnell offline", "count": 0},
+        {"name": "", "count": 4},
+    ])
+    expected = [
+        "Flux.1-Schnell fp8 (Compact)",
+        "flux.1-schnell (new worker build)",
+        "Z-Image-Turbo",
+    ]
+    if selected != expected:
+        raise SystemExit(f"AI Horde model discovery regression: {selected!r}")
+    wrapped = visual_engine._select_ai_horde_models({"models": [{"name": "Z-Image-Turbo", "count": 1}]})
+    if wrapped != ["Z-Image-Turbo"]:
+        raise SystemExit(f"AI Horde wrapped model response regression: {wrapped!r}")
+    print("[AI Horde Test] Case-insensitive approved model discovery and online-worker filtering passed.")
+
+
 def main():
+    test_ai_horde_model_discovery()
     # Force offline mode so this proof specifically exercises the bundled
     # repository fallback rather than depending on archive uptime or API keys.
     visual_engine.fetch_free_historical_image = lambda *args, **kwargs: None
