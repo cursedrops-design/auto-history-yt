@@ -24,7 +24,7 @@ jobs:
       - name: Compile every project Python module
         run: python -m py_compile main.py visual_engine.py archive_visual_sources.py youtube_manager.py learning_engine.py generate_assets.py post_upload_learning.py smoke_test.py media_paths.py
       - name: Run reliability regression tests
-        run: python -m unittest discover -s tests -v
+        run: python -m unittest discover -v
 
   one-chapter-smoke:
     runs-on: ubuntu-latest
