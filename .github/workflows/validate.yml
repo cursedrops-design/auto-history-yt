@@ -25,3 +25,22 @@ jobs:
         run: python -m py_compile main.py visual_engine.py archive_visual_sources.py youtube_manager.py learning_engine.py generate_assets.py
       - name: Run reliability regression tests
         run: python -m unittest discover -s tests -v
+
+  one-chapter-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      - name: Install FFmpeg and SVG renderer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg librsvg2-bin
+      - name: Render one chapter and prove MP4 frames
+        run: python smoke_test.py
+      - name: Attach smoke-test output.mp4
+        uses: actions/upload-artifact@v4
+        with:
+          name: one-chapter-smoke-output
+          path: output.mp4
+          if-no-files-found: error
+          retention-days: 14
