@@ -426,7 +426,7 @@ def fetch_free_historical_image(query, query_tokens=None, reject_candidate=None)
         return None
     print(f"[Archive Visual] Trying free image sources with {len(queries)} bounded subject queries.")
     for source in (_openverse, _wikimedia, _internet_archive, _library_of_congress):
-        result = source(queries, tokens, reject_candidate=reject_candidate)
+        result = source(queries, tokens) if reject_candidate is None else source(queries, tokens, reject_candidate=reject_candidate)
         if result:
             return result
     print("[Archive Visual] Openverse, Wikimedia, Internet Archive and Library of Congress exhausted bounded relevant searches.")
