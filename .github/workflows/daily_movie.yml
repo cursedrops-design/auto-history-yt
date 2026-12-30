@@ -46,13 +46,13 @@ jobs:
           restore-keys: |
             documentary-recovery-${{ github.event.inputs.recovery_run_id != '' && github.event.inputs.recovery_run_id != '0' && github.event.inputs.recovery_run_id || github.run_id }}-
 
-      - name: Restore Reusable Verified Historical Visual Pool
+      - name: Restore Global Used-Visual Fingerprint Registry
         uses: actions/cache/restore@v4
         with:
-          path: build_cache/verified_historical_image_pool
-          key: documentary-verified-visual-pool-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build_cache/used_commons_visuals.json
+          key: documentary-used-visual-registry-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            documentary-verified-visual-pool-${{ runner.os }}-
+            documentary-used-visual-registry-${{ runner.os }}-
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -164,16 +164,12 @@ jobs:
           echo "Documentary pipeline failed after 3 checkpoint-aware attempts." >&2
           exit 1
 
-      - name: Prepare Reusable Verified Historical Visual Pool
-        if: always()
-        run: mkdir -p build_cache/verified_historical_image_pool
-
-      - name: Save Reusable Verified Historical Visual Pool
+      - name: Save Global Used-Visual Fingerprint Registry
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: build_cache/verified_historical_image_pool
-          key: documentary-verified-visual-pool-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build_cache/used_commons_visuals.json
+          key: documentary-used-visual-registry-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save Documentary Checkpoints
         if: always()
