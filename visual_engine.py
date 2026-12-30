@@ -1032,7 +1032,7 @@ def _generate_pollinations_classic_image(prompt):
 
 
 def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
-    """Animate a verified subject-matched image, then a bundled contextual illustration."""
+    """Render a verified still as a static hold; never simulate video motion on an image."""
     img_path = f"{out_mp4}_base.png"
     stop_words = {
         "cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot",
@@ -1153,40 +1153,14 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         source_kind = "bundled_fallback"
 
     try:
-        total_frames = max(int(round(float(duration_sec) * 24)), 24)
-        motion_seed = hashlib.sha256(
-            str(prompt).encode("utf-8") + hashlib.sha256(open(img_path, "rb").read()).digest()
-        ).digest()
-        motion_variant = int.from_bytes(motion_seed[:4], "big") % 8
-        center_x = "iw/2-(iw/zoom/2)"
-        center_y = "ih/2-(ih/zoom/2)"
-        pan_x = [
-            center_x,
-            f"(iw-iw/zoom)*on/{total_frames}",
-            f"(iw-iw/zoom)*(1-on/{total_frames})",
-            center_x,
-            f"(iw-iw/zoom)*on/{total_frames}",
-            f"(iw-iw/zoom)*(1-on/{total_frames})",
-            center_x,
-            f"(iw-iw/zoom)*on/{total_frames}",
-        ][motion_variant]
-        pan_y = [
-            center_y,
-            center_y,
-            center_y,
-            f"(ih-ih/zoom)*on/{total_frames}",
-            f"(ih-ih/zoom)*(1-on/{total_frames})",
-            f"(ih-ih/zoom)*on/{total_frames}",
-            f"(ih-ih/zoom)*(1-on/{total_frames})",
-            center_y,
-        ][motion_variant]
+        # Still images are held completely static. No zoom, pan, Ken Burns,
+        # parallax, or fabricated motion is applied to a photograph.
         run_cmd([
             "ffmpeg", "-y", "-loop", "1", "-framerate", "24", "-i", img_path,
             "-t", str(max(float(duration_sec), 0.1)),
             "-vf",
-            "scale=2160:1215:force_original_aspect_ratio=increase,crop=1920:1080,"
-            f"zoompan=z='min(zoom+0.0001,1.12)':x='{pan_x}':y='{pan_y}':"
-            "d=1:s=1920x1080:fps=24",
+            "scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1",
             "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
             "-pix_fmt", "yuv420p", "-r", "24", out_mp4,
         ])
@@ -1205,7 +1179,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 f"[Visual Proof] fetched={str(fetched).lower()} "
                 f"fallback_frames={fallback_frames} output_frames={output_frames} source={source_kind}."
             )
-            print(f"[Visual] Subject-matched still rendered with FFmpeg camera motion (variant {motion_variant + 1}/4).")
+            print("[Visual] Still image held static; no pan, zoom, parallax or simulated camera motion.")
             return out_mp4
     except Exception as render_error:
         print(f"[Visual Diagnostic] FFmpeg image motion failed: {type(render_error).__name__}: {render_error}")
@@ -1215,6 +1189,6 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
 
 
 def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
-    """Create a fresh animated documentary clip from an AI-generated or verified fresh still."""
-    print("[Visual] Rendering a unique cinematic animation from a fresh scene image.")
+    """Use a fresh still as a static hold; this is not an AI video generator."""
+    print("[Visual] No AI video provider is configured; still-image fallback will remain static.")
     return generate_25d_parallax_vfx(prompt, duration_sec, out_mp4)
