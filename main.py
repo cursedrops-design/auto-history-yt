@@ -45,12 +45,44 @@ def save_used_topic(topic):
 
 
 def parse_json_response(raw_text):
-    text = str(raw_text or "").strip()
+    """Parse strict JSON, tolerating harmless model fences or surrounding prose."""
+    text = str(raw_text or "").strip().lstrip("\ufeff")
+    if not text:
+        raise ValueError("AI returned an empty JSON response.")
     if text.startswith("```"):
-        text = text.strip("`")
-        if text.startswith("json"):
-            text = text[4:].strip()
-    return json.loads(text)
+        text = text.split("\n", 1)[-1]
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3]
+        text = text.strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as original_error:
+        # Some providers prepend a short explanation despite being asked for JSON.
+        start = text.find("{")
+        if start < 0:
+            raise ValueError("AI response did not contain a JSON object.") from original_error
+        depth = 0
+        in_string = False
+        escaped = False
+        for index in range(start, len(text)):
+            char = text[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return json.loads(text[start:index + 1])
+        raise ValueError("AI response contained an incomplete JSON object.") from original_error
 
 
 def call_groq_json(prompt):
@@ -225,28 +257,31 @@ Required JSON shape:
 The example shows the shape only; return all 6 blocks and 18 complete segments.
 """
     errors = []
-    # First attempt uses the normal Gemini -> Groq failover.
-    # A second, shorter prompt helps recover from output truncation or malformed JSON.
-    for attempt in range(2):
+    compact_prompt = (
+        "Return compact valid JSON only. Exactly 6 blocks, 3 segments each. "
+        "Each narration 45-55 words. No markdown. Keep visual_query concise. "
+        "The top-level JSON object MUST contain a key named blocks whose value is an array.\\n"
+        + prompt[:5000]
+    )
+    # Validate provider output inside the failover loop. A syntactically valid but
+    # structurally wrong Gemini object must not prevent the independent Groq fallback.
+    providers = [
+        ("Gemini", lambda: call_gemini_json_with_retry(prompt)),
+        ("Groq", lambda: call_groq_json(compact_prompt)),
+        ("Gemini compact retry", lambda: call_gemini_json_with_retry(compact_prompt)),
+    ]
+    for provider_name, generate in providers:
         try:
-            attempt_prompt = prompt
-            if attempt == 1:
-                attempt_prompt = (
-                    "Return compact valid JSON only. Exactly 6 blocks, 3 segments each. "
-                    "Each narration 45-55 words. No markdown. Keep visual_query concise.\n"
-                    + prompt[:5000]
-                )
-            result = _validate_chapter_script(call_gemini_json_with_retry(attempt_prompt))
-            print(f"[Chapter {chapter_num}] Script validated: 6 blocks, 18 narration segments.")
+            result = _validate_chapter_script(generate())
+            print(f"[Chapter {chapter_num}] Script validated: 6 blocks, 18 narration segments ({provider_name}).")
             return result
         except Exception as exc:
-            errors.append(f"attempt {attempt + 1}: {type(exc).__name__}: {exc}")
-            print(f"[Chapter {chapter_num}] Script attempt {attempt + 1}/2 failed: {type(exc).__name__}: {exc}")
-            if attempt == 0:
-                time.sleep(8)
+            errors.append(f"{provider_name}: {type(exc).__name__}: {exc}")
+            print(f"[Chapter {chapter_num}] {provider_name} script attempt failed: {type(exc).__name__}: {exc}")
+            time.sleep(3)
     raise RuntimeError(
-        f"Chapter {chapter_num} script generation failed after Gemini/Groq failover and "
-        f"compact-prompt retry. No placeholder was substituted. Details: {' | '.join(errors)}"
+        f"Chapter {chapter_num} script generation failed after Gemini/Groq schema-aware failover. "
+        f"No placeholder was substituted. Details: {' | '.join(errors)}"
     )
 
 
