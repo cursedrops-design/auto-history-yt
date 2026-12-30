@@ -7,6 +7,7 @@ matches the requested subject. Every downloaded image is byte-limited and
 validated by the caller before use.
 """
 import re
+import time
 from urllib.parse import quote
 
 import requests
@@ -41,6 +42,34 @@ def _public_domain(text):
         "creativecommons.org/publicdomain",
         "creativecommons.org/licenses/publicdomain",
     ))
+
+
+def _get_with_backoff(url, **kwargs):
+    """Bounded retry for transient throttling and server failures."""
+    headers = dict(kwargs.pop("headers", {}) or {})
+    headers.setdefault("User-Agent", HEADERS["User-Agent"])
+    for attempt in range(4):
+        try:
+            response = _get_with_backoff(url, headers=headers, **kwargs)
+            if response.status_code not in (429, 500, 502, 503, 504):
+                return response
+            retry_after = response.headers.get("Retry-After", "")
+            try:
+                delay = float(retry_after) if retry_after else min(20, 2 ** attempt * 3)
+            except (TypeError, ValueError):
+                delay = min(20, 2 ** attempt * 3)
+            if attempt == 3:
+                return response
+            delay = min(30, max(1, delay))
+            print(f"[Archive Visual] HTTP {response.status_code}; retrying in {delay:.1f}s.")
+            time.sleep(delay)
+        except requests.RequestException:
+            if attempt == 3:
+                raise
+            delay = min(20, 2 ** attempt * 3)
+            print(f"[Archive Visual] Network error; retrying in {delay}s.")
+            time.sleep(delay)
+    return None
 
 
 def _download_image(url):
@@ -141,6 +170,62 @@ def _openverse(queries, query_tokens):
     return None
 
 
+def _wikimedia(queries, query_tokens):
+    """Search Wikimedia Commons after Openverse; accept only PD/CC0/PDM files."""
+    endpoint = "https://commons.wikimedia.org/w/api.php"
+    for query in queries:
+        try:
+            response = _get_with_backoff(
+                endpoint,
+                params={
+                    "action": "query", "format": "json", "generator": "search",
+                    "gsrnamespace": 6, "gsrlimit": 20,
+                    "gsrsearch": f"{query} filetype:bitmap",
+                    "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
+                },
+                headers=HEADERS, timeout=SEARCH_TIMEOUT,
+            )
+            if response is None:
+                continue
+            response.raise_for_status()
+            pages = list(response.json().get("query", {}).get("pages", {}).values())
+            ranked = []
+            for page in pages:
+                info = (page.get("imageinfo") or [{}])[0]
+                meta = info.get("extmetadata") or {}
+                license_name = str((meta.get("LicenseShortName") or {}).get("value") or "")
+                usage = str((meta.get("UsageTerms") or {}).get("value") or "")
+                rights = f"{license_name} {usage}"
+                if not _public_domain(rights) and license_name.lower() not in {"cc0", "public domain mark"}:
+                    continue
+                mime = str(info.get("mime") or "").lower()
+                if mime not in {"image/jpeg", "image/png", "image/webp"}:
+                    continue
+                title = str(page.get("title") or "")
+                description = str((meta.get("ImageDescription") or {}).get("value") or "")
+                overlap = _ranked_overlap(query_tokens, title, description)
+                if query_tokens and overlap == 0:
+                    continue
+                url = info.get("url")
+                if url:
+                    ranked.append((overlap, title, url, rights))
+            ranked.sort(key=lambda item: item[0], reverse=True)
+            print(f"[Archive Visual] Wikimedia query '{query[:80]}' returned {len(ranked)} rights-verified records.")
+            for overlap, title, url, rights in ranked[:5]:
+                content = _download_image(url)
+                if content:
+                    return {
+                        "source": "Wikimedia Commons",
+                        "title": title or query,
+                        "content": content,
+                        "rights": rights,
+                        "source_url": url,
+                    }
+        except (requests.RequestException, ValueError, TypeError) as exc:
+            print(f"[Archive Visual] Wikimedia query unavailable: {type(exc).__name__}.")
+    return None
+
+
 def _library_of_congress(queries, query_tokens):
     for query in queries:
         try:
@@ -227,7 +312,7 @@ def _internet_archive(queries, query_tokens):
 
         for overlap, identifier, title in ranked[:5]:
             try:
-                meta_response = requests.get(
+                meta_response = _get_with_backoff(
                     f"https://archive.org/metadata/{quote(identifier, safe='')}",
                     headers=HEADERS,
                     timeout=SEARCH_TIMEOUT,
@@ -289,9 +374,9 @@ def fetch_free_historical_image(query, query_tokens=None):
         print("[Archive Visual] No usable subject terms; skipping archive search.")
         return None
     print(f"[Archive Visual] Trying free image sources with {len(queries)} bounded subject queries.")
-    for source in (_openverse, _library_of_congress, _internet_archive):
+    for source in (_openverse, _wikimedia, _internet_archive, _library_of_congress):
         result = source(queries, tokens)
         if result:
             return result
-    print("[Archive Visual] Openverse, Library of Congress and Internet Archive exhausted bounded relevant searches.")
+    print("[Archive Visual] Openverse, Wikimedia, Internet Archive and Library of Congress exhausted bounded relevant searches.")
     return None
