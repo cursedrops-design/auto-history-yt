@@ -133,15 +133,15 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     marker = f"<!-- auto-history-yt-run:{run_marker} -->" if run_marker else ""
     # YouTube rejects descriptions containing disallowed control characters.
     full_description = str(description or "")
-    full_description = full_description.replace("\\r\\n", "\\n").replace("\\r", "\\n")
+    full_description = full_description.replace("\r\n", "\n").replace("\r", "\n")
     full_description = "".join(
         char for char in full_description
-        if char in "\\n\\t" or (ord(char) >= 32 and not 127 <= ord(char) <= 159)
+        if char in "\n\t" or (ord(char) >= 32 and not 127 <= ord(char) <= 159)
     ).strip()
 
     if marker and marker not in full_description:
         available = max(0, 5000 - len(marker) - 2)
-        full_description = full_description[:available].rstrip() + "\\n\\n" + marker
+        full_description = full_description[:available].rstrip() + "\n\n" + marker
     else:
         full_description = full_description[:5000]
 
