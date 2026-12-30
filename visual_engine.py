@@ -313,19 +313,12 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
     }
     try:
         response = None
-        for attempt in range(1):
+        try:
             response = commons_get(url, params=params, headers=headers, timeout=15)
-            if response.status_code != 429 and response.status_code < 500:
-                response.raise_for_status()
-                break
-            if attempt == 0:
-                retry_after = response.headers.get("Retry-After", "")
-                try:
-                    delay = min(8, max(2, int(retry_after))) if retry_after else 3
-                except ValueError:
-                    delay = 3
-                print(f"[Visual] Wikimedia search HTTP {response.status_code}; one throttled retry in {delay}s.")
-                time.sleep(delay)
+            response.raise_for_status()
+        except requests.RequestException as search_error:
+            print(f"[Visual] Wikimedia B-roll search unavailable: {type(search_error).__name__}.")
+            return None
         if response is None or response.status_code >= 400:
             print("[Visual] Wikimedia B-roll search unavailable; using the next visual fallback.")
             return None
@@ -415,28 +408,12 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             "prop": "imageinfo", "iiprop": "url|mime",
         }
         response = None
-        for search_attempt in range(1):
-            try:
-                response = commons_get(search_url, params=search_params, headers=headers, timeout=20)
-                if response.status_code == 429 or response.status_code >= 500:
-                    if search_attempt < 2:
-                        retry_after = response.headers.get("Retry-After", "")
-                        try:
-                            delay = min(15, max(2, int(retry_after))) if retry_after else (2 ** (search_attempt + 1))
-                        except ValueError:
-                            delay = 2 ** (search_attempt + 1)
-                        print(f"[Visual] Wikimedia search HTTP {response.status_code}; retry {search_attempt + 1}/2 in {delay}s.")
-                        time.sleep(delay)
-                        continue
-                response.raise_for_status()
-                break
-            except requests.RequestException as search_error:
-                print(f"[Visual] Wikimedia search attempt {search_attempt + 1}/3 failed: {type(search_error).__name__}: {search_error}")
-                response = None
-                if search_attempt < 2 and getattr(getattr(search_error, "response", None), "status_code", 0) not in range(400, 500):
-                    time.sleep(2 ** search_attempt)
-                else:
-                    break
+        try:
+            response = commons_get(search_url, params=search_params, headers=headers, timeout=20)
+            response.raise_for_status()
+        except requests.RequestException as search_error:
+            print(f"[Visual] Wikimedia search failed after rate-aware retries: {type(search_error).__name__}: {search_error}")
+            response = None
 
         if response is None:
             continue
@@ -464,25 +441,12 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 continue
 
             image_response = None
-            for download_attempt in range(1):
-                try:
-                    image_response = commons_get(image_url, headers=headers, timeout=25)
-                    if image_response.status_code == 429 or image_response.status_code >= 500:
-                        if download_attempt < 2:
-                            retry_after = image_response.headers.get("Retry-After", "")
-                            try:
-                                delay = min(15, max(1, int(retry_after))) if retry_after else (2 ** download_attempt)
-                            except ValueError:
-                                delay = 2 ** download_attempt
-                            print(f"[Visual] Wikimedia download HTTP {image_response.status_code}; retrying in {delay}s.")
-                            time.sleep(delay)
-                            continue
-                    image_response.raise_for_status()
-                    break
-                except requests.RequestException as download_error:
-                    print(f"[Visual] Skipping unavailable Wikimedia file: {type(download_error).__name__}.")
-                    image_response = None
-                    break
+            try:
+                image_response = commons_get(image_url, headers=headers, timeout=25)
+                image_response.raise_for_status()
+            except requests.RequestException as download_error:
+                print(f"[Visual] Skipping unavailable Wikimedia file after rate-aware retries: {type(download_error).__name__}.")
+                image_response = None
 
             if image_response is None or len(image_response.content) < 12000:
                 continue
