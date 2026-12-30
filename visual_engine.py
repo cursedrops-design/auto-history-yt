@@ -86,10 +86,45 @@ def _load_used_commons_assets(out_mp4):
             return {
                 "titles": list(data.get("titles", [])),
                 "sha256": list(data.get("sha256", [])),
+                "phash": list(data.get("phash", [])),
             }
     except (OSError, json.JSONDecodeError):
         pass
-    return {"titles": [], "sha256": []}
+    return {"titles": [], "sha256": [], "phash": []}
+
+
+def _perceptual_hash(content):
+    """Return a compact DCT perceptual fingerprint for near-duplicate stills."""
+    try:
+        raw = np.frombuffer(content, dtype=np.uint8)
+        image = cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE)
+        if image is None:
+            return ""
+        image = cv2.resize(image, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
+        dct = cv2.dct(image)
+        low = dct[:8, :8].flatten()
+        median = float(np.median(low[1:]))
+        bits = "".join("1" if value > median else "0" for value in low)
+        return f"{int(bits, 2):016x}"
+    except Exception:
+        return ""
+
+
+def _is_near_duplicate_image(content, used_assets, max_distance=6):
+    digest = hashlib.sha256(content).hexdigest()
+    if digest in set(used_assets.get("sha256", [])):
+        return True
+    fingerprint = _perceptual_hash(content)
+    if not fingerprint:
+        return False
+    candidate = int(fingerprint, 16)
+    for previous in used_assets.get("phash", []):
+        try:
+            if (candidate ^ int(previous, 16)).bit_count() <= max_distance:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
 
 
 def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons"):
@@ -102,8 +137,12 @@ def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons")
         data["titles"].append(title_key)
     if digest not in data["sha256"]:
         data["sha256"].append(digest)
+    fingerprint = _perceptual_hash(content)
+    if fingerprint and fingerprint not in data["phash"]:
+        data["phash"].append(fingerprint)
     data["titles"] = data["titles"][-10000:]
     data["sha256"] = data["sha256"][-10000:]
+    data["phash"] = data["phash"][-10000:]
     temp = path + ".tmp"
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
@@ -574,8 +613,8 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 image_file.write(content)
             if is_valid_image(img_path):
                 digest = hashlib.sha256(content).hexdigest()
-                if digest in used_hashes:
-                    print("[Visual Quality Gate] Online source returned a previously used image; checking cache/local pack.")
+                if _is_near_duplicate_image(content, used_assets):
+                    print("[Visual Quality Gate] Online source returned an exact or perceptual duplicate; refusing reuse.")
                     os.remove(img_path)
                 else:
                     source_kind = "online_fetched"
@@ -602,8 +641,8 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         with open(fallback_path, "rb") as fallback_file:
             fallback_content = fallback_file.read()
         fallback_digest = hashlib.sha256(fallback_content).hexdigest()
-        if fallback_digest in used_hashes:
-            print("[Visual Quality Gate] Bundled fallback was used previously; refusing duplicate visual.")
+        if _is_near_duplicate_image(fallback_content, used_assets):
+            print("[Visual Quality Gate] Bundled fallback is an exact or perceptual duplicate; refusing reuse.")
             try:
                 os.remove(fallback_path)
             except OSError:
