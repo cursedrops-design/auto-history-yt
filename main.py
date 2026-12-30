@@ -69,7 +69,7 @@ def parse_json_response(raw_text):
             if in_string:
                 if escaped:
                     escaped = False
-                elif char == "\\\\":
+                elif char == "\\":
                     escaped = True
                 elif char == '"':
                     in_string = False
@@ -260,7 +260,7 @@ The example shows the shape only; return all 6 blocks and 18 complete segments.
     compact_prompt = (
         "Return compact valid JSON only. Exactly 6 blocks, 3 segments each. "
         "Each narration 45-55 words. No markdown. Keep visual_query concise. "
-        "The top-level JSON object MUST contain a key named blocks whose value is an array.\\n"
+        "The top-level JSON object MUST contain a key named blocks whose value is an array.\n"
         + prompt[:5000]
     )
     # Validate provider output inside the failover loop. A syntactically valid but
