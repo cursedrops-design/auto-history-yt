@@ -1,6 +1,6 @@
 name: Daily 3-Hour Global History Documentary
 
-run-name: Documentary production (recovery \${{ github.event.inputs.recovery_run_id || '0' }})
+run-name: Documentary production (recovery ${{ github.event.inputs.recovery_run_id || '0' }})
 
 on:
   schedule:
@@ -34,13 +34,12 @@ jobs:
         with:
           path: |
             build_cache
-            assets
             final_documentary_movie.mp4
             used_topics.json
             learning_history.json
-          key: documentary-recovery-\${{ github.run_id }}-\${{ github.run_attempt }}
+          key: documentary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            documentary-recovery-\${{ github.event.inputs.recovery_run_id != '' && github.event.inputs.recovery_run_id != '0' && github.event.inputs.recovery_run_id || github.run_id }}-
+            documentary-recovery-${{ github.event.inputs.recovery_run_id != '' && github.event.inputs.recovery_run_id != '0' && github.event.inputs.recovery_run_id || github.run_id }}-
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -87,16 +86,16 @@ jobs:
 
       - name: Run Full Documentary Movie Engine With Recovery
         env:
-          GEMINI_API_KEY: \${{ secrets.GEMINI_API_KEY }}
-          GROQ_API_KEY: \${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GROQ_MODEL: openai/gpt-oss-120b
-          YOUTUBE_API_KEY: \${{ secrets.YOUTUBE_API_KEY }}
-          YT_CLIENT_ID: \${{ secrets.YT_CLIENT_ID }}
-          YT_CLIENT_SECRET: \${{ secrets.YT_CLIENT_SECRET }}
-          YT_REFRESH_TOKEN: \${{ secrets.YT_REFRESH_TOKEN }}
-          GITHUB_RUN_ID: \${{ github.run_id }}
-          GITHUB_RUN_ATTEMPT: \${{ github.run_attempt }}
-          RECOVERY_SOURCE_RUN_ID: \${{ github.event.inputs.recovery_run_id || '0' }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          RECOVERY_SOURCE_RUN_ID: ${{ github.event.inputs.recovery_run_id || '0' }}
         shell: bash
         run: |
           for attempt in 1 2 3; do
@@ -117,11 +116,10 @@ jobs:
         with:
           path: |
             build_cache
-            assets
             final_documentary_movie.mp4
             used_topics.json
             learning_history.json
-          key: documentary-recovery-\${{ github.run_id }}-\${{ github.run_attempt }}
+          key: documentary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify Documentary Recovery Files
         if: always()
@@ -144,7 +142,7 @@ jobs:
               if movie.stat().st_size == 0:
                   raise SystemExit("Final movie exists but is empty.")
               print(f"[Movie] Present: {movie.stat().st_size} bytes")
-          elif "\${{ job.status }}" == "success":
+          elif "${{ job.status }}" == "success":
               raise SystemExit("Pipeline reported success but final MP4 is missing.")
           else:
               print("[Recovery] No final MP4 yet; checkpoint retained for recovery.")
@@ -154,7 +152,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: documentary-run-\${{ github.run_id }}-attempt-\${{ github.run_attempt }}
+          name: documentary-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
             final_documentary_movie.mp4
             build_cache/checkpoint.json
