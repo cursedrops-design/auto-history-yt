@@ -589,17 +589,17 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
             if vtype == "MAP":
                 visual_attempts.append(("verified route map", lambda: render_map_animation(seg.get("route_points", []), dur, raw_vid)))
                 # If a route is absent or invalid, fall back to a subject-matched historical image.
-                visual_attempts.append(("historical image / FFmpeg camera motion", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+                visual_attempts.append(("static historical image hold (no pan/zoom)", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
             elif vtype == "BROLL":
                 # Prefer a fresh, rights-verified archival video clip; only then
                 # fall back to a unique subject-matched still with camera motion.
-                visual_attempts.append(("Wikimedia archival video", lambda: fetch_free_archival_video(vquery, dur, raw_vid)))
-                visual_attempts.append(("historical image / FFmpeg camera motion", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+                visual_attempts.append(("Internet Archive / Wikimedia archival video", lambda: fetch_free_archival_video(vquery, dur, raw_vid)))
+                visual_attempts.append(("static historical image hold (no pan/zoom)", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
             elif vtype == "AI_MOTION":
-                visual_attempts.append(("Wikimedia archival video", lambda: fetch_free_archival_video(vquery, dur, raw_vid)))
-                visual_attempts.append(("Wikimedia image / FFmpeg camera motion (no AI video API)", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
+                visual_attempts.append(("Internet Archive / Wikimedia archival video", lambda: fetch_free_archival_video(vquery, dur, raw_vid)))
+                visual_attempts.append(("static historical image hold (no pan/zoom; no AI video API)", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
             else:
-                visual_attempts.append(("historical image / FFmpeg camera motion", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+                visual_attempts.append(("static historical image hold (no pan/zoom)", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
 
             visual_diagnostics = []
             for visual_name, render_visual in visual_attempts:
