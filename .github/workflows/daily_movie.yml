@@ -46,6 +46,14 @@ jobs:
           restore-keys: |
             documentary-recovery-${{ github.event.inputs.recovery_run_id != '' && github.event.inputs.recovery_run_id != '0' && github.event.inputs.recovery_run_id || github.run_id }}-
 
+      - name: Restore Reusable Verified Historical Visual Pool
+        uses: actions/cache/restore@v4
+        with:
+          path: build_cache/verified_historical_image_pool
+          key: documentary-verified-visual-pool-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            documentary-verified-visual-pool-${{ runner.os }}-
+
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
@@ -152,6 +160,13 @@ jobs:
           done
           echo "Documentary pipeline failed after 3 checkpoint-aware attempts." >&2
           exit 1
+
+      - name: Save Reusable Verified Historical Visual Pool
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: build_cache/verified_historical_image_pool
+          key: documentary-verified-visual-pool-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save Documentary Checkpoints
         if: always()
