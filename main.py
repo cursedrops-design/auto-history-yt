@@ -108,7 +108,8 @@ def call_groq_json(prompt):
         "messages": messages,
         "response_format": {"type": "json_object"},
         "temperature": 0.2,
-        "max_completion_tokens": 2400,
+        # 18 narrated segments plus visual briefs can exceed the previous 2,400-token cap.
+        "max_completion_tokens": 4096,
     }
 
     errors = []
@@ -128,7 +129,10 @@ def call_groq_json(prompt):
             # malformed output, so this never accepts an unvalidated free-form reply.
             if response.status_code == 400 and any(
                 marker in (response.text or "").lower()
-                for marker in ("response_format", "json_object", "json mode", "structured output")
+                for marker in (
+                    "response_format", "json_object", "json mode", "structured output",
+                    "json_validate_failed", "failed to validate json",
+                )
             ):
                 print("[Groq Compatibility] JSON response_format rejected; retrying once with an explicit JSON-only prompt.")
                 fallback_payload = dict(payload)
@@ -277,7 +281,7 @@ Previous chapter hook: "{prev_hook}"
 Performance lessons (use only if supported by measurements):
 {lessons}
 
-Return JSON only, with exactly 6 blocks and exactly 3 segments per block (18 segments total).
+Return JSON only. The top-level "blocks" array MUST contain exactly 6 objects, with block_num values 1, 2, 3, 4, 5, 6 in order. Every block MUST contain exactly 3 segment objects (18 segments total); never stop after 5 blocks.
 Each block should contain about 150-170 spoken words across its three segments.
 Each segment must contain:
 - narration: roughly 50-56 spoken words, written for compelling spoken performance, not an encyclopedia. Use varied sentence lengths, natural contractions where appropriate, deliberate punctuation, occasional short dramatic sentences, and meaningful pauses through punctuation. Never add stage directions or markdown.
