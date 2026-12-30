@@ -298,12 +298,30 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                     mime, image_url = info.get("mime", ""), info.get("url", "")
                     if mime not in ("image/jpeg", "image/png", "image/webp") or not image_url:
                         continue
-                    image_response = requests.get(
-                        image_url, headers={"User-Agent": "GlobalHistoryDocBot/1.0"},
-                        timeout=25,
-                    )
-                    image_response.raise_for_status()
-                    if len(image_response.content) < 12000:
+                    image_response = None
+                    for download_attempt in range(3):
+                        try:
+                            image_response = requests.get(
+                                image_url, headers={"User-Agent": "GlobalHistoryDocBot/1.1"},
+                                timeout=25,
+                            )
+                            if image_response.status_code == 429 or image_response.status_code >= 500:
+                                if download_attempt < 2:
+                                    retry_after = image_response.headers.get("Retry-After", "")
+                                    try:
+                                        delay = min(20, max(1, int(retry_after))) if retry_after else 2 ** download_attempt
+                                    except ValueError:
+                                        delay = 2 ** download_attempt
+                                    print(f"[Visual] Wikimedia download HTTP {image_response.status_code}; retrying in {delay}s.")
+                                    time.sleep(delay)
+                                    continue
+                            image_response.raise_for_status()
+                            break
+                        except requests.RequestException as download_error:
+                            print(f"[Visual] Skipping unavailable Wikimedia file: {type(download_error).__name__}.")
+                            image_response = None
+                            break
+                    if image_response is None or len(image_response.content) < 12000:
                         continue
                     with open(img_path, "wb") as image_file:
                         image_file.write(image_response.content)
@@ -329,16 +347,24 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 )
                 content_type = image_response.headers.get("Content-Type", "")
                 print(f"[Visual] Pollinations attempt {attempt + 1}: HTTP {image_response.status_code}, type={content_type}, bytes={len(image_response.content)}.")
+                if image_response.status_code in (401, 402, 403):
+                    print("[Visual] Pollinations is unavailable without payment/auth; skipping provider.")
+                    break
+                if image_response.status_code == 429 or image_response.status_code >= 500:
+                    if attempt == 0:
+                        time.sleep(3)
+                    continue
                 if image_response.status_code == 200 and content_type.startswith("image/") and len(image_response.content) > 12000:
                     with open(img_path, "wb") as image_file:
                         image_file.write(image_response.content)
                     if is_valid_image(img_path):
                         generated = True
-                        print("[Visual] Free Pollinations historical image generation succeeded.")
+                        print("[Visual] Pollinations historical image generation succeeded.")
                         break
             except Exception as image_error:
                 print(f"[Visual] Pollinations attempt {attempt + 1} failed: {type(image_error).__name__}: {image_error}")
-                time.sleep(2)
+                if attempt == 0:
+                    time.sleep(2)
 
     if not generated:
         if os.path.exists(img_path):
