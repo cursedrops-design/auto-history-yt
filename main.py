@@ -1,5 +1,6 @@
 import os
 import json
+import re
 import time
 import asyncio
 import subprocess
@@ -14,8 +15,7 @@ from visual_engine import (
     render_guaranteed_procedural_scene,
     is_valid_video,
 )
-from youtube_manager import upload_and_schedule_movie, get_recent_video_performance
-from learning_engine import load_learning_history, build_learning_brief, append_learning_run
+from youtube_manager import upload_and_schedule_movie
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -141,15 +141,10 @@ def call_gemini_json_with_retry(prompt, max_retries=3):
         ) from fallback_error
 
 
-def generate_movie_blueprint(used_topics, learning_brief):
+def generate_movie_blueprint(used_topics):
     prompt = f"""
     You are an elite documentary director creating a 2.5-to-3-hour global English documentary movie on History & Unsolved Mysteries.
-    NEVER repeat or overlap with these already covered topics: {json.dumps(used_topics[-50:])}
-
-    Learn from this measured performance of the channel's previous videos:
-    {learning_brief[:12000]}
-
-    Use the strongest evidence to improve topic selection, title clarity, opening promise, chapter progression, pacing, and visual variety. Do not assume correlation proves causation, and do not sacrifice historical accuracy for clicks.
+    NEVER repeat any topic in this complete previously-used topic list: {json.dumps(used_topics)}
 
     Choose ONE deeply fascinating, sprawling global historical mystery or forgotten civilization/event (e.g., The Sea Peoples & Bronze Age Collapse, The Lost Expedition of Sir John Franklin, The Antikythera Mechanism & Ancient Greek Tech, The Mystery of Roanoke & Lost Expeditions, The Knights Templar & Hidden Relics, etc.).
 
@@ -197,18 +192,13 @@ def _validate_chapter_script(data):
     return data
 
 
-def generate_chapter_script(topic, chapter_info, prev_hook, learning_brief):
+def generate_chapter_script(topic, chapter_info, prev_hook):
     chapter_num = chapter_info["chapter_num"]
-    # Keep the prompt bounded: large learning reports can crowd out the actual script.
-    lessons = (learning_brief or "")[:2500]
     prompt = f"""
 Create a factual, cinematic English documentary script for Chapter {chapter_num}: "{chapter_info['chapter_title']}".
 Movie: "{topic}"
 Chapter focus: {chapter_info['summary_focus']}
 Previous chapter hook: "{prev_hook}"
-Performance lessons (use only if supported by measurements):
-{lessons}
-
 Return JSON only, with exactly 6 blocks and exactly 3 segments per block (18 segments total).
 Each block should contain about 150-170 spoken words across its three segments.
 Each segment must contain:
@@ -291,12 +281,12 @@ def format_timestamp(seconds):
     return f"{hrs:02d}:{mins:02d}:{secs:02d}" if hrs > 0 else f"{mins:02d}:{secs:02d}"
 
 
-async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
+async def build_chapter(chapter_info, topic, prev_hook):
     ch_num = chapter_info["chapter_num"]
     ch_mp4 = os.path.join(WORK_DIR, f"chapter_{ch_num:02d}.mp4")
 
     print(f"[Chapter {ch_num}/{TOTAL_CHAPTERS}] Generating script & visuals...")
-    script_data = generate_chapter_script(topic, chapter_info, prev_hook, learning_brief)
+    script_data = generate_chapter_script(topic, chapter_info, prev_hook)
     seg_files = []
     last_narration = prev_hook
 
@@ -447,6 +437,27 @@ def _save_pipeline_checkpoint(checkpoint):
     _atomic_json_write(os.path.join(WORK_DIR, "checkpoint.json"), checkpoint)
 
 
+def _normalize_topic(topic):
+    """Normalize punctuation/case so trivial title variations cannot repeat a topic."""
+    return re.sub(r"[^a-z0-9]+", " ", str(topic or "").casefold()).strip()
+
+
+def generate_unique_movie_blueprint(used_topics, max_attempts=5):
+    seen = {_normalize_topic(topic) for topic in used_topics}
+    candidate_topics = list(used_topics)
+    for attempt in range(1, max_attempts + 1):
+        blueprint = _validate_blueprint(generate_movie_blueprint(candidate_topics))
+        topic = blueprint["topic"]
+        if _normalize_topic(topic) not in seen:
+            print(f"[Topics] Selected new, unused topic: {topic}")
+            return blueprint
+        print(f"[Topics] Rejected repeated topic ({attempt}/{max_attempts}): {topic}")
+        candidate_topics.append(topic)
+    raise RuntimeError(
+        f"AI returned an already-used topic {max_attempts} times; refusing to repeat a documentary."
+    )
+
+
 def _validate_blueprint(blueprint):
     if not isinstance(blueprint, dict):
         raise ValueError("Movie blueprint must be a JSON object.")
@@ -503,17 +514,13 @@ async def main():
 
     run_marker = checkpoint.get("run_marker") or os.environ.get("GITHUB_RUN_ID", "local-run")
     used_topics = load_used_topics()
-    learning_history = load_learning_history()
-    performance = get_recent_video_performance()
-    learning_brief = build_learning_brief(performance, learning_history)
-    print("[Learning] Previous-video performance analysis prepared for the next documentary.")
 
     blueprint = checkpoint.get("blueprint")
     if blueprint:
         blueprint = _validate_blueprint(blueprint)
         print(f"[Checkpoint] Resuming saved documentary blueprint: {blueprint['topic']}")
     else:
-        blueprint = _validate_blueprint(generate_movie_blueprint(used_topics, learning_brief))
+        blueprint = generate_unique_movie_blueprint(used_topics)
         checkpoint = {
             "state": "building",
             "run_marker": run_marker,
@@ -566,7 +573,7 @@ async def main():
                 for attempt in range(1, 6):
                     try:
                         chapter_path, chapter_duration, next_hook = await build_chapter(
-                            chapter, topic, prev_hook, learning_brief
+                            chapter, topic, prev_hook
                         )
                         if not os.path.exists(chapter_path) or not is_valid_video(chapter_path):
                             raise RuntimeError("Chapter renderer returned an invalid video file.")
@@ -638,24 +645,12 @@ async def main():
         run_marker=run_marker,
     )
 
-    # Keep the state resumable until local learning history is safely persisted.
-    # If this process stops here, the next attempt finds the same YouTube upload
-    # by its run marker and continues without creating a duplicate.
+    # Keep the state resumable until the used-topic list is safely persisted.
     checkpoint["state"] = "upload_verified"
     checkpoint["video_id"] = video_id
     _save_pipeline_checkpoint(checkpoint)
 
     save_used_topic(topic)
-    append_learning_run(
-        learning_history,
-        performance,
-        {
-            "video_id": video_id,
-            "topic": topic,
-            "title": blueprint["youtube_title"],
-            "chapter_count": len(blueprint["chapters"]),
-        },
-    )
     checkpoint["state"] = "complete"
     _save_pipeline_checkpoint(checkpoint)
     print(f"[Success] YouTube video {video_id} verified and scheduled.")
