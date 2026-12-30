@@ -365,7 +365,8 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
             dur = max(3.0, get_audio_duration(voice_mp3) + 0.35)
 
             vtype = seg.get("visual_type", "VFX_SCENE")
-            vquery = seg.get("visual_query", topic)
+            # Put the real documentary subject first so image search does not index cinematic adjectives.
+            vquery = " ".join((str(topic), str(chapter_info.get("chapter_title", "")), str(seg.get("visual_query", "")), str(narration)))
             vid_ready = None
 
             visual_attempts = []
@@ -397,15 +398,11 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                     print(f"[Visual Diagnostic] {reason}")
             if not vid_ready or not is_valid_video(vid_ready):
                 details = "; ".join(visual_diagnostics) or "no renderer diagnostics"
-                print(f"[Visual Recovery] All grounded providers failed; creating offline non-black emergency motion scene. Details: {details}")
-                emergency = render_guaranteed_procedural_scene(vquery, dur, raw_vid)
-                if emergency and is_valid_video(emergency):
-                    vid_ready = emergency
-                    print("[Visual Recovery] Offline emergency motion scene passed black-frame validation.")
-                else:
-                    raise RuntimeError(
-                        f"VISUAL_RENDERERS_FAILED: Chapter {ch_num}, segment {seg_counter}; {details}; offline fallback invalid"
-                    )
+                # Never publish abstract procedural filler as historical documentary footage.
+                raise RuntimeError(
+                    f"VISUAL_RENDERERS_FAILED: Chapter {ch_num}, segment {seg_counter}; "
+                    f"no grounded historical image/video was available; {details}"
+                )
 
             # Standardized 24fps 1080p video + 44.1kHz stereo AAC audio (NO CAPTIONS) for safe concatenation
             sfx_file = "assets/sfx_map.mp3" if vtype == "MAP" else "assets/sfx_whoosh.mp3"
