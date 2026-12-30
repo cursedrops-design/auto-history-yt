@@ -406,6 +406,147 @@ def render_map_animation(route_points, duration_sec, out_mp4):
     return None
 
 
+def fetch_internet_archive_broll(query, duration_sec, out_mp4):
+    """Fetch a fresh, explicitly public-domain/CC0 archival video from Internet Archive."""
+    import random
+    import urllib.parse
+
+    words = []
+    stop = {"cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot",
+            "photorealistic", "lighting", "dramatic", "detailed", "camera", "period", "accurate",
+            "the", "and", "for", "with", "from", "into", "over", "under", "age"}
+    for raw in str(query or "").replace("/", " ").replace("-", " ").split():
+        token = "".join(ch for ch in raw if ch.isalnum() or ch in "'")
+        if len(token) > 2 and token.lower() not in stop and token.lower() not in {x.lower() for x in words}:
+            words.append(token[:32])
+        if len(words) >= 5:
+            break
+    if not words:
+        return None
+    phrase = " ".join(words)
+    params = {
+        "q": f'mediatype:movies AND (title:("{phrase}") OR description:("{phrase}"))',
+        "fl[]": ["identifier", "title", "description", "licenseurl", "rights"],
+        "rows": 12, "page": 1, "output": "json",
+    }
+    headers = {"User-Agent": "AutoHistoryYT/2.3 (public-domain archival documentary footage)"}
+    try:
+        response = requests.get("https://archive.org/advancedsearch.php", params=params,
+                                headers=headers, timeout=(8, 25))
+        if not response.ok:
+            print(f"[Internet Archive] Search failed (HTTP {response.status_code}); trying Wikimedia video.")
+            return None
+        docs = response.json().get("response", {}).get("docs", [])
+        print(f"[Internet Archive] Query '{phrase}' returned {len(docs)} candidate item(s).")
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        print(f"[Internet Archive] Search unavailable ({type(exc).__name__}); trying Wikimedia video.")
+        return None
+
+    used = _load_used_commons_assets(out_mp4)
+    used_titles = set(used.get("titles", []))
+    used_hashes = set(used.get("sha256", []))
+    random.shuffle(docs)
+    for item in docs:
+        identifier = str(item.get("identifier") or "").strip()
+        title = str(item.get("title") or identifier).strip()
+        rights = " ".join(str(item.get(k) or "") for k in ("licenseurl", "rights")).lower()
+        if not identifier or not any(marker in rights for marker in (
+            "publicdomain", "public domain", "creativecommons.org/publicdomain",
+            "creativecommons.org/licenses/cc0",
+        )):
+            print("[Internet Archive] Candidate skipped: no explicit public-domain/CC0 rights statement.")
+            continue
+        if title.lower() in used_titles or identifier.lower() in used_titles:
+            print("[Visual Quality Gate] Previously used Internet Archive item rejected.")
+            continue
+        try:
+            meta = requests.get(f"https://archive.org/metadata/{urllib.parse.quote(identifier)}",
+                                headers=headers, timeout=(8, 25))
+            if not meta.ok:
+                continue
+            files = meta.json().get("files", [])
+        except (requests.RequestException, ValueError, TypeError):
+            continue
+        candidates = []
+        for entry in files:
+            name = str(entry.get("name") or "")
+            fmt = str(entry.get("format") or "").lower()
+            if not name.lower().endswith((".mp4", ".webm", ".ogv")):
+                continue
+            if not any(x in fmt for x in ("mpeg4", "h.264", "webm", "ogg video")):
+                continue
+            try:
+                size = int(entry.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            if size and size <= 500 * 1024 * 1024:
+                candidates.append((size, name))
+        if not candidates:
+            continue
+        # Prefer a moderate-sized encoded video, not huge source masters.
+        candidates.sort(key=lambda row: row[0])
+        _, filename = candidates[0]
+        media_url = "https://archive.org/download/" + urllib.parse.quote(identifier, safe="") + "/" + urllib.parse.quote(filename, safe="")
+        raw_path = f"{out_mp4}_ia_raw"
+        try:
+            with requests.get(media_url, headers=headers, timeout=(10, 90), stream=True) as media:
+                if media.status_code in (403, 404, 429):
+                    print(f"[Internet Archive] Media download HTTP {media.status_code}; trying next item.")
+                    continue
+                media.raise_for_status()
+                digest = hashlib.sha256()
+                total = 0
+                with open(raw_path, "wb") as handle:
+                    for chunk in media.iter_content(1024 * 1024):
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > 500 * 1024 * 1024:
+                            raise ValueError("archive video exceeds 500 MB safety limit")
+                        digest.update(chunk)
+                        handle.write(chunk)
+            video_digest = digest.hexdigest()
+            if total < 50000 or video_digest in used_hashes:
+                print("[Visual Quality Gate] Internet Archive video was empty or previously used.")
+                continue
+            run_cmd([
+                "ffmpeg", "-y", "-i", raw_path, "-t", str(max(float(duration_sec), 0.1)),
+                "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080",
+                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-pix_fmt", "yuv420p", "-r", "24", out_mp4
+            ])
+            if is_valid_video(out_mp4):
+                _remember_commons_asset(out_mp4, f"internet-archive:{identifier}:{title}",
+                                         open(raw_path, "rb").read(), source="Internet Archive video")
+                print(f"[Visual] Using public-domain Internet Archive footage: {title[:120]}.")
+                return out_mp4
+        except Exception as exc:
+            print(f"[Internet Archive] Skipping video candidate ({type(exc).__name__}: {str(exc)[:160]}).")
+        finally:
+            try:
+                if os.path.exists(raw_path):
+                    os.remove(raw_path)
+            except OSError:
+                pass
+    print("[Internet Archive] No unused, rights-verified playable video found; trying Wikimedia.")
+    return None
+
+
+def fetch_free_archival_video(query, duration_sec, out_mp4):
+    """Try independent free video archives; each source must prove reuse rights and uniqueness."""
+    for source_name, source in (
+        ("Internet Archive", fetch_internet_archive_broll),
+        ("Wikimedia Commons", fetch_wikimedia_broll),
+    ):
+        try:
+            result = source(query, duration_sec, out_mp4)
+            if result and is_valid_video(result):
+                return result
+        except Exception as exc:
+            print(f"[{source_name}] Provider failed ({type(exc).__name__}); continuing to next video archive.")
+    return None
+
+
 def fetch_wikimedia_broll(query, duration_sec, out_mp4):
     """Fetches archival video from Wikimedia with concise queries and bounded 429 backoff."""
     raw_vid = f"{out_mp4}_raw.webm"
