@@ -788,39 +788,40 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             except OSError:
                 pass
 
-    # Source queue: Openverse -> Wikimedia Commons -> Internet Archive -> LOC.
-    archive_asset = None
-    try:
-        archive_asset = fetch_free_historical_image(" ".join(words[:6]), query_tokens, reject_candidate=lambda content: _is_near_duplicate_image(content, used_assets))
-    except Exception as source_error:
-        print(f"[Archive Visual] Source queue exhausted with {type(source_error).__name__}; checking local assets.")
-    if archive_asset:
-        content = archive_asset.get("content", b"")
-        try:
-            with open(img_path, "wb") as image_file:
-                image_file.write(content)
-            if is_valid_image(img_path):
-                digest = hashlib.sha256(content).hexdigest()
-                if _is_near_duplicate_image(content, used_assets):
-                    print("[Visual Quality Gate] Online source returned an exact or perceptual duplicate; refusing reuse.")
-                    os.remove(img_path)
-                else:
-                    source_kind = "online_fetched"
-                    _remember_commons_asset(
-                        out_mp4, archive_asset.get("title") or "Historical archive image",
-                        content, source=archive_asset.get("source") or "Public archive",
-                    )
-                    print(
-                        f"[Visual] Using rights-verified {archive_asset.get('source')} image: "
-                        f"{str(archive_asset.get('title', ''))[:120]}"
-                    )
-            else:
-                os.remove(img_path)
-        except OSError as stage_error:
-            print(f"[Archive Visual] Could not stage source image: {type(stage_error).__name__}.")
-            archive_asset = None
-
     if not os.path.isfile(img_path):
+        # Source queue: Openverse -> Wikimedia Commons -> Internet Archive -> LOC.
+        archive_asset = None
+        try:
+            archive_asset = fetch_free_historical_image(" ".join(words[:6]), query_tokens, reject_candidate=lambda content: _is_near_duplicate_image(content, used_assets))
+        except Exception as source_error:
+            print(f"[Archive Visual] Source queue exhausted with {type(source_error).__name__}; checking local assets.")
+        if archive_asset:
+            content = archive_asset.get("content", b"")
+            try:
+                with open(img_path, "wb") as image_file:
+                    image_file.write(content)
+                if is_valid_image(img_path):
+                    digest = hashlib.sha256(content).hexdigest()
+                    if _is_near_duplicate_image(content, used_assets):
+                        print("[Visual Quality Gate] Online source returned an exact or perceptual duplicate; refusing reuse.")
+                        os.remove(img_path)
+                    else:
+                        source_kind = "online_fetched"
+                        _remember_commons_asset(
+                            out_mp4, archive_asset.get("title") or "Historical archive image",
+                            content, source=archive_asset.get("source") or "Public archive",
+                        )
+                        print(
+                            f"[Visual] Using rights-verified {archive_asset.get('source')} image: "
+                            f"{str(archive_asset.get('title', ''))[:120]}"
+                        )
+                else:
+                    os.remove(img_path)
+            except OSError as stage_error:
+                print(f"[Archive Visual] Could not stage source image: {type(stage_error).__name__}.")
+                archive_asset = None
+    
+        if not os.path.isfile(img_path):
         # Never substitute an asset used by an earlier scene or documentary.
         fallback_path = _render_local_fallback_asset(prompt, out_mp4)
         if not fallback_path:
