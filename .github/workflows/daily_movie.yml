@@ -100,6 +100,18 @@ jobs:
             learning_history.json
           key: documentary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
 
+
+      - name: Upload Documentary Preview and Checkpoint Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: documentary-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            final_documentary_movie.mp4
+            build_cache/checkpoint.json
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Save Topic and Learning History
         if: success()
         run: |

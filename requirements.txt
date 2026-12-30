@@ -6,7 +6,7 @@ scipy
 opencv-python-headless
 Pillow
 matplotlib
-huggingface_hub
 google-api-python-client
 google-auth
 google-auth-oauthlib
+
