@@ -111,7 +111,7 @@ def _perceptual_hash(content):
         return ""
 
 
-def _is_near_duplicate_image(content, used_assets, max_distance=6):
+def _is_near_duplicate_image(content, used_assets, max_distance=2):
     digest = hashlib.sha256(content).hexdigest()
     if digest in set(used_assets.get("sha256", [])):
         return True
@@ -657,16 +657,33 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=1):
             payload["models"] = model_names
 
         try:
-            submitted = requests.post(
-                f"{api_root}/generate/async",
-                headers=headers,
-                json=payload,
-                timeout=(8, 25),
-            )
-            if submitted.status_code not in (200, 202):
+            submitted = None
+            for submit_attempt in range(3):
+                submitted = requests.post(
+                    f"{api_root}/generate/async",
+                    headers=headers,
+                    json=payload,
+                    timeout=(8, 25),
+                )
+                if submitted.status_code != 429:
+                    break
+                retry_after = submitted.headers.get("Retry-After", "")
+                try:
+                    delay = float(retry_after) if retry_after else 5 * (submit_attempt + 1)
+                except (TypeError, ValueError):
+                    delay = 5 * (submit_attempt + 1)
+                if submit_attempt < 2:
+                    delay = min(20.0, max(3.0, delay))
+                    print(
+                        f"[AI Horde] Submit rate-limited (HTTP 429); "
+                        f"retrying after {delay:.1f}s ({submit_attempt + 1}/3)."
+                    )
+                    time.sleep(delay)
+            if submitted is None or submitted.status_code not in (200, 202):
+                status_code = submitted.status_code if submitted is not None else "no-response"
                 print(
-                    f"[AI Horde] Submit failed HTTP {submitted.status_code}; "
-                    "trying the next visual provider."
+                    f"[AI Horde] Submit failed ({status_code}) after bounded retries; "
+                    "trying archive providers."
                 )
                 continue
             request_id = submitted.json().get("id")
