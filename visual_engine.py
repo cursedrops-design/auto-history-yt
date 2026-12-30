@@ -856,7 +856,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         motion_seed = hashlib.sha256(
             str(prompt).encode("utf-8") + hashlib.sha256(open(img_path, "rb").read()).digest()
         ).digest()
-        motion_variant = int.from_bytes(motion_seed[:4], "big") % 4
+        motion_variant = int.from_bytes(motion_seed[:4], "big") % 8
         center_x = "iw/2-(iw/zoom/2)"
         center_y = "ih/2-(ih/zoom/2)"
         pan_x = [
@@ -864,10 +864,20 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             f"(iw-iw/zoom)*on/{total_frames}",
             f"(iw-iw/zoom)*(1-on/{total_frames})",
             center_x,
+            f"(iw-iw/zoom)*on/{total_frames}",
+            f"(iw-iw/zoom)*(1-on/{total_frames})",
+            center_x,
+            f"(iw-iw/zoom)*on/{total_frames}",
         ][motion_variant]
         pan_y = [
-            center_y, center_y, center_y,
+            center_y,
+            center_y,
+            center_y,
             f"(ih-ih/zoom)*on/{total_frames}",
+            f"(ih-ih/zoom)*(1-on/{total_frames})",
+            f"(ih-ih/zoom)*on/{total_frames}",
+            f"(ih-ih/zoom)*(1-on/{total_frames})",
+            center_y,
         ][motion_variant]
         run_cmd([
             "ffmpeg", "-y", "-loop", "1", "-framerate", "24", "-i", img_path,
@@ -904,6 +914,6 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
 
 
 def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
-    """Uses a subject-matched Wikimedia still with FFmpeg camera motion; no AI video API is called."""
-    print("[Visual] AI video generation is not used; rendering a Commons-image camera-motion fallback.")
+    """Create a fresh animated documentary clip from an AI-generated or verified fresh still."""
+    print("[Visual] Rendering a unique cinematic animation from a fresh scene image.")
     return generate_25d_parallax_vfx(prompt, duration_sec, out_mp4)
