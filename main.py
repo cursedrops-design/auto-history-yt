@@ -508,7 +508,7 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                     "ffmpeg", "-y", "-i", vid_ready, "-i", voice_mp3, "-i", sfx_file,
                     "-filter_complex", "[1:a]aresample=44100,aformat=channel_layouts=stereo,apad[v];[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.25[sfx];[v][sfx]amix=inputs=2:duration=first[a]",
                     "-map", "0:v", "-map", "[a]",
-                    " -c:v", "copy",
+                    "-c:v", "copy",
                     "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k", "-t", str(dur), final_seg
                 ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             else:
@@ -516,7 +516,7 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                     "ffmpeg", "-y", "-i", vid_ready, "-i", voice_mp3,
                     "-filter_complex", "[1:a]aresample=44100,aformat=channel_layouts=stereo[a]",
                     "-map", "0:v", "-map", "[a]",
-                    " -c:v", "copy",
+                    "-c:v", "copy",
                     "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k", "-t", str(dur), final_seg
                 ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
