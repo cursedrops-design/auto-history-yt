@@ -402,7 +402,8 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     except Exception:
         pass
 
-    return render_guaranteed_procedural_scene(prompt, duration_sec, out_mp4)
+    print("[Visual Quality Gate] Historical image animation failed; no generic placeholder will be rendered.")
+    return None
 
 
 def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
