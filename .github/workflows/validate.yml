@@ -31,13 +31,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
-      - name: Install FFmpeg and SVG renderer
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v rsvg-convert >/dev/null 2>&1; then
-            sudo apt-get install -y ffmpeg librsvg2-bin
-          fi
       - name: Install visual renderer test dependencies
-        run: python -m pip install numpy opencv-python-headless Pillow matplotlib requests
+        run: python -m pip install numpy opencv-python-headless Pillow matplotlib requests imageio-ffmpeg
       - name: Render one chapter and prove MP4 frames
         run: python smoke_test.py
       - name: Attach smoke-test output.mp4
