@@ -335,6 +335,30 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 f"{type(image_error).__name__}: {image_error}"
             )
 
+    # Keep the existing no-key image-generation fallback as another free option.
+    if not generated:
+        for _ in range(2):
+            try:
+                safe_q = requests.utils.quote(full_prompt)
+                seed = random.randint(1, 999999)
+                image_response = requests.get(
+                    f"https://image.pollinations.ai/prompt/{safe_q}?width=1920&height=1080&seed={seed}&nologo=true&enhance=true",
+                    timeout=35,
+                )
+                if image_response.status_code == 200 and len(image_response.content) > 12000:
+                    with open(img_path, "wb") as image_file:
+                        image_file.write(image_response.content)
+                    if is_valid_image(img_path):
+                        generated = True
+                        print("[Visual] Free Pollinations historical image generation succeeded.")
+                        break
+            except Exception as image_error:
+                print(
+                    f"[Visual] Pollinations attempt failed: "
+                    f"{type(image_error).__name__}: {image_error}"
+                )
+                time.sleep(2)
+
     if not generated:
         if os.path.exists(img_path):
             os.remove(img_path)
