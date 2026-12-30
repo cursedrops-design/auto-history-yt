@@ -41,7 +41,6 @@ jobs:
             build_cache
             final_documentary_movie.mp4
             used_topics.json
-            learning_history.json
           key: documentary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             documentary-recovery-${{ github.event.inputs.recovery_run_id != '' && github.event.inputs.recovery_run_id != '0' && github.event.inputs.recovery_run_id || github.run_id }}-
@@ -170,7 +169,7 @@ jobs:
         run: |
           mkdir -p build_cache
           if [ ! -s build_cache/used_commons_visuals.json ]; then
-            printf '{"titles":[],"sha256":[]}' > build_cache/used_commons_visuals.json
+            printf '{"titles":[],"sha256":[],"phash":[],"video_phash":[]}' > build_cache/used_commons_visuals.json
           fi
 
       - name: Save Global Used-Visual Fingerprint Registry
@@ -180,6 +179,15 @@ jobs:
           path: build_cache/used_commons_visuals.json
           key: documentary-used-visual-registry-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
+      - name: Persist Global Visual Fingerprints
+        if: always()
+        shell: bash
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add -f build_cache/used_commons_visuals.json
+          git diff --cached --quiet || (git commit -m "Persist documentary visual reuse fingerprints" && git push)
+
       - name: Save Documentary Checkpoints
         if: always()
         uses: actions/cache/save@v4
@@ -188,7 +196,6 @@ jobs:
             build_cache
             final_documentary_movie.mp4
             used_topics.json
-            learning_history.json
           key: documentary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify Documentary Recovery Files

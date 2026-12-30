@@ -87,10 +87,11 @@ def _load_used_commons_assets(out_mp4):
                 "titles": list(data.get("titles", [])),
                 "sha256": list(data.get("sha256", [])),
                 "phash": list(data.get("phash", [])),
+                "video_phash": list(data.get("video_phash", [])),
             }
     except (OSError, json.JSONDecodeError):
         pass
-    return {"titles": [], "sha256": [], "phash": []}
+    return {"titles": [], "sha256": [], "phash": [], "video_phash": []}
 
 
 def _perceptual_hash(content):
@@ -127,6 +128,61 @@ def _is_near_duplicate_image(content, used_assets, max_distance=6):
     return False
 
 
+
+def _video_frame_fingerprints(video_path):
+    """Fingerprint three spaced frames so re-encoded copies of old footage are rejected."""
+    hashes = []
+    capture = cv2.VideoCapture(video_path)
+    if not capture.isOpened():
+        capture.release()
+        return hashes
+    count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+    if count < 3:
+        capture.release()
+        return hashes
+    for fraction in (0.2, 0.5, 0.8):
+        capture.set(cv2.CAP_PROP_POS_FRAMES, min(count - 1, int(count * fraction)))
+        ok, frame = capture.read()
+        if ok and frame is not None:
+            ok, encoded = cv2.imencode(".jpg", frame)
+            if ok:
+                fingerprint = _perceptual_hash(encoded.tobytes())
+                if fingerprint:
+                    hashes.append(fingerprint)
+    capture.release()
+    return hashes
+
+
+def claim_unique_rendered_visual(video_path, label="documentary visual", max_distance=8):
+    """Atomically reject repeated/near-repeated video frames and persist fresh fingerprints."""
+    path = _commons_used_assets_path(video_path)
+    data = _load_used_commons_assets(video_path)
+    candidate_hashes = _video_frame_fingerprints(video_path)
+    if len(candidate_hashes) < 2:
+        print("[Visual Quality Gate] Could not fingerprint enough frames; refusing an unverifiable visual.")
+        return False
+    previous = data.get("video_phash", [])
+    matches = 0
+    for candidate in candidate_hashes:
+        candidate_value = int(candidate, 16)
+        if any(
+            (candidate_value ^ int(old, 16)).bit_count() <= max_distance
+            for old in previous
+            if isinstance(old, str)
+        ):
+            matches += 1
+    if matches >= 2:
+        print(f"[Visual Quality Gate] Repeated/near-repeated video footage rejected: {label}.")
+        return False
+    data["video_phash"].extend(candidate_hashes)
+    temp = path + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    os.replace(temp, path)
+    print(f"[Visual Proof] Unique video-frame fingerprints locked for {label}.")
+    return True
+
+
 def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons"):
     """Persist fingerprints only; never retain media bytes for future reuse."""
     path = _commons_used_assets_path(out_mp4)
@@ -140,9 +196,6 @@ def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons")
     fingerprint = _perceptual_hash(content)
     if fingerprint and fingerprint not in data["phash"]:
         data["phash"].append(fingerprint)
-    data["titles"] = data["titles"][-10000:]
-    data["sha256"] = data["sha256"][-10000:]
-    data["phash"] = data["phash"][-10000:]
     temp = path + ".tmp"
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
@@ -153,52 +206,6 @@ def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
     """Legacy compatibility shim: historical media is never reused."""
     print("[Visual Quality Gate] Cross-scene and cross-video visual reuse is disabled.")
     return None
-
-def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
-    pool_dir = os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "verified_historical_image_pool")
-    if not os.path.isdir(pool_dir):
-        return None
-    candidates = []
-    for name in os.listdir(pool_dir):
-        if not name.endswith(".json"):
-            continue
-        meta_path = os.path.join(pool_dir, name)
-        try:
-            with open(meta_path, "r", encoding="utf-8") as handle:
-                meta = json.load(handle)
-            title = str(meta.get("title", ""))
-            digest = str(meta.get("sha256", ""))
-            title_tokens = set(re.findall(r"[a-z0-9]+", title.lower()))
-            matches = len(query_tokens.intersection(title_tokens))
-            image_path = os.path.join(pool_dir, f"{digest}.img")
-            if digest and os.path.isfile(image_path) and matches > 0:
-                candidates.append((matches, title, digest, image_path))
-        except (OSError, ValueError, TypeError):
-            continue
-    if not candidates:
-        return None
-    # Prefer the strongest title match; rotate deterministically across matches.
-    candidates.sort(
-        key=lambda item: (
-            -item[0],
-            -os.path.getmtime(item[3]),
-            item[2],
-        )
-    )
-    selected = candidates[0]
-    with open(selected[3], "rb") as source, open(f"{out_mp4}_base.png", "wb") as target:
-        target.write(source.read())
-    if not is_valid_image(f"{out_mp4}_base.png"):
-        try:
-            os.remove(f"{out_mp4}_base.png")
-        except OSError:
-            pass
-        return None
-    print(
-        "[Visual] Reusing cached verified historical still "
-        f"({selected[0]} subject-token matches): {selected[1][:120]}"
-    )
-    return selected[1]
 
 
 def is_valid_video(path):
