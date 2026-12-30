@@ -1,5 +1,7 @@
 import os
 import math
+import json
+import hashlib
 import time
 import random
 import re
@@ -13,6 +15,73 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 def run_cmd(cmd):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+# Wikimedia Commons asks clients to avoid burst traffic. Keep requests spaced
+# across every visual segment in this process and respect server Retry-After.
+_COMMONS_NEXT_REQUEST_AT = 0.0
+
+
+def commons_get(url, **kwargs):
+    global _COMMONS_NEXT_REQUEST_AT
+    headers = dict(kwargs.pop("headers", {}) or {})
+    headers.setdefault("User-Agent", "GlobalHistoryDocBot/1.3 (documentary media retrieval)")
+    kwargs["headers"] = headers
+    last_response = None
+    for attempt in range(4):
+        wait = _COMMONS_NEXT_REQUEST_AT - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        response = requests.get(url, **kwargs)
+        _COMMONS_NEXT_REQUEST_AT = time.monotonic() + 1.5
+        last_response = response
+        if response.status_code != 429 and response.status_code < 500:
+            return response
+        if attempt == 3:
+            return response
+        retry_after = response.headers.get("Retry-After", "")
+        try:
+            delay = float(retry_after) if retry_after else (3 * (2 ** attempt))
+        except (TypeError, ValueError):
+            delay = 3 * (2 ** attempt)
+        delay = min(30.0, max(2.0, delay))
+        print(
+            f"[Visual] Wikimedia HTTP {response.status_code}; "
+            f"rate-aware retry {attempt + 1}/3 in {delay:.1f}s."
+        )
+        time.sleep(delay)
+    return last_response
+
+
+def _commons_used_assets_path(out_mp4):
+    return os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "used_commons_visuals.json")
+
+
+def _load_used_commons_assets(out_mp4):
+    path = _commons_used_assets_path(out_mp4)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"titles": [], "sha256": []}
+
+
+def _remember_commons_asset(out_mp4, title, content):
+    path = _commons_used_assets_path(out_mp4)
+    data = _load_used_commons_assets(out_mp4)
+    title_key = str(title).strip().lower()
+    digest = hashlib.sha256(content).hexdigest()
+    if title_key and title_key not in data["titles"]:
+        data["titles"].append(title_key)
+    if digest not in data["sha256"]:
+        data["sha256"].append(digest)
+    temp = path + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    os.replace(temp, path)
 
 
 def is_valid_video(path):
@@ -322,6 +391,9 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             break
 
     query_tokens = {word.lower() for word in words if len(word) > 3}
+    used_assets = _load_used_commons_assets(out_mp4)
+    used_titles = set(used_assets.get("titles", []))
+    used_hashes = set(used_assets.get("sha256", []))
     subject_words = words or ["history", "archive"]
     search_terms = list(dict.fromkeys([
         " ".join(subject_words),
@@ -342,7 +414,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         response = None
         for search_attempt in range(3):
             try:
-                response = requests.get(search_url, params=search_params, headers=headers, timeout=20)
+                response = commons_get(search_url, params=search_params, headers=headers, timeout=20)
                 if response.status_code == 429 or response.status_code >= 500:
                     if search_attempt < 2:
                         retry_after = response.headers.get("Retry-After", "")
@@ -377,6 +449,9 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         pages.sort(key=relevance, reverse=True)
         for page in pages:
             title = str(page.get("title", "untitled"))
+            if title.strip().lower() in used_titles:
+                print(f"[Visual Quality Gate] Skipping already-used Commons file: {title[:120]}")
+                continue
             if query_tokens and relevance(page) < 1:
                 print(f"[Visual Quality Gate] Skipping weak Commons title match: {title[:120]}")
                 continue
@@ -388,7 +463,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             image_response = None
             for download_attempt in range(3):
                 try:
-                    image_response = requests.get(image_url, headers=headers, timeout=25)
+                    image_response = commons_get(image_url, headers=headers, timeout=25)
                     if image_response.status_code == 429 or image_response.status_code >= 500:
                         if download_attempt < 2:
                             retry_after = image_response.headers.get("Retry-After", "")
@@ -408,11 +483,18 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
 
             if image_response is None or len(image_response.content) < 12000:
                 continue
+            digest = hashlib.sha256(image_response.content).hexdigest()
+            if digest in used_hashes:
+                print(f"[Visual Quality Gate] Skipping duplicate Commons image bytes: {title[:120]}")
+                continue
             with open(img_path, "wb") as image_file:
                 image_file.write(image_response.content)
             if is_valid_image(img_path):
                 generated = True
-                print(f"[Visual] Using subject-matched Wikimedia Commons image ({relevance(page)} title-token matches): {title[:140]}")
+                _remember_commons_asset(out_mp4, title, image_response.content)
+                used_titles.add(title.strip().lower())
+                used_hashes.add(digest)
+                print(f"[Visual] Using unique subject-matched Wikimedia Commons image ({relevance(page)} title-token matches): {title[:140]}")
                 break
         if generated:
             break
