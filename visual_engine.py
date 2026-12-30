@@ -327,6 +327,10 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4, search_query=None):
     os.makedirs(cache_dir, exist_ok=True)
     cache_key = hashlib.sha256(full_prompt.encode("utf-8")).hexdigest()
     cache_path = os.path.join(cache_dir, cache_key + ".jpg")
+    subject_cache_path = None
+    if search_query:
+        subject_key = hashlib.sha256(str(search_query).encode("utf-8")).hexdigest()
+        subject_cache_path = os.path.join(cache_dir, "subject_" + subject_key + ".jpg")
     if os.path.exists(cache_path) and os.path.getsize(cache_path) > 12000 and is_valid_image(cache_path):
         try:
             import shutil
@@ -365,6 +369,8 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4, search_query=None):
                         try:
                             import shutil
                             shutil.copy2(img_path, cache_path)
+                            if subject_cache_path:
+                                shutil.copy2(img_path, subject_cache_path)
                         except Exception as cache_error:
                             print(f"[Visual] Pollinations cache write skipped: {type(cache_error).__name__}.")
                         print("[Visual] Pollinations historical image generation succeeded and cached.")
@@ -374,7 +380,19 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4, search_query=None):
                 if attempt == 0:
                     time.sleep(1.5)
 
-    # Secondary fallback: Wikimedia Commons, only when Pollinations did not work.
+    # If Pollinations is rate-limited later in the same chapter, reuse a verified
+    # chapter-subject image generated earlier in this run before going to Commons.
+    if not generated and subject_cache_path and os.path.exists(subject_cache_path) and is_valid_image(subject_cache_path):
+        try:
+            import shutil
+            shutil.copy2(subject_cache_path, img_path)
+            generated = is_valid_image(img_path)
+            if generated:
+                print("[Visual] Pollinations unavailable; reusing verified chapter-subject image cache.")
+        except Exception as cache_error:
+            print(f"[Visual] Chapter-subject cache reuse skipped: {type(cache_error).__name__}.")
+
+    # Secondary fallback: Wikimedia Commons, only when Pollinations and subject cache did not work.
     if not generated:
         try:
             search_url = "https://commons.wikimedia.org/w/api.php"
