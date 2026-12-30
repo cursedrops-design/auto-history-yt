@@ -281,8 +281,8 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     media_marker = "AUTO_HISTORY_YT_MEDIA_" + media_digest.hexdigest()
 
     # Keep all identity markers inside YouTube's 5,000-byte description limit.
-    full_description = _sanitize_youtube_description(description, run_marker=run_marker)
-    marker_suffix = "\n\n" + identity_marker + "\n" + media_marker
+    full_description = _sanitize_youtube_description(description)
+    marker_suffix = "\n\n" + "\n".join(item for item in (marker, identity_marker, media_marker) if item)
     suffix_bytes = marker_suffix.encode("utf-8")
     encoded = full_description.encode("utf-8")[:5000 - len(suffix_bytes)]
     while True:
