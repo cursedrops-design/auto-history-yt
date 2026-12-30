@@ -1,5 +1,6 @@
 import os
 import time
+import hashlib
 import datetime
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
@@ -95,42 +96,50 @@ def get_best_publish_time_utc(analytics):
     return target_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _find_existing_run_upload(youtube, run_marker):
-    """Find a previously accepted upload by its private run marker to prevent duplicates."""
-    if not run_marker:
-        return None
+def _find_existing_run_upload(youtube, run_marker, content_markers=()):
+    """Search the entire channel upload history for this run or documentary identity."""
+    if not run_marker and not content_markers:
+        raise RuntimeError("Duplicate protection requires a run marker or content fingerprint.")
     try:
         channel = youtube.channels().list(part="contentDetails", mine=True).execute()
         items = channel.get("items", [])
         if not items:
-            return None
+            raise RuntimeError("YouTube returned no channel while checking duplicate uploads.")
         uploads_playlist = items[0].get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads")
         if not uploads_playlist:
-            return None
-        playlist = youtube.playlistItems().list(
-            part="contentDetails", playlistId=uploads_playlist, maxResults=50
-        ).execute()
-        ids = [
-            item.get("contentDetails", {}).get("videoId")
-            for item in playlist.get("items", [])
-            if item.get("contentDetails", {}).get("videoId")
-        ]
-        for offset in range(0, len(ids), 50):
-            response = youtube.videos().list(
-                part="snippet,status", id=",".join(ids[offset:offset + 50])
-            ).execute()
-            for video in response.get("items", []):
-                description = video.get("snippet", {}).get("description", "")
-                if run_marker in description:
-                    print(f"[Upload Recovery] Found existing upload for this run: {video['id']}")
-                    return video["id"]
+            raise RuntimeError("YouTube channel has no readable uploads playlist.")
+        page_token = None
+        while True:
+            kwargs = {"part": "contentDetails", "playlistId": uploads_playlist, "maxResults": 50}
+            if page_token:
+                kwargs["pageToken"] = page_token
+            playlist = youtube.playlistItems().list(**kwargs).execute()
+            ids = [
+                item.get("contentDetails", {}).get("videoId")
+                for item in playlist.get("items", [])
+                if item.get("contentDetails", {}).get("videoId")
+            ]
+            for offset in range(0, len(ids), 50):
+                response = youtube.videos().list(
+                    part="snippet,status", id=",".join(ids[offset:offset + 50])
+                ).execute()
+                for video in response.get("items", []):
+                    description = video.get("snippet", {}).get("description", "")
+                    if run_marker and run_marker in description:
+                        print(f"[Upload Recovery] Found existing upload for this run: {video['id']}")
+                        return video["id"], "run"
+                    if any(marker and marker in description for marker in content_markers):
+                        print(f"[Duplicate Guard] This documentary already exists on the channel: {video['id']}; skipping re-upload.")
+                        return video["id"], "content"
+            page_token = playlist.get("nextPageToken")
+            if not page_token:
+                break
     except Exception as exc:
         raise RuntimeError(
-            "Could not safely check for an existing upload for this run. "
-            "Refusing to start a second upload until duplicate status is known."
+            "Could not safely scan the channel's complete upload history. "
+            "Refusing to upload because duplicate status is unknown."
         ) from exc
-    return None
-
+    return None, None
 
 def _verify_scheduled_video(youtube, video_id, publish_at=None):
     """Require a confirmed private video with a real future publishAt timestamp."""
@@ -255,8 +264,27 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     youtube, analytics = get_youtube_services()
     publish_at = get_best_publish_time_utc(analytics)
     marker = f"AUTO_HISTORY_YT_RUN_{run_marker}" if run_marker else ""
-    # Sanitize and byte-limit metadata before opening the upload session.
+    # A stable identity marker catches the same documentary across different workflow runs,
+    # even if FFmpeg produces a slightly different MP4 byte stream on a retry.
+    identity_source = (str(title or "").strip().casefold() + "\\n" + str(description or "").strip().casefold()).encode("utf-8")
+    identity_marker = "AUTO_HISTORY_YT_CONTENT_" + hashlib.sha256(identity_source).hexdigest()
+    media_digest = hashlib.sha256()
+    with open(video_path, "rb") as media_file:
+        for chunk in iter(lambda: media_file.read(8 * 1024 * 1024), b""):
+            media_digest.update(chunk)
+    media_marker = "AUTO_HISTORY_YT_MEDIA_" + media_digest.hexdigest()
+
+    # Keep all identity markers inside YouTube's 5,000-byte description limit.
     full_description = _sanitize_youtube_description(description, run_marker=run_marker)
+    marker_suffix = "\\n\\n" + identity_marker + "\\n" + media_marker
+    suffix_bytes = marker_suffix.encode("utf-8")
+    encoded = full_description.encode("utf-8")[:5000 - len(suffix_bytes)]
+    while True:
+        try:
+            full_description = encoded.decode("utf-8").rstrip() + marker_suffix
+            break
+        except UnicodeDecodeError:
+            encoded = encoded[:-1]
 
     clean_tags = _sanitize_tags(tags)
 
@@ -266,9 +294,18 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
         f"tags={len(clean_tags)} tags/{total_tag_length} chars."
     )
 
-    existing_video_id = _find_existing_run_upload(youtube, marker)
+    existing_video_id, match_kind = _find_existing_run_upload(
+        youtube, marker, (identity_marker, media_marker)
+    )
     if existing_video_id:
-        _verify_scheduled_video(youtube, existing_video_id)
+        if match_kind == "run":
+            _verify_scheduled_video(youtube, existing_video_id)
+        else:
+            # It may already be public or have completed its schedule; existence is enough
+            # to prove this documentary must not be uploaded a second time.
+            found = youtube.videos().list(part="id", id=existing_video_id).execute().get("items", [])
+            if not found:
+                raise RuntimeError("Duplicate candidate disappeared during final verification; refusing a second upload.")
         return existing_video_id
 
     body = {
