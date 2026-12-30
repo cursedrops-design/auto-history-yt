@@ -406,6 +406,147 @@ def render_map_animation(route_points, duration_sec, out_mp4):
     return None
 
 
+def fetch_internet_archive_broll(query, duration_sec, out_mp4):
+    """Fetch a fresh, explicitly public-domain/CC0 archival video from Internet Archive."""
+    import random
+    import urllib.parse
+
+    words = []
+    stop = {"cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot",
+            "photorealistic", "lighting", "dramatic", "detailed", "camera", "period", "accurate",
+            "the", "and", "for", "with", "from", "into", "over", "under", "age"}
+    for raw in str(query or "").replace("/", " ").replace("-", " ").split():
+        token = "".join(ch for ch in raw if ch.isalnum() or ch in "'")
+        if len(token) > 2 and token.lower() not in stop and token.lower() not in {x.lower() for x in words}:
+            words.append(token[:32])
+        if len(words) >= 5:
+            break
+    if not words:
+        return None
+    phrase = " ".join(words)
+    params = {
+        "q": f'mediatype:movies AND (title:("{phrase}") OR description:("{phrase}"))',
+        "fl[]": ["identifier", "title", "description", "licenseurl", "rights"],
+        "rows": 12, "page": 1, "output": "json",
+    }
+    headers = {"User-Agent": "AutoHistoryYT/2.3 (public-domain archival documentary footage)"}
+    try:
+        response = requests.get("https://archive.org/advancedsearch.php", params=params,
+                                headers=headers, timeout=(8, 25))
+        if not response.ok:
+            print(f"[Internet Archive] Search failed (HTTP {response.status_code}); trying Wikimedia video.")
+            return None
+        docs = response.json().get("response", {}).get("docs", [])
+        print(f"[Internet Archive] Query '{phrase}' returned {len(docs)} candidate item(s).")
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        print(f"[Internet Archive] Search unavailable ({type(exc).__name__}); trying Wikimedia video.")
+        return None
+
+    used = _load_used_commons_assets(out_mp4)
+    used_titles = set(used.get("titles", []))
+    used_hashes = set(used.get("sha256", []))
+    random.shuffle(docs)
+    for item in docs:
+        identifier = str(item.get("identifier") or "").strip()
+        title = str(item.get("title") or identifier).strip()
+        rights = " ".join(str(item.get(k) or "") for k in ("licenseurl", "rights")).lower()
+        if not identifier or not any(marker in rights for marker in (
+            "publicdomain", "public domain", "creativecommons.org/publicdomain",
+            "creativecommons.org/licenses/cc0",
+        )):
+            print("[Internet Archive] Candidate skipped: no explicit public-domain/CC0 rights statement.")
+            continue
+        if title.lower() in used_titles or identifier.lower() in used_titles:
+            print("[Visual Quality Gate] Previously used Internet Archive item rejected.")
+            continue
+        try:
+            meta = requests.get(f"https://archive.org/metadata/{urllib.parse.quote(identifier)}",
+                                headers=headers, timeout=(8, 25))
+            if not meta.ok:
+                continue
+            files = meta.json().get("files", [])
+        except (requests.RequestException, ValueError, TypeError):
+            continue
+        candidates = []
+        for entry in files:
+            name = str(entry.get("name") or "")
+            fmt = str(entry.get("format") or "").lower()
+            if not name.lower().endswith((".mp4", ".webm", ".ogv")):
+                continue
+            if not any(x in fmt for x in ("mpeg4", "h.264", "webm", "ogg video")):
+                continue
+            try:
+                size = int(entry.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            if size and size <= 500 * 1024 * 1024:
+                candidates.append((size, name))
+        if not candidates:
+            continue
+        # Prefer a moderate-sized encoded video, not huge source masters.
+        candidates.sort(key=lambda row: row[0])
+        _, filename = candidates[0]
+        media_url = "https://archive.org/download/" + urllib.parse.quote(identifier, safe="") + "/" + urllib.parse.quote(filename, safe="")
+        raw_path = f"{out_mp4}_ia_raw"
+        try:
+            with requests.get(media_url, headers=headers, timeout=(10, 90), stream=True) as media:
+                if media.status_code in (403, 404, 429):
+                    print(f"[Internet Archive] Media download HTTP {media.status_code}; trying next item.")
+                    continue
+                media.raise_for_status()
+                digest = hashlib.sha256()
+                total = 0
+                with open(raw_path, "wb") as handle:
+                    for chunk in media.iter_content(1024 * 1024):
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > 500 * 1024 * 1024:
+                            raise ValueError("archive video exceeds 500 MB safety limit")
+                        digest.update(chunk)
+                        handle.write(chunk)
+            video_digest = digest.hexdigest()
+            if total < 50000 or video_digest in used_hashes:
+                print("[Visual Quality Gate] Internet Archive video was empty or previously used.")
+                continue
+            run_cmd([
+                "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_path, "-t", str(max(float(duration_sec), 0.1)),
+                "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080",
+                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-pix_fmt", "yuv420p", "-r", "24", out_mp4
+            ])
+            if is_valid_video(out_mp4):
+                _remember_commons_asset(out_mp4, f"internet-archive:{identifier}:{title}",
+                                         open(raw_path, "rb").read(), source="Internet Archive video")
+                print(f"[Visual] Using public-domain Internet Archive footage: {title[:120]}.")
+                return out_mp4
+        except Exception as exc:
+            print(f"[Internet Archive] Skipping video candidate ({type(exc).__name__}: {str(exc)[:160]}).")
+        finally:
+            try:
+                if os.path.exists(raw_path):
+                    os.remove(raw_path)
+            except OSError:
+                pass
+    print("[Internet Archive] No unused, rights-verified playable video found; trying Wikimedia.")
+    return None
+
+
+def fetch_free_archival_video(query, duration_sec, out_mp4):
+    """Try independent free video archives; each source must prove reuse rights and uniqueness."""
+    for source_name, source in (
+        ("Internet Archive", fetch_internet_archive_broll),
+        ("Wikimedia Commons", fetch_wikimedia_broll),
+    ):
+        try:
+            result = source(query, duration_sec, out_mp4)
+            if result and is_valid_video(result):
+                return result
+        except Exception as exc:
+            print(f"[{source_name}] Provider failed ({type(exc).__name__}); continuing to next video archive.")
+    return None
+
+
 def fetch_wikimedia_broll(query, duration_sec, out_mp4):
     """Fetches archival video from Wikimedia with concise queries and bounded 429 backoff."""
     raw_vid = f"{out_mp4}_raw.webm"
@@ -891,7 +1032,7 @@ def _generate_pollinations_classic_image(prompt):
 
 
 def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
-    """Animate a verified subject-matched image, then a bundled contextual illustration."""
+    """Render a verified still as a static hold; never simulate video motion on an image."""
     img_path = f"{out_mp4}_base.png"
     stop_words = {
         "cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot",
@@ -1012,40 +1153,14 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         source_kind = "bundled_fallback"
 
     try:
-        total_frames = max(int(round(float(duration_sec) * 24)), 24)
-        motion_seed = hashlib.sha256(
-            str(prompt).encode("utf-8") + hashlib.sha256(open(img_path, "rb").read()).digest()
-        ).digest()
-        motion_variant = int.from_bytes(motion_seed[:4], "big") % 8
-        center_x = "iw/2-(iw/zoom/2)"
-        center_y = "ih/2-(ih/zoom/2)"
-        pan_x = [
-            center_x,
-            f"(iw-iw/zoom)*on/{total_frames}",
-            f"(iw-iw/zoom)*(1-on/{total_frames})",
-            center_x,
-            f"(iw-iw/zoom)*on/{total_frames}",
-            f"(iw-iw/zoom)*(1-on/{total_frames})",
-            center_x,
-            f"(iw-iw/zoom)*on/{total_frames}",
-        ][motion_variant]
-        pan_y = [
-            center_y,
-            center_y,
-            center_y,
-            f"(ih-ih/zoom)*on/{total_frames}",
-            f"(ih-ih/zoom)*(1-on/{total_frames})",
-            f"(ih-ih/zoom)*on/{total_frames}",
-            f"(ih-ih/zoom)*(1-on/{total_frames})",
-            center_y,
-        ][motion_variant]
+        # Still images are held completely static. No zoom, pan, Ken Burns,
+        # parallax, or fabricated motion is applied to a photograph.
         run_cmd([
             "ffmpeg", "-y", "-loop", "1", "-framerate", "24", "-i", img_path,
             "-t", str(max(float(duration_sec), 0.1)),
             "-vf",
-            "scale=2160:1215:force_original_aspect_ratio=increase,crop=1920:1080,"
-            f"zoompan=z='min(zoom+0.0001,1.12)':x='{pan_x}':y='{pan_y}':"
-            "d=1:s=1920x1080:fps=24",
+            "scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1",
             "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
             "-pix_fmt", "yuv420p", "-r", "24", out_mp4,
         ])
@@ -1064,7 +1179,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 f"[Visual Proof] fetched={str(fetched).lower()} "
                 f"fallback_frames={fallback_frames} output_frames={output_frames} source={source_kind}."
             )
-            print(f"[Visual] Subject-matched still rendered with FFmpeg camera motion (variant {motion_variant + 1}/4).")
+            print("[Visual] Still image held static; no pan, zoom, parallax or simulated camera motion.")
             return out_mp4
     except Exception as render_error:
         print(f"[Visual Diagnostic] FFmpeg image motion failed: {type(render_error).__name__}: {render_error}")
@@ -1074,6 +1189,6 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
 
 
 def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
-    """Create a fresh animated documentary clip from an AI-generated or verified fresh still."""
-    print("[Visual] Rendering a unique cinematic animation from a fresh scene image.")
+    """Use a fresh still as a static hold; this is not an AI video generator."""
+    print("[Visual] No AI video provider is configured; still-image fallback will remain static.")
     return generate_25d_parallax_vfx(prompt, duration_sec, out_mp4)
