@@ -265,10 +265,11 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
-      - name: Download verified production checkpoint artifact
+      - name: Download compact production checkpoint artifact
         uses: actions/download-artifact@v4
         with:
-          name: documentary-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          name: documentary-checkpoint-${{ github.run_id }}
+          path: build_cache
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
