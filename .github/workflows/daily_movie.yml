@@ -41,7 +41,7 @@ jobs:
             build_cache
             final_documentary_movie.mp4
             used_topics.json
-            learning_history.json
+
           key: documentary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             documentary-recovery-
@@ -98,13 +98,13 @@ jobs:
             build_cache
             final_documentary_movie.mp4
             used_topics.json
-            learning_history.json
+
           key: documentary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Save Topic and Learning History
+      - name: Save Used Topics
         if: success()
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add used_topics.json learning_history.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update documentary learning history" && git push)
+          git add used_topics.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update used documentary topics" && git push)
