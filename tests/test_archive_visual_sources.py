@@ -54,8 +54,10 @@ class ArchiveVisualSourceTests(unittest.TestCase):
     def test_openverse_rate_limit_falls_through_without_sleeping(self):
         response = Mock()
         response.status_code = 429
-        with patch.object(sources.requests, "get", return_value=response):
-            self.assertIsNone(sources._openverse(["Antikythera"], {"antikythera"}))
+        with patch.object(sources.requests, "get", return_value=response) as get:
+            with patch.object(sources.time, "sleep"):
+                self.assertIsNone(sources._openverse(["Antikythera"], {"antikythera"}))
+        self.assertEqual(get.call_count, 4)
 
     def test_internet_archive_query_does_not_filter_on_invalid_image_mediatype(self):
         response = Mock()
