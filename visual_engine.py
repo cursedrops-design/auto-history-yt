@@ -1,8 +1,8 @@
 import os
-import hashlib
 import math
 import time
 import random
+import re
 import requests
 import cv2
 import numpy as np
@@ -304,97 +304,118 @@ def is_valid_image(img_path):
 def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     """Animates a Wikimedia Commons historical image with 2.5D parallax and restrained VFX."""
     img_path = f"{out_mp4}_base.png"
-    full_prompt = f"Cinematic historical documentary still, {prompt}, warm golden hour and torchlight illumination, rich detail, 8k film grain, photorealistic, no text"
-
     generated = False
-    # Wikimedia Commons is the only visual retrieval fallback; no paid or hosted image API.
-    # Free historical image retrieval: Wikimedia Commons only.
-    if not generated:
-        try:
-            search_url = "https://commons.wikimedia.org/w/api.php"
-            # Search with topic/chapter nouns supplied by main.py before the shot-description text.
-            stop_words = {
-                "cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot",
-                "photorealistic", "lighting", "dramatic", "detailed", "detail", "camera", "framing",
-                "golden", "hour", "torchlight", "illumination", "period", "accurate", "setting",
-                "clothing", "objects", "action", "portrait", "aging", "faded", "featuring", "showing",
-                "with", "from", "into", "over", "under", "the", "and", "for", "that", "this",
-            }
-            words = []
-            for raw_word in str(prompt).replace("/", " ").replace("-", " ").split():
-                word = "".join(ch for ch in raw_word.strip(".,:;()[]{}") if ch.isalnum() or ch in "'")
-                if word and len(word) > 2 and word.lower() not in stop_words and word.lower() not in {w.lower() for w in words}:
-                    words.append(word[:32])
-                if len(words) >= 5:
-                    break
-            subject_query = " ".join(words) or "history archive"
-            # Long shot descriptions often return no Commons matches; retry with
-            # progressively shorter subject-only searches before giving up.
-            subject_words = subject_query.split()
-            search_terms = list(dict.fromkeys([
-                subject_query,
-                " ".join(subject_words[:3]),
-                " ".join(subject_words[:2]),
-            ]))
-            for search_term in search_terms:
-                search_params = {
-                    "action": "query",
-                    "format": "json",
-                    "generator": "search",
-                    "gsrnamespace": 6,
-                    "gsrlimit": 6,
-                    "gsrsearch": f"{search_term} filetype:bitmap",
-                    "prop": "imageinfo",
-                    "iiprop": "url|mime",
-                }
-                response = requests.get(
-                    search_url, params=search_params,
-                    headers={"User-Agent": "GlobalHistoryDocBot/1.0 (documentary media retrieval)"},
-                    timeout=20,
-                )
-                response.raise_for_status()
-                pages = response.json().get("query", {}).get("pages", {})
-                print(f"[Visual] Wikimedia image search '{search_term[:90]}' returned {len(pages)} files.")
-                for page in pages.values():
-                    info = (page.get("imageinfo") or [{}])[0]
-                    mime, image_url = info.get("mime", ""), info.get("url", "")
-                    if mime not in ("image/jpeg", "image/png", "image/webp") or not image_url:
-                        continue
-                    image_response = None
-                    for download_attempt in range(3):
+    # Wikimedia Commons is the only visual source: no hosted image-generation endpoint.
+    stop_words = {
+        "cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot",
+        "photorealistic", "lighting", "dramatic", "detailed", "detail", "camera", "framing",
+        "golden", "hour", "torchlight", "illumination", "period", "accurate", "setting",
+        "clothing", "objects", "action", "portrait", "aging", "faded", "featuring", "showing",
+        "with", "from", "into", "over", "under", "the", "and", "for", "that", "this",
+    }
+    words = []
+    for raw_word in str(prompt or "").replace("/", " ").replace("-", " ").split():
+        word = "".join(ch for ch in raw_word.strip(".,:;()[]{}") if ch.isalnum() or ch in "'")
+        if word and len(word) > 2 and word.lower() not in stop_words and word.lower() not in {w.lower() for w in words}:
+            words.append(word[:32])
+        if len(words) >= 8:
+            break
+
+    query_tokens = {word.lower() for word in words if len(word) > 3}
+    subject_words = words or ["history", "archive"]
+    search_terms = list(dict.fromkeys([
+        " ".join(subject_words),
+        " ".join(subject_words[:5]),
+        " ".join(subject_words[:3]),
+        " ".join(subject_words[:2]),
+    ]))
+    search_url = "https://commons.wikimedia.org/w/api.php"
+    headers = {"User-Agent": "GlobalHistoryDocBot/1.2 (documentary media retrieval)"}
+
+    for search_term in search_terms:
+        search_params = {
+            "action": "query", "format": "json", "generator": "search",
+            "gsrnamespace": 6, "gsrlimit": 12,
+            "gsrsearch": f"{search_term} filetype:bitmap",
+            "prop": "imageinfo", "iiprop": "url|mime",
+        }
+        response = None
+        for search_attempt in range(3):
+            try:
+                response = requests.get(search_url, params=search_params, headers=headers, timeout=20)
+                if response.status_code == 429 or response.status_code >= 500:
+                    if search_attempt < 2:
+                        retry_after = response.headers.get("Retry-After", "")
                         try:
-                            image_response = requests.get(
-                                image_url, headers={"User-Agent": "GlobalHistoryDocBot/1.1"},
-                                timeout=25,
-                            )
-                            if image_response.status_code == 429 or image_response.status_code >= 500:
-                                if download_attempt < 2:
-                                    retry_after = image_response.headers.get("Retry-After", "")
-                                    try:
-                                        delay = min(20, max(1, int(retry_after))) if retry_after else 2 ** download_attempt
-                                    except ValueError:
-                                        delay = 2 ** download_attempt
-                                    print(f"[Visual] Wikimedia download HTTP {image_response.status_code}; retrying in {delay}s.")
-                                    time.sleep(delay)
-                                    continue
-                            image_response.raise_for_status()
-                            break
-                        except requests.RequestException as download_error:
-                            print(f"[Visual] Skipping unavailable Wikimedia file: {type(download_error).__name__}.")
-                            image_response = None
-                            break
-                    if image_response is None or len(image_response.content) < 12000:
+                            delay = min(15, max(2, int(retry_after))) if retry_after else (2 ** (search_attempt + 1))
+                        except ValueError:
+                            delay = 2 ** (search_attempt + 1)
+                        print(f"[Visual] Wikimedia search HTTP {response.status_code}; retry {search_attempt + 1}/2 in {delay}s.")
+                        time.sleep(delay)
                         continue
-                    with open(img_path, "wb") as image_file:
-                        image_file.write(image_response.content)
-                    if is_valid_image(img_path):
-                        generated = True
-                        print("[Visual] Using Wikimedia Commons image: " + str(page.get("title", "untitled"))[:140])
-                        break
-                if generated:
+                response.raise_for_status()
+                break
+            except requests.RequestException as search_error:
+                print(f"[Visual] Wikimedia search attempt {search_attempt + 1}/3 failed: {type(search_error).__name__}: {search_error}")
+                response = None
+                if search_attempt < 2 and getattr(getattr(search_error, "response", None), "status_code", 0) not in range(400, 500):
+                    time.sleep(2 ** search_attempt)
+                else:
                     break
-        except Exception as image_error:
-            print(f"[Visual] Wikimedia image fallback unavailable: {type(image_error).__name__}: {image_error}")
+
+        if response is None:
+            continue
+        pages = list(response.json().get("query", {}).get("pages", {}).values())
+        print(f"[Visual] Wikimedia image search '{search_term[:90]}' returned {len(pages)} files.")
+
+        # Search ranking alone is not enough: require at least one meaningful
+        # subject-token match in the Commons filename/title before downloading.
+        def relevance(page):
+            title_tokens = set(re.findall(r"[a-z0-9]+", str(page.get("title", "")).lower()))
+            return len(query_tokens.intersection(title_tokens))
+
+        pages.sort(key=relevance, reverse=True)
+        for page in pages:
+            title = str(page.get("title", "untitled"))
+            if query_tokens and relevance(page) < 1:
+                print(f"[Visual Quality Gate] Skipping weak Commons title match: {title[:120]}")
+                continue
+            info = (page.get("imageinfo") or [{}])[0]
+            mime, image_url = info.get("mime", ""), info.get("url", "")
+            if mime not in ("image/jpeg", "image/png", "image/webp") or not image_url:
+                continue
+
+            image_response = None
+            for download_attempt in range(3):
+                try:
+                    image_response = requests.get(image_url, headers=headers, timeout=25)
+                    if image_response.status_code == 429 or image_response.status_code >= 500:
+                        if download_attempt < 2:
+                            retry_after = image_response.headers.get("Retry-After", "")
+                            try:
+                                delay = min(15, max(1, int(retry_after))) if retry_after else (2 ** download_attempt)
+                            except ValueError:
+                                delay = 2 ** download_attempt
+                            print(f"[Visual] Wikimedia download HTTP {image_response.status_code}; retrying in {delay}s.")
+                            time.sleep(delay)
+                            continue
+                    image_response.raise_for_status()
+                    break
+                except requests.RequestException as download_error:
+                    print(f"[Visual] Skipping unavailable Wikimedia file: {type(download_error).__name__}.")
+                    image_response = None
+                    break
+
+            if image_response is None or len(image_response.content) < 12000:
+                continue
+            with open(img_path, "wb") as image_file:
+                image_file.write(image_response.content)
+            if is_valid_image(img_path):
+                generated = True
+                print(f"[Visual] Using subject-matched Wikimedia Commons image ({relevance(page)} title-token matches): {title[:140]}")
+                break
+        if generated:
+            break
 
     if not generated:
         if os.path.exists(img_path):
@@ -468,6 +489,6 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
 
 
 def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
-    """Uses the no-key historical image/parallax route; paid HF video inference is disabled."""
-    print("[Visual] Paid Hugging Face text-to-video is disabled; using free historical image fallback.")
+    """Uses Wikimedia Commons stills with a 2.5D parallax treatment; no AI video API is called."""
+    print("[Visual] AI video generation is not used; rendering a Commons-image parallax fallback.")
     return generate_25d_parallax_vfx(prompt, duration_sec, out_mp4)
