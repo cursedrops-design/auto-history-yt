@@ -92,6 +92,11 @@ def _remember_commons_asset(out_mp4, title, content):
     # cache so a temporary Commons outage does not force chapter regeneration.
     pool_dir = os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "verified_historical_image_pool")
     os.makedirs(pool_dir, exist_ok=True)
+    # Bound the reusable cache: reject unusually large originals and retain
+    # only the newest 80 verified stills to keep Actions cache size controlled.
+    if len(content) > 15 * 1024 * 1024:
+        print("[Visual Cache] Skipping oversized historical still (>15 MB).")
+        return
     image_path = os.path.join(pool_dir, f"{digest}.img")
     if not os.path.exists(image_path):
         temp_image = image_path + ".tmp"
@@ -101,8 +106,28 @@ def _remember_commons_asset(out_mp4, title, content):
     manifest_path = os.path.join(pool_dir, f"{digest}.json")
     manifest_tmp = manifest_path + ".tmp"
     with open(manifest_tmp, "w", encoding="utf-8") as handle:
-        json.dump({"title": str(title), "sha256": digest}, handle, ensure_ascii=False)
+        json.dump({"title": str(title), "sha256": digest, "saved_at": time.time()}, handle, ensure_ascii=False)
     os.replace(manifest_tmp, manifest_path)
+
+    manifests = []
+    for filename in os.listdir(pool_dir):
+        if filename.endswith(".json"):
+            try:
+                with open(os.path.join(pool_dir, filename), "r", encoding="utf-8") as handle:
+                    entry = json.load(handle)
+                manifests.append((float(entry.get("saved_at", 0)), filename, str(entry.get("sha256", ""))))
+            except (OSError, ValueError, TypeError):
+                continue
+    manifests.sort(reverse=True)
+    for _, filename, old_digest in manifests[80:]:
+        for stale_path in (
+            os.path.join(pool_dir, filename),
+            os.path.join(pool_dir, f"{old_digest}.img"),
+        ):
+            try:
+                os.remove(stale_path)
+            except OSError:
+                pass
 
 
 def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
@@ -129,7 +154,13 @@ def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
     if not candidates:
         return None
     # Prefer the strongest title match; rotate deterministically across matches.
-    candidates.sort(key=lambda item: (-item[0], item[2]))
+    candidates.sort(
+        key=lambda item: (
+            -item[0],
+            -os.path.getmtime(item[3]),
+            item[2],
+        )
+    )
     selected = candidates[0]
     with open(selected[3], "rb") as source, open(f"{out_mp4}_base.png", "wb") as target:
         target.write(source.read())
