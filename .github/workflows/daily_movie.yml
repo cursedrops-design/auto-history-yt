@@ -1,6 +1,6 @@
 name: Daily 3-Hour Global History Documentary
 
-run-name: Documentary production (recovery ${{ github.event.inputs.recovery_run_id || '0' }})
+run-name: Documentary production (recovery attempt ${{ github.event.inputs.recovery_attempt || '0' }}, source run ${{ github.event.inputs.recovery_run_id || '0' }})
 
 on:
   schedule:
@@ -9,6 +9,11 @@ on:
     inputs:
       recovery_run_id:
         description: Exact original workflow run ID whose checkpoint must be resumed (0 = new run)
+        required: false
+        default: "0"
+        type: string
+      recovery_attempt:
+        description: Bounded automatic recovery attempt number
         required: false
         default: "0"
         type: string
