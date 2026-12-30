@@ -5,6 +5,8 @@ from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+from googleapiclient.errors import HttpError
+import re
 
 CLIENT_ID = os.environ.get("YT_CLIENT_ID")
 CLIENT_SECRET = os.environ.get("YT_CLIENT_SECRET")
@@ -127,6 +129,43 @@ def _verify_scheduled_video(youtube, video_id, publish_at):
                 time.sleep(wait_seconds)
     raise RuntimeError(f"YouTube upload could not be verified as scheduled: {last_error}") from last_error
 
+
+def _sanitize_tags(tags):
+    cleaned = []
+    total_len = 0
+    seen = set()
+    for raw in (tags or []):
+        tag = re.sub(r"[\\r\\n\\t<>]+", " ", str(raw or "")).strip().lstrip("#")[:30]
+        key = tag.casefold()
+        if not tag or key in seen:
+            continue
+        if len(cleaned) >= 15 or total_len + len(tag) > 450:
+            continue
+        cleaned.append(tag)
+        seen.add(key)
+        total_len += len(tag)
+    return cleaned
+
+
+def _clean_text(value, limit):
+    cleaned = re.sub(r"[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f]+", " ", str(value or ""))
+    return cleaned.strip()[:limit]
+
+
+def _verify_private_video(youtube, video_id):
+    result = youtube.videos().list(part="status", id=video_id).execute()
+    items = result.get("items", [])
+    if not items:
+        raise RuntimeError(f"YouTube did not return video {video_id} for private-upload verification.")
+    status = items[0].get("status", {})
+    if status.get("privacyStatus") != "private" or status.get("publishAt"):
+        raise RuntimeError(
+            f"Video {video_id} is not confirmed as private and unscheduled "
+            f"(privacyStatus={status.get('privacyStatus')}, publishAt={status.get('publishAt')})."
+        )
+    print(f"[Verified] Video {video_id} is private and not scheduled.")
+    return True
+
 def upload_and_schedule_movie(video_path, title, description, tags, run_marker=None):
     youtube, analytics = get_youtube_services()
     publish_at = get_best_publish_time_utc(analytics)
@@ -145,20 +184,7 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     else:
         full_description = full_description[:5000]
 
-    clean_tags = []
-    total_tag_length = 0
-    for raw_tag in (tags or []):
-        tag = "".join(
-            char for char in str(raw_tag).strip()[:30]
-            if ord(char) >= 32 and not 127 <= ord(char) <= 159
-        ).strip()
-        if not tag or len(clean_tags) >= 15:
-            continue
-        added_length = len(tag) + (2 if clean_tags else 0)
-        if total_tag_length + added_length > 500:
-            continue
-        clean_tags.append(tag)
-        total_tag_length += added_length
+    clean_tags = _sanitize_tags(tags)
 
     print(
         f"[Upload] Sanitized metadata: description={len(full_description)} chars, "
@@ -172,8 +198,8 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
 
     body = {
         "snippet": {
-            "title": title[:100],
-            "description": full_description[:5000],
+            "title": _clean_text(title, 100) or "Documentary",
+            "description": _clean_text(full_description, 5000),
             "tags": clean_tags,
             "categoryId": "27",
             "defaultLanguage": "en",
@@ -186,10 +212,13 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
         },
     }
 
-    media = MediaFileUpload(video_path, chunksize=8 * 1024 * 1024, resumable=True)
-    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+    def start_upload(upload_body):
+        media = MediaFileUpload(video_path, chunksize=8 * 1024 * 1024, resumable=True)
+        return youtube.videos().insert(part="snippet,status", body=upload_body, media_body=media)
+
     print(f"[Upload] Starting resumable upload for: {title}")
     response = None
+    request = start_upload(body)
     retries = 0
     while response is None:
         try:
@@ -197,31 +226,48 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
             if status:
                 print(f"[Upload] Progress: {int(status.progress() * 100)}%")
             retries = 0
+        except HttpError as exc:
+            status_code = getattr(getattr(exc, "resp", None), "status", None)
+            detail = exc.content.decode("utf-8", errors="replace") if getattr(exc, "content", None) else str(exc)
+            if status_code and 400 <= int(status_code) < 500 and int(status_code) != 429:
+                if int(status_code) == 400 and body.get("status", {}).get("publishAt"):
+                    print(f"[Upload Fallback] Scheduled request rejected with HTTP 400; retrying once as private without publishAt. Details: {detail}")
+                    fallback_body = {
+                        "snippet": dict(body["snippet"]),
+                        "status": {
+                            "privacyStatus": "private",
+                            "selfDeclaredMadeForKids": False,
+                        },
+                    }
+                    request = start_upload(fallback_body)
+                    body = fallback_body
+                    response = None
+                    retries = 0
+                    continue
+                raise RuntimeError(f"YouTube rejected the upload with HTTP {status_code}: {detail}") from exc
+            retries += 1
+            if retries > 12:
+                raise RuntimeError(f"YouTube resumable upload failed after 12 recovery attempts: {exc}") from exc
+            wait_seconds = min(180, 10 * (2 ** min(retries - 1, 4)))
+            print(f"[Upload Retry {retries}/12] Transient upload error: {exc}. Retrying in {wait_seconds}s using the same resumable session.")
+            time.sleep(wait_seconds)
         except Exception as exc:
             retries += 1
-            # Permanent client-side errors should not be retried blindly.
-            status_code = getattr(getattr(exc, "resp", None), "status", None)
-            if status_code and 400 <= int(status_code) < 500 and int(status_code) != 429:
-                raise RuntimeError(
-                    f"YouTube rejected the upload with HTTP {status_code}; "
-                    "this is not a transient network error."
-                ) from exc
             if retries > 12:
-                raise RuntimeError(
-                    f"YouTube resumable upload failed after 12 recovery attempts: {exc}"
-                ) from exc
+                raise RuntimeError(f"YouTube resumable upload failed after 12 recovery attempts: {exc}") from exc
             wait_seconds = min(180, 10 * (2 ** min(retries - 1, 4)))
-            print(
-                f"[Upload Retry {retries}/12] Transient upload error: {exc}. "
-                f"Retrying in {wait_seconds}s using the same resumable session."
-            )
+            print(f"[Upload Retry {retries}/12] Transient upload error: {exc}. Retrying in {wait_seconds}s using the same resumable session.")
             time.sleep(wait_seconds)
 
     video_id = response.get("id") if isinstance(response, dict) else None
     if not video_id:
         raise RuntimeError("YouTube upload response did not contain a video ID.")
-    _verify_scheduled_video(youtube, video_id, publish_at)
-    print(f"[Success] Video ID {video_id} uploaded and its scheduled status verified.")
+    if body.get("status", {}).get("publishAt"):
+        _verify_scheduled_video(youtube, video_id, publish_at)
+        print(f"[Success] Video ID {video_id} uploaded and its scheduled status verified.")
+    else:
+        _verify_private_video(youtube, video_id)
+        print(f"[Success] Video ID {video_id} uploaded privately (schedule fallback).")
     return video_id
 
 def get_recent_video_performance(days=90, limit=50):
