@@ -366,19 +366,21 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
 
             vtype = seg.get("visual_type", "VFX_SCENE")
             # Put the real documentary subject first so image search does not index cinematic adjectives.
-            vquery = " ".join((str(topic), str(chapter_info.get("chapter_title", "")), str(seg.get("visual_query", "")), str(narration)))
+            chapter_subject = " ".join((str(topic), str(chapter_info.get("chapter_title", "")))).strip()
+            # Keep cinematic detail for image generation, but send only factual subject to Commons.
+            vquery = " ".join((chapter_subject, str(seg.get("visual_query", "")), str(narration)))
             vid_ready = None
 
             visual_attempts = []
             if vtype == "MAP":
                 visual_attempts.append(("map", lambda: render_map_animation(seg.get("route_points", []), dur, raw_vid)))
             elif vtype == "BROLL":
-                visual_attempts.append(("Pollinations image / 2.5D motion", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
-                visual_attempts.append(("Wikimedia B-roll fallback", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
+                visual_attempts.append(("Pollinations image / 2.5D motion", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid, search_query=chapter_subject)))
+                visual_attempts.append(("Wikimedia B-roll fallback", lambda: fetch_wikimedia_broll(chapter_subject, dur, raw_vid)))
             elif vtype == "AI_MOTION":
-                visual_attempts.append(("AI motion", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
+                visual_attempts.append(("AI motion", lambda: generate_ai_motion_clip(vquery, dur, raw_vid, search_query=chapter_subject)))
             visual_attempts.append(
-                ("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid))
+                ("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid, search_query=chapter_subject))
             )
 
             visual_diagnostics = []
