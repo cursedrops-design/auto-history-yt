@@ -130,7 +130,7 @@ def _openverse(queries, query_tokens):
                 headers=HEADERS,
                 timeout=SEARCH_TIMEOUT,
             )
-            if response.status_code in (401, 403, 429):
+            if response.status_code in (401, 403):
                 print(f"[Archive Visual] Openverse unavailable (HTTP {response.status_code}); moving to public archives.")
                 return None
             response.raise_for_status()
