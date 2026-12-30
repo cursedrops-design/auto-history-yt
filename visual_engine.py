@@ -213,84 +213,99 @@ def render_map_animation(route_points, duration_sec, out_mp4):
     return None
 
 
-def fetch_wikimedia_broll(query, duration_sec, out_mp4):
-    """Fetches archival video from Wikimedia with concise queries and bounded 429 backoff."""
-    raw_vid = f"{out_mp4}_raw.webm"
-    headers = {"User-Agent": "GlobalHistoryDocBot/1.1 (documentary media retrieval)"}
-    stop_words = {
-        "cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot",
-        "photorealistic", "lighting", "dramatic", "detailed", "detail", "camera", "framing",
-        "golden", "hour", "torchlight", "illumination", "period", "accurate", "setting",
-        "clothing", "objects", "action", "portrait", "aging", "faded", "featuring", "showing",
-        "with", "from", "into", "over", "under", "the", "and", "for", "that", "this",
+def _wikimedia_query_variants(query):
+    """Build short, factual Commons searches, excluding narration and shot directions."""
+    stop = {
+        "cinematic","historical","history","documentary","scene","footage","visual","wide","shot",
+        "photorealistic","lighting","dramatic","detailed","detail","camera","framing","golden",
+        "hour","torchlight","illumination","period","accurate","setting","clothing","objects",
+        "action","portrait","aging","faded","featuring","showing","sweeping","drone","piled",
+        "rows","lure","search","depicting","illustrating","view","closeup","close","with",
+        "from","into","over","under","the","and","for","that","this","during","after","before",
+        "against","across","near","while","where",
     }
     words = []
-    for word in str(query or "").replace("/", " ").replace("-", " ").split():
-        clean = "".join(ch for ch in word if ch.isalnum() or ch in "'")
-        if clean and len(clean) > 2 and clean.lower() not in stop_words and clean.lower() not in {w.lower() for w in words}:
-            words.append(clean[:32])
-        if len(words) >= 9:
-            break
-    search_term = " ".join(words) or "history archive"
+    for raw in str(query or "").replace("/", " ").replace("-", " ").split():
+        word = "".join(ch for ch in raw.strip(".,:;()[]{}!?") if ch.isalnum() or ch in "'")
+        if word and len(word) > 2 and word.lower() not in stop and word.lower() not in {w.lower() for w in words}:
+            words.append(word[:32])
+    variants = []
+    for candidate in (" ".join(words[:7]), " ".join(words[:4]), " ".join(words[:2]), " ".join(words)):
+        if candidate and candidate.lower() not in {x.lower() for x in variants}:
+            variants.append(candidate)
+    return variants[:4]
+
+
+def fetch_wikimedia_broll(query, duration_sec, out_mp4):
+    """Fetch archival video using several short, subject-only Wikimedia Commons queries."""
+    raw_vid = f"{out_mp4}_raw.webm"
+    headers = {"User-Agent": "GlobalHistoryDocBot/1.2 (documentary media retrieval)"}
     url = "https://commons.wikimedia.org/w/api.php"
-    params = {
-        "action": "query", "format": "json", "generator": "search",
-        "gsrnamespace": 6, "gsrlimit": 4,
-        "gsrsearch": f"{search_term} filetype:video",
-        "prop": "imageinfo", "iiprop": "url",
-    }
+    seen_pages = set()
     try:
-        response = None
-        for attempt in range(2):
-            response = requests.get(url, params=params, headers=headers, timeout=15)
-            if response.status_code != 429 and response.status_code < 500:
-                response.raise_for_status()
-                break
-            if attempt == 0:
-                retry_after = response.headers.get("Retry-After", "")
-                try:
-                    delay = min(8, max(2, int(retry_after))) if retry_after else 3
-                except ValueError:
-                    delay = 3
-                print(f"[Visual] Wikimedia search HTTP {response.status_code}; one throttled retry in {delay}s.")
-                time.sleep(delay)
-        if response is None or response.status_code >= 400:
-            print("[Visual] Wikimedia B-roll search unavailable; using the next visual fallback.")
-            return None
-        pages = response.json().get("query", {}).get("pages", {})
-        print(f"[Visual] Wikimedia B-roll query '{search_term}' returned {len(pages)} files.")
-        for page in pages.values():
-            info = (page.get("imageinfo") or [{}])[0]
-            vid_url = info.get("url", "")
-            if not vid_url.lower().endswith((".webm", ".ogv", ".mp4")):
+        for search_term in (_wikimedia_query_variants(query) or ["history archive"]):
+            params = {
+                "action": "query", "format": "json", "generator": "search",
+                "gsrnamespace": 6, "gsrlimit": 10, "gsrsearch": search_term,
+                "prop": "imageinfo", "iiprop": "url|mime",
+            }
+            response = None
+            for attempt in range(2):
+                response = requests.get(url, params=params, headers=headers, timeout=15)
+                if response.status_code != 429 and response.status_code < 500:
+                    response.raise_for_status()
+                    break
+                if attempt == 0:
+                    retry_after = response.headers.get("Retry-After", "")
+                    try:
+                        delay = min(8, max(2, int(retry_after))) if retry_after else 3
+                    except ValueError:
+                        delay = 3
+                    print(f"[Visual] Wikimedia search HTTP {response.status_code}; retrying in {delay}s.")
+                    time.sleep(delay)
+            if response is None or response.status_code >= 400:
+                print("[Visual] Wikimedia B-roll query unavailable; trying a shorter subject query.")
                 continue
-            try:
-                r = requests.get(vid_url, headers=headers, timeout=30)
-                if r.status_code == 429 or r.status_code >= 500:
-                    print(f"[Visual] Wikimedia media HTTP {r.status_code}; skipping to avoid wasting scene time.")
+            pages = response.json().get("query", {}).get("pages", {})
+            print(f"[Visual] Wikimedia B-roll query '{search_term}' returned {len(pages)} files.")
+            for page in pages.values():
+                page_id = page.get("pageid")
+                if page_id in seen_pages:
                     continue
-                r.raise_for_status()
-                if len(r.content) <= 50000:
+                seen_pages.add(page_id)
+                info = (page.get("imageinfo") or [{}])[0]
+                vid_url = info.get("url", "")
+                mime = info.get("mime", "")
+                if not (vid_url.lower().endswith((".webm", ".ogv", ".mp4")) or mime in ("video/webm", "video/ogg", "video/mp4")):
                     continue
-                with open(raw_vid, "wb") as f:
-                    f.write(r.content)
-                run_cmd([
-                    "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_vid,
-                    "-t", str(duration_sec),
-                    "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,eq=brightness=0.05:contrast=1.1:saturation=0.9",
-                    "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                    "-pix_fmt", "yuv420p", "-r", "24", out_mp4
-                ])
-                if is_valid_video(out_mp4):
-                    return out_mp4
-            except Exception as exc:
-                print(f"[Visual] Skipping Wikimedia B-roll candidate: {type(exc).__name__}: {exc}")
-            finally:
-                if os.path.exists(raw_vid):
-                    os.remove(raw_vid)
+                try:
+                    r = requests.get(vid_url, headers=headers, timeout=30)
+                    if r.status_code == 429 or r.status_code >= 500:
+                        print(f"[Visual] Wikimedia media HTTP {r.status_code}; skipping candidate.")
+                        continue
+                    r.raise_for_status()
+                    if len(r.content) <= 50000:
+                        continue
+                    with open(raw_vid, "wb") as f:
+                        f.write(r.content)
+                    run_cmd([
+                        "ffmpeg", "-y", "-stream_loop", "-1", "-i", raw_vid,
+                        "-t", str(duration_sec),
+                        "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,eq=brightness=0.05:contrast=1.1:saturation=0.9",
+                        "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                        "-pix_fmt", "yuv420p", "-r", "24", out_mp4
+                    ])
+                    if is_valid_video(out_mp4):
+                        return out_mp4
+                except Exception as exc:
+                    print(f"[Visual] Skipping Wikimedia B-roll candidate: {type(exc).__name__}: {exc}")
+                finally:
+                    if os.path.exists(raw_vid):
+                        os.remove(raw_vid)
     except Exception as exc:
         print(f"[Visual Diagnostic] Wikimedia B-roll failed: {type(exc).__name__}: {exc}")
     return None
+
 
 def is_valid_image(img_path):
     if not os.path.exists(img_path) or os.path.getsize(img_path) < 10000:
@@ -301,7 +316,7 @@ def is_valid_image(img_path):
     return np.mean(img) > 15.0 and np.std(img) > 10.0
 
 
-def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
+def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4, search_query=None):
     """Generates a high-res historical scene and applies 2.5D depth parallax + moving dust/embers VFX."""
     img_path = f"{out_mp4}_base.png"
     full_prompt = f"Cinematic historical documentary still, {prompt}, warm golden hour and torchlight illumination, rich detail, 8k film grain, photorealistic, no text"
@@ -363,30 +378,17 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     if not generated:
         try:
             search_url = "https://commons.wikimedia.org/w/api.php"
-            # Search with topic/chapter nouns supplied by main.py before the shot-description text.
-            stop_words = {
-                "cinematic", "historical", "documentary", "scene", "footage", "visual", "wide", "shot",
-                "photorealistic", "lighting", "dramatic", "detailed", "detail", "camera", "framing",
-                "golden", "hour", "torchlight", "illumination", "period", "accurate", "setting",
-                "clothing", "objects", "action", "portrait", "aging", "faded", "featuring", "showing",
-                "with", "from", "into", "over", "under", "the", "and", "for", "that", "this",
-            }
-            words = []
-            for raw_word in str(prompt).replace("/", " ").replace("-", " ").split():
-                word = "".join(ch for ch in raw_word.strip(".,:;()[]{}") if ch.isalnum() or ch in "'")
-                if word and len(word) > 2 and word.lower() not in stop_words and word.lower() not in {w.lower() for w in words}:
-                    words.append(word[:32])
-                if len(words) >= 9:
-                    break
-            subject_query = " ".join(words) or "history archive"
-            for search_term in (subject_query,):
+            # Commons searches use only the factual subject, not narration or shot directions.
+            search_terms = _wikimedia_query_variants(search_query or prompt) or ["history archive"]
+            seen_pages = set()
+            for search_term in search_terms:
                 search_params = {
                     "action": "query",
                     "format": "json",
                     "generator": "search",
                     "gsrnamespace": 6,
-                    "gsrlimit": 6,
-                    "gsrsearch": f"{search_term} filetype:bitmap",
+                    "gsrlimit": 10,
+                    "gsrsearch": search_term,
                     "prop": "imageinfo",
                     "iiprop": "url|mime",
                 }
@@ -399,6 +401,10 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 pages = response.json().get("query", {}).get("pages", {})
                 print(f"[Visual] Wikimedia image search '{search_term[:90]}' returned {len(pages)} files.")
                 for page in pages.values():
+                    page_id = page.get("pageid")
+                    if page_id in seen_pages:
+                        continue
+                    seen_pages.add(page_id)
                     info = (page.get("imageinfo") or [{}])[0]
                     mime, image_url = info.get("mime", ""), info.get("url", "")
                     if mime not in ("image/jpeg", "image/png", "image/webp") or not image_url:
@@ -510,7 +516,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     return None
 
 
-def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
+def generate_ai_motion_clip(prompt, duration_sec, out_mp4, search_query=None):
     """Uses the no-key historical image/parallax route; paid HF video inference is disabled."""
     print("[Visual] Paid Hugging Face text-to-video is disabled; using free historical image fallback.")
-    return generate_25d_parallax_vfx(prompt, duration_sec, out_mp4)
+    return generate_25d_parallax_vfx(prompt, duration_sec, out_mp4, search_query=search_query)
