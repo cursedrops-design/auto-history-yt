@@ -50,7 +50,7 @@ def _get_with_backoff(url, **kwargs):
     headers.setdefault("User-Agent", HEADERS["User-Agent"])
     for attempt in range(4):
         try:
-            response = _get_with_backoff(url, headers=headers, **kwargs)
+            response = requests.get(url, headers=headers, **kwargs)
             if response.status_code not in (429, 500, 502, 503, 504):
                 return response
             retry_after = response.headers.get("Retry-After", "")
