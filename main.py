@@ -13,6 +13,7 @@ from visual_engine import (
     generate_ai_motion_clip,
     render_guaranteed_procedural_scene,
     is_valid_video,
+    probe_hf_token,
 )
 from youtube_manager import upload_and_schedule_movie, get_recent_video_performance
 from learning_engine import load_learning_history, build_learning_brief, append_learning_run
@@ -45,12 +46,44 @@ def save_used_topic(topic):
 
 
 def parse_json_response(raw_text):
-    text = str(raw_text or "").strip()
+    """Parse strict JSON, tolerating harmless model fences or surrounding prose."""
+    text = str(raw_text or "").strip().lstrip("\ufeff")
+    if not text:
+        raise ValueError("AI returned an empty JSON response.")
     if text.startswith("```"):
-        text = text.strip("`")
-        if text.startswith("json"):
-            text = text[4:].strip()
-    return json.loads(text)
+        text = text.split("\n", 1)[-1]
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3]
+        text = text.strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as original_error:
+        # Some providers prepend a short explanation despite being asked for JSON.
+        start = text.find("{")
+        if start < 0:
+            raise ValueError("AI response did not contain a JSON object.") from original_error
+        depth = 0
+        in_string = False
+        escaped = False
+        for index in range(start, len(text)):
+            char = text[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return json.loads(text[start:index + 1])
+        raise ValueError("AI response contained an incomplete JSON object.") from original_error
 
 
 def call_groq_json(prompt):
@@ -225,28 +258,31 @@ Required JSON shape:
 The example shows the shape only; return all 6 blocks and 18 complete segments.
 """
     errors = []
-    # First attempt uses the normal Gemini -> Groq failover.
-    # A second, shorter prompt helps recover from output truncation or malformed JSON.
-    for attempt in range(2):
+    compact_prompt = (
+        "Return compact valid JSON only. Exactly 6 blocks, 3 segments each. "
+        "Each narration 45-55 words. No markdown. Keep visual_query concise. "
+        "The top-level JSON object MUST contain a key named blocks whose value is an array.\n"
+        + prompt[:5000]
+    )
+    # Validate provider output inside the failover loop. A syntactically valid but
+    # structurally wrong Gemini object must not prevent the independent Groq fallback.
+    providers = [
+        ("Gemini", lambda: call_gemini_json_with_retry(prompt)),
+        ("Groq", lambda: call_groq_json(compact_prompt)),
+        ("Gemini compact retry", lambda: call_gemini_json_with_retry(compact_prompt)),
+    ]
+    for provider_name, generate in providers:
         try:
-            attempt_prompt = prompt
-            if attempt == 1:
-                attempt_prompt = (
-                    "Return compact valid JSON only. Exactly 6 blocks, 3 segments each. "
-                    "Each narration 45-55 words. No markdown. Keep visual_query concise.\n"
-                    + prompt[:5000]
-                )
-            result = _validate_chapter_script(call_gemini_json_with_retry(attempt_prompt))
-            print(f"[Chapter {chapter_num}] Script validated: 6 blocks, 18 narration segments.")
+            result = _validate_chapter_script(generate())
+            print(f"[Chapter {chapter_num}] Script validated: 6 blocks, 18 narration segments ({provider_name}).")
             return result
         except Exception as exc:
-            errors.append(f"attempt {attempt + 1}: {type(exc).__name__}: {exc}")
-            print(f"[Chapter {chapter_num}] Script attempt {attempt + 1}/2 failed: {type(exc).__name__}: {exc}")
-            if attempt == 0:
-                time.sleep(8)
+            errors.append(f"{provider_name}: {type(exc).__name__}: {exc}")
+            print(f"[Chapter {chapter_num}] {provider_name} script attempt failed: {type(exc).__name__}: {exc}")
+            time.sleep(3)
     raise RuntimeError(
-        f"Chapter {chapter_num} script generation failed after Gemini/Groq failover and "
-        f"compact-prompt retry. No placeholder was substituted. Details: {' | '.join(errors)}"
+        f"Chapter {chapter_num} script generation failed after Gemini/Groq schema-aware failover. "
+        f"No placeholder was substituted. Details: {' | '.join(errors)}"
     )
 
 
@@ -344,6 +380,8 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                 ("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid))
             )
 
+            visual_diagnostics = []
+            hf_status = None
             for visual_name, render_visual in visual_attempts:
                 try:
                     candidate = render_visual()
@@ -351,15 +389,23 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                         vid_ready = candidate
                         print(f"[Visual Recovery] {visual_name} renderer succeeded.")
                         break
-                    print(f"[Visual Recovery] {visual_name} renderer returned no valid video.")
+                    reason = f"{visual_name}:empty_or_invalid_video"
+                    visual_diagnostics.append(reason)
+                    print(f"[Visual Diagnostic] {reason}")
                 except Exception as visual_error:
-                    print(
-                        f"[Visual Recovery] {visual_name} renderer failed: "
-                        f"{type(visual_error).__name__}: {visual_error}"
-                    )
+                    reason = f"{visual_name}:{type(visual_error).__name__}:{str(visual_error)[:240]}"
+                    visual_diagnostics.append(reason)
+                    print(f"[Visual Diagnostic] {reason}")
+                if visual_name == "historical image / 2.5D parallax":
+                    hf_status = probe_hf_token()
+                    print(f"[Visual Diagnostic] HF token probe={hf_status}")
             if not vid_ready or not is_valid_video(vid_ready):
+                details = "; ".join(visual_diagnostics) or "no renderer diagnostics"
+                permanent_hf_auth = hf_status in {"missing_hf_token", "http_401", "http_403"}
+                marker = "PERMANENT_HF_AUTH_FAILURE" if permanent_hf_auth else "VISUAL_RENDERERS_FAILED"
                 raise RuntimeError(
-                    f"All visual renderers failed for chapter {ch_num}, segment {seg_counter}."
+                    f"{marker}: Chapter {ch_num}, segment {seg_counter}; "
+                    f"HF={hf_status or 'not_probed'}; {details}"
                 )
 
             # Standardized 24fps 1080p video + 44.1kHz stereo AAC audio (NO CAPTIONS) for safe concatenation
@@ -581,6 +627,9 @@ async def main():
                             f"[Chapter Recovery] Chapter {chapter_num} attempt {attempt}/5 failed: "
                             f"{type(exc).__name__}: {exc}"
                         )
+                        if "PERMANENT_HF_AUTH_FAILURE" in str(exc):
+                            print("[Chapter Recovery] HF authentication is missing/invalid; stopping blind chapter retries.")
+                            break
                         if attempt < 5:
                             wait_seconds = min(180, 15 * (2 ** (attempt - 1)))
                             print(f"[Chapter Recovery] Retrying this chapter in {wait_seconds}s.")
