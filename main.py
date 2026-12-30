@@ -600,10 +600,6 @@ async def main():
         )
         return
 
-    # A fresh run must not inherit a completed/foreign checkpoint.
-    if checkpoint_state == "complete":
-        raise RuntimeError("[Checkpoint] Unexpected completed checkpoint state.")
-
     run_marker = checkpoint_run_id or (
         recovery_source_id if recovery_source_id not in {"", "0"} else current_run_id
     )
