@@ -13,7 +13,6 @@ from visual_engine import (
     generate_ai_motion_clip,
     render_guaranteed_procedural_scene,
     is_valid_video,
-    probe_hf_token,
 )
 from youtube_manager import upload_and_schedule_movie, get_recent_video_performance
 from learning_engine import load_learning_history, build_learning_brief, append_learning_run
@@ -381,7 +380,6 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
             )
 
             visual_diagnostics = []
-            hf_status = None
             for visual_name, render_visual in visual_attempts:
                 try:
                     candidate = render_visual()
@@ -396,16 +394,10 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                     reason = f"{visual_name}:{type(visual_error).__name__}:{str(visual_error)[:240]}"
                     visual_diagnostics.append(reason)
                     print(f"[Visual Diagnostic] {reason}")
-                if visual_name == "historical image / 2.5D parallax":
-                    hf_status = probe_hf_token()
-                    print(f"[Visual Diagnostic] HF token probe={hf_status}")
             if not vid_ready or not is_valid_video(vid_ready):
                 details = "; ".join(visual_diagnostics) or "no renderer diagnostics"
-                permanent_hf_auth = hf_status in {"missing_hf_token", "http_401", "http_403"}
-                marker = "PERMANENT_HF_AUTH_FAILURE" if permanent_hf_auth else "VISUAL_RENDERERS_FAILED"
                 raise RuntimeError(
-                    f"{marker}: Chapter {ch_num}, segment {seg_counter}; "
-                    f"HF={hf_status or 'not_probed'}; {details}"
+                    f"VISUAL_RENDERERS_FAILED: Chapter {ch_num}, segment {seg_counter}; {details}"
                 )
 
             # Standardized 24fps 1080p video + 44.1kHz stereo AAC audio (NO CAPTIONS) for safe concatenation
@@ -627,9 +619,6 @@ async def main():
                             f"[Chapter Recovery] Chapter {chapter_num} attempt {attempt}/5 failed: "
                             f"{type(exc).__name__}: {exc}"
                         )
-                        if "PERMANENT_HF_AUTH_FAILURE" in str(exc):
-                            print("[Chapter Recovery] HF authentication is missing/invalid; stopping blind chapter retries.")
-                            break
                         if attempt < 5:
                             wait_seconds = min(180, 15 * (2 ** (attempt - 1)))
                             print(f"[Chapter Recovery] Retrying this chapter in {wait_seconds}s.")
