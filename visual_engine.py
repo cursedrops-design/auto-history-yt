@@ -472,7 +472,7 @@ def _render_local_fallback_asset(prompt, out_mp4):
     words = set(re.findall(r"[a-z0-9]+", str(prompt or "").lower()))
     packs = [
         ({"ship", "ships", "maritime", "ocean", "sea", "voyage", "expedition", "naval", "franklin", "roanoke"}, "maritime_expedition.svg"),
-        ({"city", "cities", "civilization", "civilisation", "ruins", "temple", "empire", "roman", "egypt", "mesopotamia"}, "ancient_city.svg"),
+        ({"city", "cities", "civilization", "civilisation", "ruins", "temple", "empire", "roman", "egypt", "mesopotamia", "bronze", "dynasty", "pyramid"}, "ancient_city.svg"),
         ({"manuscript", "scroll", "tablet", "code", "writing", "book", "document", "mechanism", "artifact", "artefact"}, "archive_artifact.svg"),
         ({"battle", "war", "army", "siege", "fortress", "castle", "campaign"}, "historic_fortress.svg"),
     ]
