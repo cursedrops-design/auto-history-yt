@@ -87,10 +87,11 @@ def _load_used_commons_assets(out_mp4):
                 "titles": list(data.get("titles", [])),
                 "sha256": list(data.get("sha256", [])),
                 "phash": list(data.get("phash", [])),
+                "video_phash": list(data.get("video_phash", [])),
             }
     except (OSError, json.JSONDecodeError):
         pass
-    return {"titles": [], "sha256": [], "phash": []}
+    return {"titles": [], "sha256": [], "phash": [], "video_phash": []}
 
 
 def _perceptual_hash(content):
@@ -125,6 +126,62 @@ def _is_near_duplicate_image(content, used_assets, max_distance=6):
         except (TypeError, ValueError):
             continue
     return False
+
+
+
+def _video_frame_fingerprints(video_path):
+    """Fingerprint three spaced frames so re-encoded copies of old footage are rejected."""
+    hashes = []
+    capture = cv2.VideoCapture(video_path)
+    if not capture.isOpened():
+        capture.release()
+        return hashes
+    count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+    if count < 3:
+        capture.release()
+        return hashes
+    for fraction in (0.2, 0.5, 0.8):
+        capture.set(cv2.CAP_PROP_POS_FRAMES, min(count - 1, int(count * fraction)))
+        ok, frame = capture.read()
+        if ok and frame is not None:
+            ok, encoded = cv2.imencode(".jpg", frame)
+            if ok:
+                fingerprint = _perceptual_hash(encoded.tobytes())
+                if fingerprint:
+                    hashes.append(fingerprint)
+    capture.release()
+    return hashes
+
+
+def claim_unique_rendered_visual(video_path, label="documentary visual", max_distance=8):
+    """Atomically reject repeated/near-repeated video frames and persist fresh fingerprints."""
+    path = _commons_used_assets_path(video_path)
+    data = _load_used_commons_assets(video_path)
+    candidate_hashes = _video_frame_fingerprints(video_path)
+    if len(candidate_hashes) < 2:
+        print("[Visual Quality Gate] Could not fingerprint enough frames; refusing an unverifiable visual.")
+        return False
+    previous = data.get("video_phash", [])
+    matches = 0
+    for candidate in candidate_hashes:
+        candidate_value = int(candidate, 16)
+        if any(
+            (candidate_value ^ int(old, 16)).bit_count() <= max_distance
+            for old in previous
+            if isinstance(old, str)
+        ):
+            matches += 1
+    if matches >= 2:
+        print(f"[Visual Quality Gate] Repeated/near-repeated video footage rejected: {label}.")
+        return False
+    data["video_phash"].extend(candidate_hashes)
+    data["video_phash"] = data["video_phash"][-30000:]
+    temp = path + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    os.replace(temp, path)
+    print(f"[Visual Proof] Unique video-frame fingerprints locked for {label}.")
+    return True
 
 
 def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons"):
