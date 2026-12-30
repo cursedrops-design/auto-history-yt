@@ -68,6 +68,34 @@ class ArchiveVisualSourceTests(unittest.TestCase):
         params = get.call_args.kwargs["params"]
         self.assertNotIn("mediatype:image", params["q"])
 
+    def test_source_queue_order_is_openverse_wikimedia_ia_then_loc(self):
+        expected = [
+            sources._openverse,
+            sources._wikimedia,
+            sources._internet_archive,
+            sources._library_of_congress,
+        ]
+        calls = []
+        def record(source):
+            def run(*args):
+                calls.append(source)
+                return None
+            return run
+        patches = [
+            patch.object(sources, "_openverse", record("Openverse")),
+            patch.object(sources, "_wikimedia", record("Wikimedia")),
+            patch.object(sources, "_internet_archive", record("Internet Archive")),
+            patch.object(sources, "_library_of_congress", record("LOC")),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            self.assertIsNone(sources.fetch_free_historical_image("Antikythera Mechanism"))
+        finally:
+            for item in reversed(patches):
+                item.stop()
+        self.assertEqual(calls, ["Openverse", "Wikimedia", "Internet Archive", "LOC"])
+
 
 if __name__ == "__main__":
     unittest.main()
