@@ -63,11 +63,12 @@ def _get_with_backoff(url, **kwargs):
             delay = min(5, max(1, delay))
             print(f"[Archive Visual] HTTP {response.status_code}; retrying in {delay:.1f}s.")
             time.sleep(delay)
-        except requests.RequestException:
-            if attempt == 3:
-                raise
-            delay = min(20, 2 ** attempt * 3)
-            print(f"[Archive Visual] Network error; retrying in {delay}s.")
+        except requests.RequestException as exc:
+            if attempt >= 2:
+                print(f"[Archive Visual] Request failed after bounded retries: {type(exc).__name__}.")
+                return None
+            delay = min(12, 2 ** attempt * 3)
+            print(f"[Archive Visual] Network error ({type(exc).__name__}); retrying in {delay}s.")
             time.sleep(delay)
     return None
 
@@ -130,6 +131,9 @@ def _openverse(queries, query_tokens):
                 headers=HEADERS,
                 timeout=SEARCH_TIMEOUT,
             )
+            if response is None:
+                print("[Archive Visual] Openverse request exhausted retries; moving to Wikimedia.")
+                continue
             if response.status_code in (401, 403):
                 print(f"[Archive Visual] Openverse unavailable (HTTP {response.status_code}); moving to public archives.")
                 return None
@@ -155,12 +159,21 @@ def _openverse(queries, query_tokens):
             overlap = _ranked_overlap(query_tokens, title, description)
             if query_tokens and overlap < 1:
                 continue
-            image_url = item.get("url") or item.get("thumbnail")
-            if image_url:
-                ranked.append((overlap, title, image_url, rights, item))
+            # Original source URLs often block anonymous CI downloads. Try the
+            # Openverse CDN thumbnail first, then the original as a second chance.
+            image_urls = []
+            for candidate in (item.get("thumbnail"), item.get("url"), item.get("thumbnail_url")):
+                if isinstance(candidate, str) and candidate.startswith("https://") and candidate not in image_urls:
+                    image_urls.append(candidate)
+            if image_urls:
+                ranked.append((overlap, title, image_urls, rights, item))
         ranked.sort(key=lambda row: row[0], reverse=True)
-        for overlap, title, url, rights, item in ranked[:5]:
-            content = _download_image(url)
+        for overlap, title, image_urls, rights, item in ranked[:10]:
+            content = None
+            for image_url in image_urls:
+                content = _download_image(image_url)
+                if content:
+                    break
             if content:
                 print(f"[Archive Visual] Verified Openverse {item.get('license')} image ({overlap} subject matches): {title[:120]}")
                 return {
@@ -239,6 +252,9 @@ def _library_of_congress(queries, query_tokens):
                 headers=HEADERS,
                 timeout=SEARCH_TIMEOUT,
             )
+            if response is None:
+                print("[Archive Visual] Library of Congress request exhausted retries.")
+                continue
             response.raise_for_status()
             results = response.json().get("results", [])
             print(f"[Archive Visual] Library of Congress query '{query[:90]}' returned {len(results)} records.")
@@ -295,6 +311,9 @@ def _internet_archive(queries, query_tokens):
                 headers=HEADERS,
                 timeout=SEARCH_TIMEOUT,
             )
+            if response is None:
+                print("[Archive Visual] Internet Archive search exhausted retries.")
+                continue
             response.raise_for_status()
             docs = response.json().get("response", {}).get("docs", [])
             print(f"[Archive Visual] Internet Archive query '{query[:90]}' returned {len(docs)} records.")
@@ -321,6 +340,8 @@ def _internet_archive(queries, query_tokens):
                     headers=HEADERS,
                     timeout=SEARCH_TIMEOUT,
                 )
+                if meta_response is None:
+                    continue
                 meta_response.raise_for_status()
                 item_data = meta_response.json()
                 metadata = item_data.get("metadata", {})
