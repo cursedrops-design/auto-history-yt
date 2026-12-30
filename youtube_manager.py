@@ -266,7 +266,7 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     marker = f"AUTO_HISTORY_YT_RUN_{run_marker}" if run_marker else ""
     # A stable identity marker catches the same documentary across different workflow runs,
     # even if FFmpeg produces a slightly different MP4 byte stream on a retry.
-    identity_source = (str(title or "").strip().casefold() + "\\n" + str(description or "").strip().casefold()).encode("utf-8")
+    identity_source = (str(title or "").strip().casefold() + "\n" + str(description or "").strip().casefold()).encode("utf-8")
     identity_marker = "AUTO_HISTORY_YT_CONTENT_" + hashlib.sha256(identity_source).hexdigest()
     media_digest = hashlib.sha256()
     with open(video_path, "rb") as media_file:
@@ -276,7 +276,7 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
 
     # Keep all identity markers inside YouTube's 5,000-byte description limit.
     full_description = _sanitize_youtube_description(description, run_marker=run_marker)
-    marker_suffix = "\\n\\n" + identity_marker + "\\n" + media_marker
+    marker_suffix = "\n\n" + identity_marker + "\n" + media_marker
     suffix_bytes = marker_suffix.encode("utf-8")
     encoded = full_description.encode("utf-8")[:5000 - len(suffix_bytes)]
     while True:
