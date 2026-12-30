@@ -154,52 +154,6 @@ def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
     print("[Visual Quality Gate] Cross-scene and cross-video visual reuse is disabled.")
     return None
 
-def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
-    pool_dir = os.path.join(os.path.dirname(os.path.abspath(out_mp4)), "verified_historical_image_pool")
-    if not os.path.isdir(pool_dir):
-        return None
-    candidates = []
-    for name in os.listdir(pool_dir):
-        if not name.endswith(".json"):
-            continue
-        meta_path = os.path.join(pool_dir, name)
-        try:
-            with open(meta_path, "r", encoding="utf-8") as handle:
-                meta = json.load(handle)
-            title = str(meta.get("title", ""))
-            digest = str(meta.get("sha256", ""))
-            title_tokens = set(re.findall(r"[a-z0-9]+", title.lower()))
-            matches = len(query_tokens.intersection(title_tokens))
-            image_path = os.path.join(pool_dir, f"{digest}.img")
-            if digest and os.path.isfile(image_path) and matches > 0:
-                candidates.append((matches, title, digest, image_path))
-        except (OSError, ValueError, TypeError):
-            continue
-    if not candidates:
-        return None
-    # Prefer the strongest title match; rotate deterministically across matches.
-    candidates.sort(
-        key=lambda item: (
-            -item[0],
-            -os.path.getmtime(item[3]),
-            item[2],
-        )
-    )
-    selected = candidates[0]
-    with open(selected[3], "rb") as source, open(f"{out_mp4}_base.png", "wb") as target:
-        target.write(source.read())
-    if not is_valid_image(f"{out_mp4}_base.png"):
-        try:
-            os.remove(f"{out_mp4}_base.png")
-        except OSError:
-            pass
-        return None
-    print(
-        "[Visual] Reusing cached verified historical still "
-        f"({selected[0]} subject-token matches): {selected[1][:120]}"
-    )
-    return selected[1]
-
 
 def is_valid_video(path):
     """Verifies that the generated video exists, is non-empty, and is NOT a blank/black screen."""
