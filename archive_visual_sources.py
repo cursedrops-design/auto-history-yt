@@ -1,7 +1,7 @@
 """Free, bounded, keyless historical-image fallbacks.
 
-Openverse is tried first for CC0/Public Domain Mark media. Library of Congress
-and Internet Archive are independent fallbacks. A result is accepted only when
+The bounded source queue is Openverse, Wikimedia Commons, Internet Archive,
+then Library of Congress. Accepted image rights are restricted to public domain / CC0. A result is accepted only when
 its rights metadata is explicitly public-domain/CC0 and its title/description
 matches the requested subject. Every downloaded image is byte-limited and
 validated by the caller before use.
