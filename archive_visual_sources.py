@@ -124,7 +124,7 @@ def _openverse(queries, query_tokens):
     """Search anonymous Openverse access for explicitly CC0/PDM-licensed images."""
     for query in queries:
         try:
-            response = requests.get(
+            response = _get_with_backoff(
                 "https://api.openverse.org/v1/images/",
                 params={"q": query, "license": "cc0,pdm", "page_size": 20},
                 headers=HEADERS,
@@ -232,7 +232,7 @@ def _wikimedia(queries, query_tokens):
 def _library_of_congress(queries, query_tokens):
     for query in queries:
         try:
-            response = requests.get(
+            response = _get_with_backoff(
                 "https://www.loc.gov/search/",
                 params={"fo": "json", "q": query, "c": 20, "at": "results"},
                 headers=HEADERS,
@@ -282,7 +282,7 @@ def _internet_archive(queries, query_tokens):
         escaped = query.replace('"', " ").strip()
         ia_query = f'(title:("{escaped}") OR description:("{escaped}"))'
         try:
-            response = requests.get(
+            response = _get_with_backoff(
                 "https://archive.org/advancedsearch.php",
                 params={
                     "q": ia_query,
