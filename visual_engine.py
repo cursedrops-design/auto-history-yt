@@ -523,6 +523,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     query_tokens = {word.lower() for word in words if len(word) > 3}
     used_assets = _load_used_commons_assets(out_mp4)
     used_hashes = set(used_assets.get("sha256", []))
+    source_kind = "none"
 
     # Source queue: Openverse -> Wikimedia Commons -> Internet Archive -> LOC.
     archive_asset = None
@@ -541,6 +542,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                     print("[Visual Quality Gate] Online source returned a previously used image; checking cache/local pack.")
                     os.remove(img_path)
                 else:
+                    source_kind = "online_fetched"
                     _remember_commons_asset(
                         out_mp4, archive_asset.get("title") or "Historical archive image",
                         content, source=archive_asset.get("source") or "Public archive",
@@ -558,6 +560,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     if not os.path.isfile(img_path):
         cached_title = _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes)
         if cached_title:
+            source_kind = "verified_cache"
             print("[Visual Quality Gate] Reusing a verified, subject-matched cached still.")
         else:
             fallback_path = _render_local_fallback_asset(prompt, out_mp4)
@@ -565,6 +568,7 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 print("[Visual Fallback] Online sources and bundled asset pack unavailable; refusing unrelated visuals.")
                 return None
             img_path = fallback_path
+            source_kind = "bundled_fallback"
 
     try:
         total_frames = max(int(round(float(duration_sec) * 24)), 24)
@@ -594,6 +598,21 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         if os.path.exists(img_path):
             os.remove(img_path)
         if is_valid_video(out_mp4):
+            try:
+                probe = subprocess.check_output([
+                    "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+                    "-show_entries", "stream=nb_read_frames", "-of", "default=nokey=1:noprint_wrappers=1",
+                    out_mp4,
+                ], text=True, timeout=15)
+                output_frames = int(probe.strip() or 0)
+            except Exception:
+                output_frames = 0
+            fallback_frames = output_frames if source_kind in {"verified_cache", "bundled_fallback"} else 0
+            fetched = source_kind == "online_fetched"
+            print(
+                f"[Visual Proof] fetched={str(fetched).lower()} "
+                f"fallback_frames={fallback_frames} output_frames={output_frames} source={source_kind}."
+            )
             print(f"[Visual] Subject-matched still rendered with FFmpeg camera motion (variant {motion_variant + 1}/4).")
             return out_mp4
     except Exception as render_error:
