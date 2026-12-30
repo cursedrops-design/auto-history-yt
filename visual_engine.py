@@ -586,6 +586,29 @@ def _render_local_fallback_asset(prompt, out_mp4):
 
 
 
+def _select_ai_horde_models(model_rows):
+    """Select online Horde workers from the known permissive-license model families."""
+    if isinstance(model_rows, dict):
+        model_rows = model_rows.get("models") or model_rows.get("results") or []
+    if not isinstance(model_rows, list):
+        return []
+    approved_families = ("flux.1-schnell", "z-image-turbo")
+    selected = []
+    for row in model_rows:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        try:
+            online_workers = int(row.get("count", row.get("workers", 0)) or 0)
+        except (TypeError, ValueError):
+            online_workers = 0
+        if name and online_workers > 0 and any(
+            family in name.casefold() for family in approved_families
+        ):
+            selected.append(name)
+    return list(dict.fromkeys(selected))
+
+
 def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
     """Generate a fresh, scene-specific image through the free community AI Horde."""
     api_root = "https://aihorde.net/api/v2"
@@ -608,11 +631,8 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
     )
 
     # Model names published by Horde vary as workers update backend/build labels.
-    # Match only the two explicitly approved model families, case-insensitively,
-    # while requiring at least one online worker. Never silently submit to an
-    # arbitrary model with unknown commercial-use terms.
-    approved_families = ("flux.1-schnell", "z-image-turbo")
-    model_names = []
+    # Match only explicitly approved model families and require an online worker.
+    model_names = _select_ai_horde_models([])
     try:
         model_response = requests.get(
             f"{api_root}/status/models", headers=headers, timeout=(8, 20)
@@ -624,28 +644,11 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             )
             return None
         model_rows = model_response.json()
-        if isinstance(model_rows, dict):
-            model_rows = model_rows.get("models") or model_rows.get("results") or []
-        if not isinstance(model_rows, list):
-            print("[AI Horde] Model discovery returned an unexpected response shape.")
-            return None
-        for row in model_rows:
-            if not isinstance(row, dict):
-                continue
-            name = str(row.get("name") or "").strip()
-            try:
-                online_workers = int(row.get("count", row.get("workers", 0)) or 0)
-            except (TypeError, ValueError):
-                online_workers = 0
-            normalized_name = name.casefold()
-            if name and online_workers > 0 and any(
-                family in normalized_name for family in approved_families
-            ):
-                model_names.append(name)
-        model_names = list(dict.fromkeys(model_names))
+        model_names = _select_ai_horde_models(model_rows)
+        row_count = len(model_rows) if isinstance(model_rows, list) else 0
         print(
             f"[AI Horde] Model discovery: {len(model_names)} approved active model(s); "
-            f"{sum(1 for row in model_rows if isinstance(row, dict))} model records received."
+            f"{row_count} model records received."
         )
     except (requests.RequestException, ValueError, TypeError) as exc:
         print(f"[AI Horde] Model discovery error ({type(exc).__name__}); will try archive providers.")
