@@ -279,7 +279,11 @@ def _internet_archive(queries, query_tokens):
 
 def fetch_free_historical_image(query, query_tokens=None):
     """Return a verified, subject-relevant free image, or None."""
-    tokens = set(query_tokens or _tokens(query))
+    supplied_tokens = set(query_tokens or ())
+    # The visual renderer may pass the first words of a long scene prompt;
+    # normalize those too so words such as "ancient", "computer" and "secrets"
+    # cannot pollute archive searches or dilute subject relevance.
+    tokens = _tokens(" ".join(str(token) for token in supplied_tokens)) if supplied_tokens else _tokens(query)
     queries = _query_variants(query, tokens)
     if not queries:
         print("[Archive Visual] No usable subject terms; skipping archive search.")
