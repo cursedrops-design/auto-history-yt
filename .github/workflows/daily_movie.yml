@@ -41,7 +41,6 @@ jobs:
             build_cache
             final_documentary_movie.mp4
             used_topics.json
-            learning_history.json
           key: documentary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             documentary-recovery-${{ github.event.inputs.recovery_run_id != '' && github.event.inputs.recovery_run_id != '0' && github.event.inputs.recovery_run_id || github.run_id }}-
@@ -188,7 +187,6 @@ jobs:
             build_cache
             final_documentary_movie.mp4
             used_topics.json
-            learning_history.json
           key: documentary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify Documentary Recovery Files
