@@ -131,10 +131,39 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     youtube, analytics = get_youtube_services()
     publish_at = get_best_publish_time_utc(analytics)
     marker = f"<!-- auto-history-yt-run:{run_marker} -->" if run_marker else ""
-    full_description = (description or "").strip()
+    # YouTube rejects descriptions containing disallowed control characters.
+    full_description = str(description or "")
+    full_description = full_description.replace("\\r\\n", "\\n").replace("\\r", "\\n")
+    full_description = "".join(
+        char for char in full_description
+        if char in "\\n\\t" or (ord(char) >= 32 and not 127 <= ord(char) <= 159)
+    ).strip()
+
     if marker and marker not in full_description:
         available = max(0, 5000 - len(marker) - 2)
-        full_description = full_description[:available].rstrip() + "\n\n" + marker
+        full_description = full_description[:available].rstrip() + "\\n\\n" + marker
+    else:
+        full_description = full_description[:5000]
+
+    clean_tags = []
+    total_tag_length = 0
+    for raw_tag in (tags or []):
+        tag = "".join(
+            char for char in str(raw_tag).strip()[:30]
+            if ord(char) >= 32 and not 127 <= ord(char) <= 159
+        ).strip()
+        if not tag or len(clean_tags) >= 15:
+            continue
+        added_length = len(tag) + (2 if clean_tags else 0)
+        if total_tag_length + added_length > 500:
+            continue
+        clean_tags.append(tag)
+        total_tag_length += added_length
+
+    print(
+        f"[Upload] Sanitized metadata: description={len(full_description)} chars, "
+        f"tags={len(clean_tags)} tags/{total_tag_length} chars."
+    )
 
     existing_video_id = _find_existing_run_upload(youtube, marker)
     if existing_video_id:
@@ -145,7 +174,7 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
         "snippet": {
             "title": title[:100],
             "description": full_description[:5000],
-            "tags": tags,
+            "tags": clean_tags,
             "categoryId": "27",
             "defaultLanguage": "en",
             "defaultAudioLanguage": "en",
