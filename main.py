@@ -13,6 +13,7 @@ from visual_engine import (
     generate_ai_motion_clip,
     render_guaranteed_procedural_scene,
     is_valid_video,
+    claim_unique_rendered_visual,
 )
 from youtube_manager import upload_and_schedule_movie
 from learning_engine import load_learning_history, build_learning_brief
@@ -605,8 +606,16 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                 try:
                     candidate = render_visual()
                     if candidate and is_valid_video(candidate):
+                        visual_label = f"chapter-{ch_num}-segment-{seg_counter}:{visual_name}"
+                        if not claim_unique_rendered_visual(candidate, visual_label):
+                            visual_diagnostics.append(f"{visual_name}:reused_or_near_duplicate_frames")
+                            try:
+                                os.remove(candidate)
+                            except OSError:
+                                pass
+                            continue
                         vid_ready = candidate
-                        print(f"[Visual Recovery] {visual_name} renderer succeeded.")
+                        print(f"[Visual Recovery] {visual_name} renderer succeeded with fresh frame fingerprints.")
                         break
                     reason = f"{visual_name}:empty_or_invalid_video"
                     visual_diagnostics.append(reason)
