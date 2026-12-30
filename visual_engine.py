@@ -585,6 +585,164 @@ def _render_local_fallback_asset(prompt, out_mp4):
     return None
 
 
+
+def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
+    """Generate a fresh, scene-specific image through the free community AI Horde."""
+    import uuid
+
+    api_root = "https://aihorde.net/api/v2"
+    headers = {
+        "apikey": os.environ.get("AI_HORDE_API_KEY", "0000000000"),
+        "Client-Agent": "auto-history-yt:2.0:documentary-visuals",
+        "Content-Type": "application/json",
+        "User-Agent": "AutoHistoryYT/2.0 (free community AI image generation)",
+    }
+    scene_prompt = (
+        "Historically accurate cinematic documentary still, photorealistic reconstruction. "
+        + str(prompt or "")
+        + ". Strict period accuracy, realistic human anatomy, natural cinematic lighting, "
+          "rich environmental detail, coherent composition, no text, no captions, no logos, "
+          "no watermark, no modern objects unless historically appropriate."
+    )
+    negative = (
+        "text, letters, subtitles, watermark, logo, modern clothing, modern vehicles, "
+        "extra limbs, malformed hands, duplicate people, collage, split screen, low resolution"
+    )
+
+    # Discover currently active community models instead of assuming a model is online.
+    model_names = []
+    try:
+        model_response = requests.get(
+            f"{api_root}/status/models", headers=headers, timeout=(5, 12)
+        )
+        if model_response.ok:
+            model_rows = model_response.json()
+            if isinstance(model_rows, list):
+                ranked = sorted(
+                    (row for row in model_rows if isinstance(row, dict)),
+                    key=lambda row: (
+                        int(row.get("count", 0) or 0),
+                        float(row.get("performance", 0) or 0),
+                    ),
+                    reverse=True,
+                )
+                model_names = [
+                    str(row.get("name")) for row in ranked
+                    if row.get("name") and int(row.get("count", 0) or 0) > 0
+                ][:4]
+    except (requests.RequestException, ValueError, TypeError):
+        pass
+
+    for attempt in range(max(1, int(max_attempts))):
+        seed = random.randint(1, 2_000_000_000)
+        payload = {
+            "prompt": scene_prompt,
+            "params": {
+                "sampler_name": "k_euler",
+                "cfg_scale": 7.0,
+                "height": 768,
+                "width": 1360,
+                "steps": 24,
+                "n": 1,
+                "seed": str(seed),
+                "karras": True,
+                "tiling": False,
+                "hires_fix": False,
+                "clip_skip": 1,
+                "post_processing": [],
+                "negative_prompt": negative,
+            },
+            "nsfw": False,
+            "censor_nsfw": True,
+            "trusted_workers": False,
+            "slow_workers": False,
+        }
+        if model_names:
+            payload["models"] = model_names
+
+        try:
+            submitted = requests.post(
+                f"{api_root}/generate/async",
+                headers=headers,
+                json=payload,
+                timeout=(8, 25),
+            )
+            if submitted.status_code not in (200, 202):
+                print(
+                    f"[AI Horde] Submit failed HTTP {submitted.status_code}; "
+                    "trying the next visual provider."
+                )
+                continue
+            request_id = submitted.json().get("id")
+            if not request_id:
+                print("[AI Horde] No request ID returned; trying the next visual provider.")
+                continue
+
+            deadline = time.monotonic() + 150
+            wait_seconds = 3
+            while time.monotonic() < deadline:
+                time.sleep(wait_seconds)
+                check = requests.get(
+                    f"{api_root}/generate/check/{request_id}",
+                    headers=headers,
+                    timeout=(5, 15),
+                )
+                if not check.ok:
+                    if check.status_code in (404, 429, 500, 502, 503, 504):
+                        wait_seconds = min(10, wait_seconds + 2)
+                        continue
+                    break
+                state = check.json()
+                if state.get("faulted"):
+                    print("[AI Horde] Community worker faulted this request.")
+                    break
+                if not state.get("done"):
+                    wait_seconds = min(10, wait_seconds + 1)
+                    continue
+
+                status = requests.get(
+                    f"{api_root}/generate/status/{request_id}",
+                    headers=headers,
+                    timeout=(5, 20),
+                )
+                status.raise_for_status()
+                generations = status.json().get("generations") or []
+                for generation in generations:
+                    image_ref = generation.get("img")
+                    if not isinstance(image_ref, str) or not image_ref:
+                        continue
+                    if image_ref.startswith("data:image/") and "," in image_ref:
+                        import base64
+                        content = base64.b64decode(image_ref.split(",", 1)[1])
+                    elif image_ref.startswith("https://"):
+                        image_response = requests.get(
+                            image_ref, headers={"User-Agent": headers["User-Agent"]},
+                            timeout=(8, 25),
+                        )
+                        image_response.raise_for_status()
+                        content = image_response.content
+                    else:
+                        continue
+
+                    if len(content) < 12000 or _is_near_duplicate_image(content, used_assets):
+                        print("[Visual Quality Gate] AI-generated candidate was invalid or repeated; requesting a fresh seed.")
+                        continue
+                    print(
+                        f"[AI Horde] Fresh AI image generated with community worker "
+                        f"({generation.get('worker_name', 'worker')})."
+                    )
+                    return content
+                break
+
+            print("[AI Horde] Generation timed out or returned no usable image; moving to next provider.")
+        except (requests.RequestException, ValueError, TypeError) as exc:
+            print(f"[AI Horde] Provider error ({type(exc).__name__}); moving to next provider.")
+        except Exception as exc:
+            print(f"[AI Horde] Unexpected provider error ({type(exc).__name__}); moving to next provider.")
+
+    return None
+
+
 def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     """Animate a verified subject-matched image, then a bundled contextual illustration."""
     img_path = f"{out_mp4}_base.png"
@@ -606,6 +764,29 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     used_assets = _load_used_commons_assets(out_mp4)
     used_hashes = set(used_assets.get("sha256", []))
     source_kind = "none"
+
+    # Free AI generation is primary. Each segment receives a new prompt and random seed;
+    # only fingerprints are persisted, never the generated image bytes.
+    ai_content = None
+    try:
+        ai_content = _generate_ai_horde_image(prompt, out_mp4, used_assets)
+    except Exception as ai_error:
+        print(f"[AI Horde] Provider unavailable ({type(ai_error).__name__}); checking archive providers.")
+    if ai_content:
+        with open(img_path, "wb") as image_file:
+            image_file.write(ai_content)
+        if is_valid_image(img_path) and not _is_near_duplicate_image(ai_content, used_assets):
+            _remember_commons_asset(
+                out_mp4, f"ai-horde:{hashlib.sha256(ai_content).hexdigest()}",
+                ai_content, source="AI Horde generated visual",
+            )
+            source_kind = "ai_generated"
+            print("[Visual] Using a fresh AI-generated scene image.")
+        else:
+            try:
+                os.remove(img_path)
+            except OSError:
+                pass
 
     # Source queue: Openverse -> Wikimedia Commons -> Internet Archive -> LOC.
     archive_asset = None
