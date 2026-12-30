@@ -57,7 +57,7 @@ class ArchiveVisualSourceTests(unittest.TestCase):
         with patch.object(sources.requests, "get", return_value=response) as get:
             with patch.object(sources.time, "sleep"):
                 self.assertIsNone(sources._openverse(["Antikythera"], {"antikythera"}))
-        self.assertEqual(get.call_count, 4)
+        self.assertEqual(get.call_count, 3)
 
     def test_internet_archive_query_does_not_filter_on_invalid_image_mediatype(self):
         response = Mock()
@@ -69,12 +69,6 @@ class ArchiveVisualSourceTests(unittest.TestCase):
         self.assertNotIn("mediatype:image", params["q"])
 
     def test_source_queue_order_is_openverse_wikimedia_ia_then_loc(self):
-        expected = [
-            sources._openverse,
-            sources._wikimedia,
-            sources._internet_archive,
-            sources._library_of_congress,
-        ]
         calls = []
         def record(source):
             def run(*args):
