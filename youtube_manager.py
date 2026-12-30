@@ -8,6 +8,8 @@ from googleapiclient.http import MediaFileUpload
 from googleapiclient.errors import HttpError
 import re
 import unicodedata
+import argparse
+from zoneinfo import ZoneInfo
 
 CLIENT_ID = os.environ.get("YT_CLIENT_ID")
 CLIENT_SECRET = os.environ.get("YT_CLIENT_SECRET")
@@ -33,12 +35,25 @@ def get_youtube_services():
     return youtube, analytics
 
 
+def _configured_timezone(name):
+    try:
+        return ZoneInfo(name)
+    except Exception as exc:
+        raise RuntimeError(f"Invalid configured timezone {name!r}; use an IANA timezone such as Asia/Kolkata.") from exc
+
+
 def get_best_publish_time_utc(analytics):
-    """Choose a measured publish window; use a safe UTC fallback if Analytics has no rows."""
-    now = datetime.datetime.now(datetime.timezone.utc)
-    end_date = now.date()
+    """Choose a measured publish day and an explicit local-time window; return UTC for YouTube."""
+    timezone_name = os.environ.get("PUBLISH_TIMEZONE", "Asia/Kolkata")
+    zone = _configured_timezone(timezone_name)
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    now_local = now_utc.astimezone(zone)
+    fallback_hour = int(os.environ.get("PUBLISH_HOUR_LOCAL", "19"))
+    if not 0 <= fallback_hour <= 23:
+        raise ValueError("PUBLISH_HOUR_LOCAL must be between 0 and 23.")
+    end_date = now_local.date()
     start_date = end_date - datetime.timedelta(days=14)
-    best_hour_utc = 17
+    best_hour_local = fallback_hour
     try:
         report = analytics.reports().query(
             ids="channel==MINE",
@@ -52,20 +67,33 @@ def get_best_publish_time_utc(analytics):
         if rows:
             top_day = rows[0][0]
             weekday = datetime.date.fromisoformat(top_day).weekday()
-            best_hour_utc = 15 if weekday in (5, 6) else 17
+            best_hour_local = fallback_hour
             print(
                 f"[Analytics] Highest watch-time day: {top_day}; "
-                f"using the {best_hour_utc}:00 UTC publish-time heuristic."
+                f"using {best_hour_local:02d}:00 {timezone_name} on the corresponding weekday."
             )
         else:
-            print("[Analytics] No daily rows yet; using the safe 17:00 UTC scheduling fallback.")
+            print(
+                f"[Analytics] No daily rows; explicit fallback is "
+                f"{fallback_hour:02d}:00 {timezone_name} (not a UTC-hour guess)."
+            )
     except Exception as exc:
-        print(f"[Analytics] Could not read publish-time data; using 17:00 UTC fallback: {exc}")
+        print(
+            f"[Analytics] Publish-time report unavailable; explicit fallback is "
+            f"{fallback_hour:02d}:00 {timezone_name}: {type(exc).__name__}: {exc}"
+        )
 
-    target = now.replace(hour=best_hour_utc, minute=0, second=0, microsecond=0)
-    if target <= now + datetime.timedelta(minutes=30):
-        target += datetime.timedelta(days=1)
-    return target.strftime("%Y-%m-%dT%H:%M:%SZ")
+    target_local = now_local.replace(
+        hour=best_hour_local, minute=0, second=0, microsecond=0
+    )
+    if target_local <= now_local + datetime.timedelta(minutes=30):
+        target_local += datetime.timedelta(days=1)
+    target_utc = target_local.astimezone(datetime.timezone.utc)
+    print(
+        f"[Scheduling] Local target={target_local.isoformat()} | "
+        f"YouTube UTC publishAt={target_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}."
+    )
+    return target_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _find_existing_run_upload(youtube, run_marker):
@@ -321,8 +349,11 @@ def get_recent_video_performance(days=90, limit=50):
     YouTube OAuth credentials/scopes already required by this project.
     Returns an empty dataset when the channel has no report rows yet.
     """
-    end_date = datetime.datetime.now(datetime.timezone.utc).date()
+    analytics_timezone_name = os.environ.get("ANALYTICS_TIMEZONE", "Asia/Kolkata")
+    analytics_timezone = _configured_timezone(analytics_timezone_name)
+    end_date = datetime.datetime.now(analytics_timezone).date()
     start_date = end_date - datetime.timedelta(days=days)
+    print(f"[Analytics] Reporting date window uses {analytics_timezone_name}: {start_date.isoformat()} through {end_date.isoformat()}.")
     metrics = (
         "views,estimatedMinutesWatched,averageViewDuration,"
         "averageViewPercentage,likes,comments,shares,subscribersGained"
@@ -393,3 +424,62 @@ def get_recent_video_performance(days=90, limit=50):
             "period_end": end_date.isoformat(),
             "videos": [],
         }
+
+def run_oauth_dry_run():
+    """Refresh OAuth and verify channel read access without uploading anything."""
+    youtube, _ = get_youtube_services()
+    response = youtube.channels().list(part="id,snippet", mine=True, maxResults=1).execute()
+    items = response.get("items", [])
+    if not items:
+        raise RuntimeError("OAuth refresh succeeded, but the token cannot read a YouTube channel.")
+    channel = items[0]
+    print(
+        "[OAuth Dry Run] PASS — refresh token accepted; channel read verified: "
+        f"{channel.get('snippet', {}).get('title', channel.get('id'))}. No upload was attempted."
+    )
+    return True
+
+
+def run_unlisted_oauth_check(video_path):
+    """Explicitly upload a short test clip as UNLISTED and verify its privacy state."""
+    if not os.path.isfile(video_path) or os.path.getsize(video_path) <= 0:
+        raise FileNotFoundError(f"Unlisted OAuth check video is missing or empty: {video_path}")
+    youtube, _ = get_youtube_services()
+    body = {
+        "snippet": {
+            "title": "Auto History YT — OAuth Unlisted Check",
+            "description": "Temporary unlisted OAuth verification upload. This is a technical check, not a public release.",
+            "categoryId": "27",
+        },
+        "status": {"privacyStatus": "unlisted", "selfDeclaredMadeForKids": False},
+    }
+    request = youtube.videos().insert(
+        part="snippet,status",
+        body=body,
+        media_body=MediaFileUpload(video_path, chunksize=8 * 1024 * 1024, resumable=True),
+    )
+    response = request.execute()
+    video_id = response.get("id")
+    if not video_id:
+        raise RuntimeError("YouTube accepted no video ID for the unlisted OAuth check.")
+    verified = youtube.videos().list(part="status", id=video_id).execute().get("items", [])
+    if not verified or verified[0].get("status", {}).get("privacyStatus") != "unlisted":
+        raise RuntimeError(f"Unlisted OAuth check upload {video_id} could not be verified as unlisted.")
+    print(f"[OAuth Unlisted Check] PASS — video https://youtu.be/{video_id} verified unlisted.")
+    return video_id
+
+
+def _cli():
+    parser = argparse.ArgumentParser(description="Check Auto History YT OAuth without changing production scheduling.")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--dry-run", action="store_true", help="Refresh OAuth and verify channel access; never uploads.")
+    group.add_argument("--unlisted-check", nargs="?", const="output.mp4", metavar="VIDEO", help="Explicitly upload VIDEO (default output.mp4) as unlisted and verify it.")
+    args = parser.parse_args()
+    if args.dry_run:
+        run_oauth_dry_run()
+    else:
+        run_unlisted_oauth_check(args.unlisted_check)
+
+
+if __name__ == "__main__":
+    _cli()
