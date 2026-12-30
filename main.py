@@ -284,10 +284,10 @@ Performance lessons (use only if supported by measurements):
 Return JSON only. The top-level "blocks" array MUST contain exactly 6 objects, with block_num values 1, 2, 3, 4, 5, 6 in order. Every block MUST contain exactly 3 segment objects (18 segments total); never stop after 5 blocks.
 Each block should contain about 150-170 spoken words across its three segments.
 Each segment must contain:
-- narration: roughly 50-56 spoken words, written for compelling spoken performance, not an encyclopedia. Use varied sentence lengths, natural contractions where appropriate, deliberate punctuation, occasional short dramatic sentences, and meaningful pauses through punctuation. Never add stage directions or markdown.
+- narration: roughly 50-56 spoken words, written for compelling spoken performance, not an encyclopedia. Use varied sentence lengths, natural contractions where appropriate, deliberate punctuation, occasional short dramatic sentences, and meaningful pauses through punctuation. Build a clear emotional beat for the selected emotion; vary intensity naturally, avoid repetitive dramatic clichés, and make the wording sound natural when read aloud. Never add stage directions or markdown.
 - emotion: suspense, dramatic, or solemn; choose the emotion that genuinely fits this exact moment.
 - visual_type: MAP, BROLL, AI_MOTION, or VFX_SCENE
-- visual_query: a specific, historically grounded shot brief (subject, period-accurate setting/clothing/objects, action, camera framing and lighting). Avoid vague phrases, generic radar graphics, abstract particles, repeated establishing shots, and modern objects.
+- visual_query: a specific, historically grounded shot brief (subject, period-accurate setting/clothing/objects, action, camera framing and lighting). Avoid vague phrases, generic radar graphics, abstract particles, repeated establishing shots, and modern objects. Vary composition across segments (wide, medium, close-up, aerial, artifact detail) and describe a distinct camera move or viewpoint for each scene.
 - route_points: include 2-3 real geographic coordinates only for MAP; otherwise []
 End the third segment of every block with a meaningful curiosity hook.
 Do not invent quotations, facts, dates, or evidence. Vary visual types naturally.
@@ -394,6 +394,46 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
     else:
         script_data = generate_chapter_script(topic, chapter_info, prev_hook, learning_brief)
     _atomic_json_write(script_cache, script_data)
+
+    # Prepare independent narration tracks concurrently before the visual-rendering
+    # loop. A small cap avoids overwhelming the free Edge TTS endpoint.
+    completed_segments = set()
+    voice_semaphore = asyncio.Semaphore(3)
+
+    async def prepare_voice_track(narration_text, emotion, voice_path):
+        if os.path.exists(voice_path) and os.path.getsize(voice_path) > 1000:
+            return
+        async with voice_semaphore:
+            if not os.path.exists(voice_path) or os.path.getsize(voice_path) <= 1000:
+                await synthesize_emotional_voice(narration_text, emotion, voice_path)
+
+    voice_tasks = []
+    preflight_counter = 0
+    for block in script_data.get("blocks", []):
+        for segment in block.get("segments", []):
+            narration_text = str(segment.get("narration", "")).strip()
+            if not narration_text:
+                continue
+            preflight_counter += 1
+            prefix = os.path.join(WORK_DIR, f"ch{ch_num:02d}_s{preflight_counter:03d}")
+            voice_path = f"{prefix}_voice.mp3"
+            merged_path = f"{prefix}_merged.mp4"
+            if os.path.exists(merged_path) and is_valid_video(merged_path):
+                completed_segments.add(preflight_counter)
+                continue
+            if not os.path.exists(voice_path) or os.path.getsize(voice_path) <= 1000:
+                voice_tasks.append(
+                    prepare_voice_track(
+                        narration_text,
+                        segment.get("emotion", "solemn"),
+                        voice_path,
+                    )
+                )
+
+    if voice_tasks:
+        print(f"[Narration] Preparing {len(voice_tasks)} missing voice tracks with concurrency=3.")
+        await asyncio.gather(*voice_tasks)
+
     seg_files = []
     last_narration = prev_hook
 
@@ -411,11 +451,12 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
             final_seg = f"{prefix}_merged.mp4"
 
             last_narration = narration
-            if os.path.exists(final_seg) and is_valid_video(final_seg):
+            if seg_counter in completed_segments:
                 print(f"[Checkpoint] Reusing completed Chapter {ch_num} segment {seg_counter}.")
                 seg_files.append(final_seg)
                 continue
-            await synthesize_emotional_voice(narration, seg.get("emotion", "solemn"), voice_mp3)
+            if not os.path.exists(voice_mp3) or os.path.getsize(voice_mp3) <= 1000:
+                await synthesize_emotional_voice(narration, seg.get("emotion", "solemn"), voice_mp3)
             dur = max(3.0, get_audio_duration(voice_mp3) + 0.35)
 
             vtype = seg.get("visual_type", "VFX_SCENE")
@@ -427,15 +468,15 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
             if vtype == "MAP":
                 visual_attempts.append(("verified route map", lambda: render_map_animation(seg.get("route_points", []), dur, raw_vid)))
                 # If a route is absent or invalid, fall back to a subject-matched historical image.
-                visual_attempts.append(("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+                visual_attempts.append(("historical image / FFmpeg camera motion", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
             elif vtype == "BROLL":
-                visual_attempts.append(("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+                visual_attempts.append(("historical image / FFmpeg camera motion", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
                 visual_attempts.append(("Wikimedia archival video", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
             elif vtype == "AI_MOTION":
-                visual_attempts.append(("Wikimedia image / parallax (no AI video API)", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
+                visual_attempts.append(("Wikimedia image / FFmpeg camera motion (no AI video API)", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
                 visual_attempts.append(("Wikimedia archival video", lambda: fetch_wikimedia_broll(vquery, dur, raw_vid)))
             else:
-                visual_attempts.append(("historical image / 2.5D parallax", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+                visual_attempts.append(("historical image / FFmpeg camera motion", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
 
             visual_diagnostics = []
             for visual_name, render_visual in visual_attempts:
@@ -467,7 +508,7 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                     "ffmpeg", "-y", "-i", vid_ready, "-i", voice_mp3, "-i", sfx_file,
                     "-filter_complex", "[1:a]aresample=44100,aformat=channel_layouts=stereo,apad[v];[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.25[sfx];[v][sfx]amix=inputs=2:duration=first[a]",
                     "-map", "0:v", "-map", "[a]",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-r", "24",
+                    "-c:v", "copy",
                     "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k", "-t", str(dur), final_seg
                 ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             else:
@@ -475,7 +516,7 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                     "ffmpeg", "-y", "-i", vid_ready, "-i", voice_mp3,
                     "-filter_complex", "[1:a]aresample=44100,aformat=channel_layouts=stereo[a]",
                     "-map", "0:v", "-map", "[a]",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-r", "24",
+                    "-c:v", "copy",
                     "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k", "-t", str(dur), final_seg
                 ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
