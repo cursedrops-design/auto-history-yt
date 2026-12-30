@@ -311,7 +311,7 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
     try:
         response = None
         for attempt in range(2):
-            response = requests.get(url, params=params, headers=headers, timeout=15)
+            response = commons_get(url, params=params, headers=headers, timeout=15)
             if response.status_code != 429 and response.status_code < 500:
                 response.raise_for_status()
                 break
@@ -334,7 +334,7 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
             if not vid_url.lower().endswith((".webm", ".ogv", ".mp4")):
                 continue
             try:
-                r = requests.get(vid_url, headers=headers, timeout=30)
+                r = commons_get(vid_url, headers=headers, timeout=30)
                 if r.status_code == 429 or r.status_code >= 500:
                     print(f"[Visual] Wikimedia media HTTP {r.status_code}; skipping to avoid wasting scene time.")
                     continue
