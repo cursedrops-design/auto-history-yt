@@ -692,8 +692,13 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             },
             "nsfw": False,
             "censor_nsfw": True,
+            # Anonymous Horde requests must permit slow workers; setting this
+            # to False requires upfront kudos and can cause HTTP 403.
             "trusted_workers": False,
-            "slow_workers": False,
+            "slow_workers": True,
+            # Let Horde reduce settings to the anonymous free allowance rather
+            # than refusing an otherwise valid request for upfront kudos.
+            "allow_downgrade": True,
             "models": model_names,
         }
 
@@ -725,7 +730,24 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
 
             if submitted is None or submitted.status_code not in (200, 202):
                 status_code = submitted.status_code if submitted is not None else "no-response"
-                print(f"[AI Horde] Submit failed (HTTP {status_code}); trying the next AI attempt.")
+                detail = ""
+                if submitted is not None:
+                    try:
+                        error_payload = submitted.json()
+                        if isinstance(error_payload, dict):
+                            detail = str(
+                                error_payload.get("message")
+                                or error_payload.get("error")
+                                or error_payload.get("errors")
+                                or ""
+                            )[:240]
+                    except (ValueError, TypeError):
+                        detail = ""
+                suffix = f"; reason: {detail}" if detail else ""
+                print(
+                    f"[AI Horde] Submit failed (HTTP {status_code}){suffix}; "
+                    "trying the next AI attempt."
+                )
                 continue
 
             request_id = submitted.json().get("id")
