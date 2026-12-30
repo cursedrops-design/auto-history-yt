@@ -247,7 +247,7 @@ jobs:
 
   post-upload-learning:
     needs: produce-and-schedule
-    if: needs.produce-and-schedule.result == 'success'
+    if: ${{ needs['produce-and-schedule'].result == 'success' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     permissions:
