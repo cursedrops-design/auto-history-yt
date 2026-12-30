@@ -196,6 +196,7 @@ jobs:
           fi
           python - <<'PY'
           import json
+          import os
           from pathlib import Path
           checkpoint = json.loads(Path("build_cache/checkpoint.json").read_text(encoding="utf-8"))
           run_marker = str(checkpoint.get("run_marker") or "")
@@ -217,7 +218,7 @@ jobs:
               print("[Recovery] No final MP4 yet; saved checkpoint remains independently resumable.")
           if "${{ job.status }}" == "success" and not succeeded:
               raise SystemExit("Workflow reported success but run_succeeded is not true.")
-          with open("${{ github.step_summary }}", "a", encoding="utf-8") as summary:
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("## Documentary checkpoint proof\\n")
               summary.write(f"- checkpoint_saved: {str(bool(checkpoint.get('checkpoint_saved'))).lower()}\\n")
               summary.write(f"- run_succeeded: {str(succeeded).lower()}\\n")
