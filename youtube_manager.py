@@ -96,7 +96,7 @@ def get_best_publish_time_utc(analytics):
     return target_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _find_existing_run_upload(youtube, run_marker, content_markers=()):
+def _find_existing_run_upload(youtube, run_marker, content_markers=(), identity_title=None):
     """Search the entire channel upload history for this run or documentary identity."""
     if not run_marker and not content_markers:
         raise RuntimeError("Duplicate protection requires a run marker or content fingerprint.")
@@ -124,7 +124,12 @@ def _find_existing_run_upload(youtube, run_marker, content_markers=()):
                     part="snippet,status", id=",".join(ids[offset:offset + 50])
                 ).execute()
                 for video in response.get("items", []):
-                    description = video.get("snippet", {}).get("description", "")
+                    snippet = video.get("snippet", {})
+                    description = snippet.get("description", "")
+                    existing_title = str(snippet.get("title") or "").strip().casefold()
+                    if identity_title and existing_title == identity_title:
+                        print(f"[Duplicate Guard] Documentary title already exists on the channel: {video['id']}; skipping re-upload.")
+                        return video["id"], "content"
                     if run_marker and run_marker in description:
                         print(f"[Upload Recovery] Found existing upload for this run: {video['id']}")
                         return video["id"], "run"
@@ -266,7 +271,8 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     marker = f"AUTO_HISTORY_YT_RUN_{run_marker}" if run_marker else ""
     # A stable identity marker catches the same documentary across different workflow runs,
     # even if FFmpeg produces a slightly different MP4 byte stream on a retry.
-    identity_source = (str(title or "").strip().casefold() + "\n" + str(description or "").strip().casefold()).encode("utf-8")
+    identity_title = str(title or "").strip().casefold()
+    identity_source = identity_title.encode("utf-8")
     identity_marker = "AUTO_HISTORY_YT_CONTENT_" + hashlib.sha256(identity_source).hexdigest()
     media_digest = hashlib.sha256()
     with open(video_path, "rb") as media_file:
@@ -295,7 +301,7 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     )
 
     existing_video_id, match_kind = _find_existing_run_upload(
-        youtube, marker, (identity_marker, media_marker)
+        youtube, marker, (identity_marker, media_marker), identity_title=identity_title
     )
     if existing_video_id:
         if match_kind == "run":
