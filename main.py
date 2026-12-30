@@ -842,6 +842,12 @@ async def main():
                             f"[Chapter Recovery] Chapter {chapter_num} attempt {attempt}/5 failed: "
                             f"{type(exc).__name__}: {exc}"
                         )
+                        if "VISUAL_RENDERERS_FAILED" in str(exc):
+                            raise RuntimeError(
+                                f"NON_RETRYABLE_VISUAL_FAILURE: Chapter {chapter_num} has no "
+                                "available subject-matched visual source; repeated chapter retries "
+                                "cannot repair this deterministic failure."
+                            ) from exc
                         if attempt < 5:
                             wait_seconds = min(180, 15 * (2 ** (attempt - 1)))
                             print(f"[Chapter Recovery] Retrying this chapter in {wait_seconds}s.")
