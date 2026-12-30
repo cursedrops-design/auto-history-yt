@@ -105,7 +105,8 @@ def _find_existing_run_upload(youtube, run_marker):
     return None
 
 
-def _verify_scheduled_video(youtube, video_id, publish_at):
+def _verify_scheduled_video(youtube, video_id, publish_at=None):
+    """Require a confirmed private video with a real future publishAt timestamp."""
     last_error = None
     for attempt in range(1, 6):
         try:
@@ -117,9 +118,29 @@ def _verify_scheduled_video(youtube, video_id, publish_at):
             actual_publish_at = status.get("publishAt")
             if status.get("privacyStatus") != "private" or not actual_publish_at:
                 raise RuntimeError(
-                    f"Video {video_id} exists but is not confirmed as privately scheduled "
+                    f"Video {video_id} is not privately scheduled "
                     f"(privacyStatus={status.get('privacyStatus')}, publishAt={actual_publish_at})."
                 )
+            try:
+                scheduled_time = datetime.datetime.fromisoformat(
+                    actual_publish_at.replace("Z", "+00:00")
+                )
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError(
+                    f"Video {video_id} returned an invalid publishAt value: {actual_publish_at}."
+                ) from exc
+            now = datetime.datetime.now(datetime.timezone.utc)
+            if scheduled_time <= now:
+                raise RuntimeError(
+                    f"Video {video_id} publishAt is not in the future: {actual_publish_at}."
+                )
+            if publish_at:
+                expected_time = datetime.datetime.fromisoformat(publish_at.replace("Z", "+00:00"))
+                if abs((scheduled_time - expected_time).total_seconds()) > 60:
+                    raise RuntimeError(
+                        f"Video {video_id} schedule mismatch: expected {publish_at}, "
+                        f"YouTube reports {actual_publish_at}."
+                    )
             print(f"[Verified] Video {video_id} is private and scheduled for {actual_publish_at}.")
             return actual_publish_at
         except Exception as exc:
@@ -220,7 +241,7 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
 
     existing_video_id = _find_existing_run_upload(youtube, marker)
     if existing_video_id:
-        _verify_scheduled_video(youtube, existing_video_id, publish_at)
+        _verify_scheduled_video(youtube, existing_video_id)
         return existing_video_id
 
     body = {
@@ -267,19 +288,11 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
                 if int(status_code) == 400 and body.get("status", {}).get("publishAt") and (
                     "invalidPublishAt" in detail or "publishAt" in detail
                 ):
-                    print(f"[Upload Fallback] YouTube rejected publishAt; retrying once as private without scheduling. Details: {detail}")
-                    fallback_body = {
-                        "snippet": dict(body["snippet"]),
-                        "status": {
-                            "privacyStatus": "private",
-                            "selfDeclaredMadeForKids": False,
-                        },
-                    }
-                    request = start_upload(fallback_body)
-                    body = fallback_body
-                    response = None
-                    retries = 0
-                    continue
+                    raise RuntimeError(
+                        "YouTube rejected the scheduled publishAt value. "
+                        "The pipeline will stop rather than create an unscheduled private video. "
+                        f"Requested publishAt: {body['status'].get('publishAt')}. API details: {detail}"
+                    ) from exc
                 raise RuntimeError(f"YouTube rejected the upload with HTTP {status_code}: {detail}") from exc
             retries += 1
             if retries > 12:
@@ -298,12 +311,8 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
     video_id = response.get("id") if isinstance(response, dict) else None
     if not video_id:
         raise RuntimeError("YouTube upload response did not contain a video ID.")
-    if body.get("status", {}).get("publishAt"):
-        _verify_scheduled_video(youtube, video_id, publish_at)
-        print(f"[Success] Video ID {video_id} uploaded and its scheduled status verified.")
-    else:
-        _verify_private_video(youtube, video_id)
-        print(f"[Success] Video ID {video_id} uploaded privately (schedule fallback).")
+    _verify_scheduled_video(youtube, video_id, publish_at)
+    print(f"[Success] Video ID {video_id} uploaded privately and its scheduled publish status verified.")
     return video_id
 
 def get_recent_video_performance(days=90, limit=50):
