@@ -87,8 +87,20 @@ def parse_json_response(raw_text):
 
 _GROQ_NEXT_REQUEST_AT = 0.0
 
+def _is_retryable_ai_error(exc):
+    message = str(exc).lower()
+    return any(marker in message for marker in (
+        "503", "unavailable", "high demand", "429", "rate limit",
+        "resource_exhausted", "temporarily", "timeout", "timed out",
+        "502", "500", "504", "connection"
+    ))
+
+
+_GROQ_NEXT_REQUEST_AT = 0.0
+
+
 def call_groq_json(prompt):
-    """Single, rate-limit-aware Groq JSON request with bounded 429 retries."""
+    """Generate strict JSON with compatibility, transient-error and empty-output recovery."""
     api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
         raise RuntimeError("GROQ_API_KEY is not configured; cannot use Groq fallback.")
@@ -98,86 +110,98 @@ def call_groq_json(prompt):
 
     global _GROQ_NEXT_REQUEST_AT
     model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
-    messages = [
-        {"role": "system", "content": "Return one valid JSON object only. No markdown or commentary."},
-        {"role": "user", "content": prompt},
-    ]
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    payload = {
-        "model": model,
-        "messages": messages,
-        "response_format": {"type": "json_object"},
-        "temperature": 0.2,
-        # 18 narrated segments plus visual briefs can exceed the previous 2,400-token cap.
-        "max_completion_tokens": 4096,
-    }
-
     errors = []
-    for attempt in range(3):
-        wait_for_slot = _GROQ_NEXT_REQUEST_AT - time.monotonic()
-        if wait_for_slot > 0:
-            print(f"[Groq Queue] Waiting {wait_for_slot:.1f}s before the next request.")
-            time.sleep(wait_for_slot)
-        try:
-            response = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers=headers, json=payload, timeout=120,
-            )
-            _GROQ_NEXT_REQUEST_AT = time.monotonic() + 2.0
-            # Some Groq model/API combinations reject JSON mode with HTTP 400.
-            # Retry once without response_format; parse_json_response still rejects
-            # malformed output, so this never accepts an unvalidated free-form reply.
-            if response.status_code == 400 and any(
-                marker in (response.text or "").lower()
-                for marker in (
-                    "response_format", "json_object", "json mode", "structured output",
-                    "json_validate_failed", "failed to validate json",
-                )
-            ):
-                print("[Groq Compatibility] JSON response_format rejected; retrying once with an explicit JSON-only prompt.")
-                fallback_payload = dict(payload)
-                fallback_payload.pop("response_format", None)
+    # Try JSON mode first, then ordinary completion with a stricter JSON-only instruction,
+    # then a compact retry. All responses are still parsed and structurally validated locally.
+    request_modes = (
+        ("json_mode", True, prompt),
+        ("plain_json", False, prompt + "\n\nIMPORTANT: Your previous response was not valid JSON. Return exactly one complete JSON object. Do not use markdown, fences, comments, or explanations. Do not omit required keys or array items."),
+        ("compact_plain_json", False, prompt + "\n\nOUTPUT RULE: Return one complete syntactically valid JSON object only. Keep every required field. No markdown or prose."),
+    )
+
+    for mode_name, use_json_mode, request_prompt in request_modes:
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": "Return one complete valid JSON object only. No markdown or commentary."},
+                {"role": "user", "content": request_prompt},
+            ],
+            "temperature": 0.1,
+            "max_completion_tokens": 8192,
+        }
+        if use_json_mode:
+            payload["response_format"] = {"type": "json_object"}
+
+        for attempt in range(3):
+            wait_for_slot = _GROQ_NEXT_REQUEST_AT - time.monotonic()
+            if wait_for_slot > 0:
+                print(f"[Groq Queue] Waiting {wait_for_slot:.1f}s before the next request.")
+                time.sleep(wait_for_slot)
+            try:
                 response = requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
-                    headers=headers, json=fallback_payload, timeout=120,
+                    headers=headers, json=payload, timeout=150,
                 )
                 _GROQ_NEXT_REQUEST_AT = time.monotonic() + 2.0
-            if response.status_code == 429:
-                body = response.text or ""
-                retry_after = response.headers.get("Retry-After", "")
-                match = re.search(r"try again in ([0-9.]+)s", body, re.I)
+                if response.status_code == 429:
+                    body = response.text or ""
+                    retry_after = response.headers.get("Retry-After", "")
+                    match = re.search(r"try again in ([0-9.]+)s", body, re.I)
+                    try:
+                        delay = float(retry_after) if retry_after else (float(match.group(1)) if match else 10.0)
+                    except (TypeError, ValueError):
+                        delay = 10.0
+                    delay = min(90.0, max(5.0, delay + 1.0))
+                    errors.append(f"{mode_name} HTTP 429; waiting {delay:.1f}s")
+                    if attempt < 2:
+                        print(f"[Groq Rate Limit] Retrying {mode_name} in {delay:.1f}s.")
+                        time.sleep(delay)
+                        continue
+                    break
+                if response.status_code in (500, 502, 503, 504):
+                    detail = (response.text or response.reason or "")[:500]
+                    errors.append(f"{mode_name} HTTP {response.status_code}: {detail}")
+                    if attempt < 2:
+                        delay = 5 * (2 ** attempt)
+                        print(f"[Groq Retry] {mode_name} server error; retrying in {delay}s.")
+                        time.sleep(delay)
+                        continue
+                    break
+                if not response.ok:
+                    detail = (response.text or response.reason or "No error body")[:1000]
+                    errors.append(f"{mode_name} HTTP {response.status_code}: {detail}")
+                    # JSON-mode incompatibility proceeds to the plain JSON request mode.
+                    break
+
+                result = response.json()
+                choices = result.get("choices") or []
+                content = (choices[0].get("message") or {}).get("content") if choices else None
+                if isinstance(content, list):
+                    content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
                 try:
-                    delay = float(retry_after) if retry_after else (float(match.group(1)) if match else 8.0)
-                except (TypeError, ValueError):
-                    delay = 8.0
-                delay = min(90.0, max(4.0, delay + 1.0))
-                errors.append(f"HTTP 429; waiting {delay:.1f}s")
-                if attempt < 2:
-                    print(f"[Groq Rate Limit] TPM limit reached; one request will retry in {delay:.1f}s.")
-                    time.sleep(delay)
+                    parsed = parse_json_response(content)
+                    if not isinstance(parsed, dict):
+                        raise ValueError("Groq JSON response must be an object.")
+                    print(f"[AI Fallback] Groq model {model} returned valid JSON via {mode_name}.")
+                    return parsed
+                except Exception as parse_error:
+                    errors.append(f"{mode_name} response parse/validation: {type(parse_error).__name__}: {parse_error}")
+                    print(f"[Groq JSON Recovery] {mode_name} returned invalid/empty JSON; trying recovery path.")
+                    break
+            except Exception as exc:
+                errors.append(f"{mode_name} attempt {attempt + 1}/3: {type(exc).__name__}: {exc}")
+                print(f"[AI Fallback] Groq {mode_name} attempt {attempt + 1}/3 failed: {errors[-1]}")
+                if attempt < 2 and _is_retryable_ai_error(exc):
+                    time.sleep(5 * (2 ** attempt))
                     continue
-            if not response.ok:
-                detail = (response.text or response.reason or "No error body")[:1200]
-                raise RuntimeError(f"Groq HTTP {response.status_code}: {detail}")
-            result = response.json()
-            choices = result.get("choices") or []
-            content = (choices[0].get("message") or {}).get("content") if choices else None
-            if isinstance(content, list):
-                content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-            parsed = parse_json_response(content)
-            if not isinstance(parsed, dict):
-                raise ValueError("Groq JSON response must be an object.")
-            print(f"[AI Fallback] Groq model {model} returned valid JSON.")
-            return parsed
-        except Exception as exc:
-            errors.append(f"{type(exc).__name__}: {exc}")
-            print(f"[AI Fallback] Groq attempt {attempt + 1}/3 failed: {errors[-1]}")
-            if attempt < 2 and "HTTP 429" not in str(exc):
                 break
-    raise RuntimeError("Groq JSON generation failed. " + " | ".join(errors))
+
+    raise RuntimeError("Groq JSON generation failed after JSON-mode and plain-JSON recovery. " + " | ".join(errors[-8:]))
 
 
-def call_gemini_json_with_retry(prompt, max_retries=3):
+def call_gemini_json_with_retry(prompt, max_retries=4):
+    """Retry temporary Gemini overloads with backoff, then fail over to Groq."""
     if not GEMINI_API_KEY or client is None:
         print("[Gemini] No Gemini API key configured; skipping directly to the Groq free-tier fallback.")
         return call_groq_json(prompt)
@@ -188,22 +212,36 @@ def call_gemini_json_with_retry(prompt, max_retries=3):
             res = client.models.generate_content(
                 model=GEMINI_MODEL,
                 contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.2,
+                ),
             )
-            return parse_json_response(res.text)
-        except Exception as e:
-            last_error = e
-            if attempt + 1 < max_retries:
-                wait_sec = 10 * (2 ** attempt)
+            parsed = parse_json_response(res.text)
+            if not isinstance(parsed, dict):
+                raise ValueError("Gemini JSON response must be an object.")
+            return parsed
+        except Exception as exc:
+            last_error = exc
+            if attempt + 1 < max_retries and _is_retryable_ai_error(exc):
+                wait_sec = min(60, 8 * (2 ** attempt))
                 print(
-                    f"[Gemini Retry {attempt + 1}/{max_retries}] {e}. "
+                    f"[Gemini Retry {attempt + 1}/{max_retries}] Temporary provider failure: {exc}. "
                     f"Retrying in {wait_sec}s..."
                 )
                 time.sleep(wait_sec)
-            else:
-                print(f"[Gemini] Failed after {max_retries} attempts: {e}")
+                continue
+            if attempt + 1 < max_retries:
+                wait_sec = min(20, 4 * (attempt + 1))
+                print(
+                    f"[Gemini Retry {attempt + 1}/{max_retries}] Invalid/failed response: {exc}. "
+                    f"Retrying in {wait_sec}s..."
+                )
+                time.sleep(wait_sec)
+                continue
+            print(f"[Gemini] Failed after {max_retries} attempts: {exc}")
 
-    print("[AI Fallback] Switching from Gemini to Groq for JSON text generation.")
+    print("[AI Fallback] Switching from Gemini to Groq JSON recovery.")
     try:
         return call_groq_json(prompt)
     except Exception as fallback_error:
@@ -211,7 +249,6 @@ def call_gemini_json_with_retry(prompt, max_retries=3):
             "Both Gemini and Groq text generation failed. "
             f"Gemini error: {last_error}; Groq error: {fallback_error}"
         ) from fallback_error
-
 
 def generate_movie_blueprint(used_topics, learning_brief):
     prompt = f"""
