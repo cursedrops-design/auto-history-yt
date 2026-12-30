@@ -30,6 +30,10 @@ def main():
     ]
     with tempfile.TemporaryDirectory(prefix="history-smoke-") as temp_dir:
         temp = Path(temp_dir)
+        # Isolate the persistent cross-run registry so CI proves fresh local
+        # fallback rendering without inheriting production history from main.
+        registry_path = temp / "used_commons_visuals.json"
+        visual_engine._commons_used_assets_path = lambda _video_path: str(registry_path)
         # Missing coordinates must skip map rendering cleanly; the chapter's
         # following visual path is then supplied by the bundled fallback pack.
         missing_map = visual_engine.render_map_animation([], 2.5, str(temp / "missing_map.mp4"))
