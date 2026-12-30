@@ -569,35 +569,40 @@ def _validate_blueprint(blueprint):
 async def main():
     os.makedirs(WORK_DIR, exist_ok=True)
     checkpoint = _load_pipeline_checkpoint()
-    run_attempt = int(os.environ.get("GITHUB_RUN_ATTEMPT", "1") or 1)
-
-    # A rerun/recovery of the same completed run must never create a duplicate.
-    recovery_source_id = os.environ.get("RECOVERY_SOURCE_RUN_ID", "0")
+    current_run_id = str(os.environ.get("GITHUB_RUN_ID", "local-run"))
+    recovery_source_id = str(os.environ.get("RECOVERY_SOURCE_RUN_ID", "0") or "0")
     checkpoint_run_id = str(checkpoint.get("run_marker") or "")
-    same_completed_run = (
-        checkpoint.get("state") == "complete"
-        and (
-            run_attempt > 1
-            or (recovery_source_id not in {"", "0"} and checkpoint_run_id == recovery_source_id)
+    checkpoint_state = str(checkpoint.get("state") or "")
+
+    # A requested recovery must restore the exact source run's checkpoint.
+    # Never silently start a new documentary when the requested cache is absent
+    # or belongs to another run.
+    if recovery_source_id not in {"", "0"}:
+        if not checkpoint_run_id or checkpoint_run_id != recovery_source_id:
+            raise RuntimeError(
+                "[Recovery] Refusing to continue: the restored checkpoint is missing "
+                "or does not belong to requested source run "
+                f"{recovery_source_id!r} (found {checkpoint_run_id or 'none'!r})."
+            )
+    elif checkpoint_run_id and checkpoint_run_id != current_run_id:
+        raise RuntimeError(
+            "[Checkpoint] Refusing to load a checkpoint from a different workflow run: "
+            f"expected {current_run_id!r}, found {checkpoint_run_id!r}."
         )
-    )
-    if same_completed_run:
+
+    # Completed uploads are terminal. A rerun/recovery must never upload twice.
+    if checkpoint_state == "complete":
+        if not checkpoint.get("video_id"):
+            raise RuntimeError("[Recovery] Completed checkpoint has no verified YouTube video ID.")
         print(
-            f"[Recovery] This workflow attempt already has confirmed YouTube video "
+            f"[Recovery] Run {checkpoint_run_id} already has confirmed YouTube video "
             f"{checkpoint.get('video_id')}; skipping duplicate generation/upload."
         )
         return
 
-    # A new daily/manual run starts fresh after the previous run completed.
-    if checkpoint.get("state") == "complete":
-        import shutil
-        shutil.rmtree(WORK_DIR, ignore_errors=True)
-        os.makedirs(WORK_DIR, exist_ok=True)
-        if os.path.exists("final_documentary_movie.mp4"):
-            os.remove("final_documentary_movie.mp4")
-        checkpoint = {}
-
-    run_marker = checkpoint.get("run_marker") or os.environ.get("GITHUB_RUN_ID", "local-run")
+    run_marker = checkpoint_run_id or (
+        recovery_source_id if recovery_source_id not in {"", "0"} else current_run_id
+    )
     used_topics = load_used_topics()
     learning_history = load_learning_history()
     performance = get_recent_video_performance()
