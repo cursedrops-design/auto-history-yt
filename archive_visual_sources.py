@@ -199,7 +199,8 @@ def _wikimedia(queries, query_tokens):
                 license_name = str((meta.get("LicenseShortName") or {}).get("value") or "")
                 usage = str((meta.get("UsageTerms") or {}).get("value") or "")
                 rights = f"{license_name} {usage}"
-                if not _public_domain(rights) and license_name.lower() not in {"cc0", "public domain mark"}:
+                license_key = license_name.lower()
+                if not _public_domain(rights) and not license_key.startswith("cc0"):
                     continue
                 mime = str(info.get("mime") or "").lower()
                 if mime not in {"image/jpeg", "image/png", "image/webp"}:
