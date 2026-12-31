@@ -306,7 +306,9 @@ def _validate_documentary_script(data):
         raise ValueError(f"Expected {TOTAL_BLOCKS} script blocks, received {len(data['blocks'])}.")
     total_segments = 0
     for block_index, block in enumerate(data["blocks"], start=1):
-        segments = block.get("segments") if isinstance(block, dict) else None
+        if not isinstance(block, dict) or int(block.get("block_num", 0)) != block_index:
+            raise ValueError(f"Documentary narration batch sequence is invalid at batch {block_index}.")
+        segments = block.get("segments")
         if not isinstance(segments, list) or len(segments) != 3:
             raise ValueError(f"Block {block_index} must contain exactly 3 visual segments.")
         for segment_index, segment in enumerate(segments, start=1):
