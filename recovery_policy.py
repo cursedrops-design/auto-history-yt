@@ -1,8 +1,8 @@
 """Bounded retry policy for continuous documentary production."""
 
 MAX_DOCUMENTARY_ATTEMPTS = 5
-MAX_VISUAL_RETRY_DELAY_SECONDS = 45
-MAX_OTHER_RETRY_DELAY_SECONDS = 30
+MAX_VISUAL_RETRY_DELAY_SECONDS = 5
+MAX_OTHER_RETRY_DELAY_SECONDS = 5
 
 
 def is_transient_visual_failure(error):
@@ -39,5 +39,5 @@ def documentary_retry_delay(attempt, visual_failure=False):
     except (TypeError, ValueError, OverflowError):
         attempt = 1
     if visual_failure:
-        return min(MAX_VISUAL_RETRY_DELAY_SECONDS, 10 * (2 ** (attempt - 1)))
-    return min(MAX_OTHER_RETRY_DELAY_SECONDS, 8 * (2 ** (attempt - 1)))
+        return min(MAX_VISUAL_RETRY_DELAY_SECONDS, 5)
+    return min(MAX_OTHER_RETRY_DELAY_SECONDS, 5)
