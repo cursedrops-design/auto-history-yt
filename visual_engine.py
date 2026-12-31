@@ -764,10 +764,6 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
     if _AI_HORDE_DISABLED_FOR_RUN:
         print("[AI Horde] Run-level circuit breaker is open after repeated HTTP 400 responses; skipping provider.")
         return None
-    global _AI_HORDE_CONSECUTIVE_400S, _AI_HORDE_DISABLED_FOR_RUN
-    if _AI_HORDE_DISABLED_FOR_RUN:
-        print("[AI Horde] Run-level circuit breaker is open; skipping provider for this segment.")
-        return None
     api_root = "https://aihorde.net/api/v2"
     headers = {
         "apikey": os.environ.get("AI_HORDE_API_KEY", "0000000000"),
