@@ -16,15 +16,15 @@ def voice_cache_signature(narration, emotion):
     })
 
 
-def segment_cache_signature(segment, topic, chapter_title):
+def segment_cache_signature(segment, topic, documentary_title):
     return _signature({
         "topic": str(topic or ""),
-        "chapter_title": str(chapter_title or ""),
+        "documentary_title": str(documentary_title or ""),
         "narration": " ".join(str((segment or {}).get("narration") or "").split()),
         "emotion": str((segment or {}).get("emotion") or "solemn"),
         "visual_type": str((segment or {}).get("visual_type") or "VFX_SCENE"),
         "visual_query": str((segment or {}).get("visual_query") or ""),
-        "render_profile_version": 2,
+        "render_profile_version": 3,
     })
 
 
