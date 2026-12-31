@@ -18,6 +18,7 @@ from visual_engine import (
 from youtube_manager import upload_and_schedule_movie
 from learning_engine import load_learning_history, build_learning_brief
 from media_paths import resolve_audio_path
+from final_quality_gate import validate_final_documentary
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -932,6 +933,8 @@ async def main():
 
     if not is_valid_video(final_movie):
         raise RuntimeError("Final documentary failed media validation after assembly.")
+    # Do not upload a short/partial movie or a silent MP4 as a completed 3-hour documentary.
+    validate_final_documentary(final_movie)
 
     checkpoint["state"] = "assembled"
     checkpoint["chapter_timestamps"] = chapter_timestamps
