@@ -147,7 +147,7 @@ class ArchiveVisualRecoveryTests(unittest.TestCase):
         from recovery_policy import is_transient_visual_failure
         try:
             try:
-                raise ValueError("archive timed out")
+                raise ValueError("archive visual timed out")
             except ValueError as inner:
                 raise RuntimeError("chapter build failed") from inner
         except RuntimeError as error:
