@@ -688,7 +688,11 @@ def is_valid_image(img_path):
     return np.mean(img) > 15.0 and np.std(img) > 10.0
 
 
+_LAST_FALLBACK_ASSET_NAME = ""
+
+
 def _render_local_fallback_asset(prompt, out_mp4, recent_visuals=None, exclude_filenames=None):
+    global _LAST_FALLBACK_ASSET_NAME
     """Render a bundled, clearly illustrative historical plate when every online source is unavailable."""
     import shutil
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "historical_fallback")
@@ -719,6 +723,7 @@ def _render_local_fallback_asset(prompt, out_mp4, recent_visuals=None, exclude_f
         return None
     if selected != preferred:
         print(f"[Visual Fallback] Controlled non-adjacent reuse selected alternate illustration: {selected}.")
+    _LAST_FALLBACK_ASSET_NAME = selected
     source = os.path.join(root, selected)
     if not os.path.isfile(source):
         print(f"[Visual Fallback] Bundled asset is missing: {selected}.")
@@ -1187,24 +1192,57 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 archive_asset = None
     
     if not os.path.isfile(img_path):
-        # Never substitute an asset used by an earlier scene or documentary.
-        fallback_path = _render_local_fallback_asset(prompt, out_mp4)
-        if not fallback_path:
-            print("[Visual Fallback] No fresh subject-matched visual is available; refusing reused or unrelated media.")
-            return None
-        with open(fallback_path, "rb") as fallback_file:
-            fallback_content = fallback_file.read()
-        fallback_digest = hashlib.sha256(fallback_content).hexdigest()
-        if _is_near_duplicate_image(fallback_content, used_assets):
-            print("[Visual Quality Gate] Bundled fallback is an exact or perceptual duplicate; refusing reuse.")
+        # Live sources exhausted: use the bundled historical plates as a bounded,
+        # non-adjacent fallback rotation. Exact/near repeats against the immediately
+        # preceding scene remain blocked; older fallback plates may be reused.
+        excluded_fallbacks = set()
+        fallback_path = None
+        fallback_content = None
+        for fallback_attempt in range(5):
+            candidate_path = _render_local_fallback_asset(
+                prompt,
+                out_mp4,
+                recent_visuals=used_assets.get("recent_visuals", []),
+                exclude_filenames=excluded_fallbacks,
+            )
+            if not candidate_path:
+                break
             try:
-                os.remove(fallback_path)
-            except OSError:
-                pass
+                with open(candidate_path, "rb") as fallback_file:
+                    candidate_content = fallback_file.read()
+            except OSError as fallback_error:
+                print(f"[Visual Fallback] Could not read bundled illustration: {type(fallback_error).__name__}.")
+                candidate_content = b""
+            if len(candidate_content) < 12000 or not is_valid_image(candidate_path):
+                excluded_fallbacks.add(_LAST_FALLBACK_ASSET_NAME)
+                try:
+                    os.remove(candidate_path)
+                except OSError:
+                    pass
+                continue
+            if _is_adjacent_duplicate_image(candidate_content, used_assets):
+                print("[Visual Quality Gate] Adjacent duplicate bundled fallback rejected; rotating to another plate.")
+                excluded_fallbacks.add(_LAST_FALLBACK_ASSET_NAME)
+                try:
+                    os.remove(candidate_path)
+                except OSError:
+                    pass
+                continue
+            fallback_path = candidate_path
+            fallback_content = candidate_content
+            break
+
+        if not fallback_path or not fallback_content:
+            print("[Visual Fallback] No valid non-adjacent bundled illustration is available.")
             return None
+        fallback_digest = hashlib.sha256(fallback_content).hexdigest()
         _remember_commons_asset(
-            out_mp4, f"bundled:{os.path.basename(fallback_path)}:{fallback_digest}",
+            out_mp4, f"bundled:{_LAST_FALLBACK_ASSET_NAME}:{fallback_digest}",
             fallback_content, source="Bundled historical illustration",
+        )
+        print(
+            f"[Visual Fallback] Controlled fallback reuse accepted: "
+            f"{_LAST_FALLBACK_ASSET_NAME} (not adjacent to the preceding scene)."
         )
         img_path = fallback_path
         source_kind = "bundled_fallback"
