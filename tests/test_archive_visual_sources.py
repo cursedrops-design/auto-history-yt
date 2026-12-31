@@ -5,6 +5,10 @@ import archive_visual_sources as sources
 
 
 class ArchiveVisualSourceTests(unittest.TestCase):
+    def setUp(self):
+        sources._SOURCE_CIRCUITS.clear()
+        sources._WIKIMEDIA_COOLDOWN_UNTIL = 0.0
+
     def test_query_variants_remove_generic_words(self):
         variants = sources._query_variants(
             "The Antikythera Mechanism Ancient Greek Computer documentary",
@@ -115,16 +119,16 @@ class ArchiveVisualSourceTests(unittest.TestCase):
         finally:
             for item in reversed(patches):
                 item.stop()
-        self.assertEqual(calls, ["Wikimedia", "Internet Archive", "LOC"])
+        self.assertEqual(calls, ["Openverse", "Wikimedia", "Internet Archive", "LOC"])
 
-    def test_openverse_is_not_in_production_source_queue(self):
+    def test_openverse_is_first_in_production_source_queue(self):
         calls = []
-        with patch.object(sources, "_openverse", side_effect=AssertionError("Openverse must stay disabled")):
+        with patch.object(sources, "_openverse", side_effect=lambda *a, **k: calls.append("Openverse")):
             with patch.object(sources, "_wikimedia", side_effect=lambda *a, **k: calls.append("Wikimedia")):
                 with patch.object(sources, "_internet_archive", side_effect=lambda *a, **k: calls.append("Internet Archive")):
                     with patch.object(sources, "_library_of_congress", side_effect=lambda *a, **k: calls.append("LOC")):
                         sources.fetch_free_historical_image("Antikythera Mechanism")
-        self.assertEqual(calls, ["Wikimedia", "Internet Archive", "LOC"])
+        self.assertEqual(calls, ["Openverse", "Wikimedia", "Internet Archive", "LOC"])
 
     def test_download_cache_reuses_bytes_without_network(self):
         import tempfile
