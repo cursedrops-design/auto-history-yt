@@ -243,9 +243,14 @@ def main():
         for index, (prompt, label) in enumerate(scenes, start=1):
             visual = temp / f"visual_{index}.mp4"
             muxed = temp / f"segment_{index}.mp4"
-            rendered = visual_engine.generate_25d_parallax_vfx(prompt, 2.5, str(visual))
+            if index == len(scenes):
+                rendered = visual_engine.render_illustrated_2d_animation(prompt, 2.5, str(visual))
+                renderer_label = "offline illustrated 2D fallback"
+            else:
+                rendered = visual_engine.generate_25d_parallax_vfx(prompt, 2.5, str(visual))
+                renderer_label = "historical still with camera movement"
             if not rendered or not visual_engine.is_valid_video(rendered):
-                raise SystemExit(f"Production visual renderer failed local fallback scene: {label}")
+                raise SystemExit(f"Production {renderer_label} failed local fallback scene: {label}")
             run([
                 FFMPEG, "-y", "-i", str(visual),
                 "-f", "lavfi", "-i", f"sine=frequency={390 + index * 70}:sample_rate=44100",
@@ -253,6 +258,7 @@ def main():
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-shortest", str(muxed),
             ])
             segments.append(muxed)
+            print(f"[Smoke Visual] {label}: {renderer_label} passed.")
         concat = temp / "concat.txt"
         concat.write_text("".join(f"file '{p.as_posix()}'\n" for p in segments), encoding="utf-8")
         if OUTPUT.exists():
