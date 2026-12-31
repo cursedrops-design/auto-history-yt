@@ -25,6 +25,7 @@ client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 TOTAL_CHAPTERS = 24  # Single continuous 2.5-to-3-hour movie run
 WORK_DIR = "build_cache"
+VERIFIED_MAPS_PATH = "verified_historical_maps.json"
 os.makedirs(WORK_DIR, exist_ok=True)
 
 
@@ -44,6 +45,24 @@ def save_used_topic(topic):
         used.append(topic)
     with open("used_topics.json", "w", encoding="utf-8") as f:
         json.dump({"used_topics": used}, f, indent=2)
+
+
+def _verified_route_points(topic, chapter_info):
+    """Return only pre-reviewed offline coordinates for an explicitly matched event."""
+    try:
+        with open(VERIFIED_MAPS_PATH, "r", encoding="utf-8") as handle:
+            maps = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    haystack = (str(topic) + " " + str(chapter_info.get("chapter_title", "")) + " " + str(chapter_info.get("summary_focus", ""))).lower()
+    for entry in maps.get("maps", []):
+        aliases = [str(x).lower() for x in entry.get("match_terms", [])]
+        if aliases and any(term in haystack for term in aliases):
+            points = entry.get("points", [])
+            if len(points) >= 2 and all(isinstance(p, dict) and isinstance(p.get("lat"), (int, float)) and isinstance(p.get("lon"), (int, float)) for p in points):
+                print(f"[Verified Map] Using curated coordinates for {entry.get('event', 'historical event')}.")
+                return points
+    return []
 
 
 def parse_json_response(raw_text):
@@ -587,7 +606,9 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
 
             visual_attempts = []
             if vtype == "MAP":
-                visual_attempts.append(("verified route map", lambda: render_map_animation(seg.get("route_points", []), dur, raw_vid)))
+                # Model-supplied coordinates are not trusted. Use only reviewed static routes.
+                verified_points = _verified_route_points(topic, chapter_info)
+                visual_attempts.append(("verified route map", lambda: render_map_animation(verified_points, dur, raw_vid)))
                 # If a route is absent or invalid, fall back to a subject-matched historical image.
                 visual_attempts.append(("static historical image hold (no pan/zoom)", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
             elif vtype == "BROLL":
