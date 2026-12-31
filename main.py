@@ -750,9 +750,11 @@ async def main():
     if recovery_source_id in {"", "0"} and checkpoint_run_id and checkpoint_run_id != current_run_id:
         raise RuntimeError(f"[Checkpoint] Refusing checkpoint from another workflow run: {checkpoint_run_id!r}.")
     if checkpoint_state == "complete":
+        if checkpoint.get("pipeline_version") != 2:
+            raise RuntimeError("[Recovery] Completed checkpoint was created by the legacy segmented pipeline; it cannot verify this continuous documentary build.")
         if not checkpoint.get("video_id"):
             raise RuntimeError("[Recovery] Completed checkpoint has no verified YouTube video ID.")
-        print(f"[Recovery] YouTube video {checkpoint['video_id']} already verified; skipping duplicate upload.")
+        print(f"[Recovery] Continuous documentary upload {checkpoint['video_id']} already verified; skipping duplicate upload.")
         return
 
     run_marker = checkpoint_run_id or (recovery_source_id if recovery_source_id not in {"", "0"} else current_run_id)
@@ -761,11 +763,13 @@ async def main():
     print("[Learning] Previous-video performance analysis prepared.")
     blueprint = checkpoint.get("blueprint")
     if blueprint:
+        if checkpoint.get("pipeline_version") != 2:
+            raise RuntimeError("[Recovery] Saved checkpoint belongs to the legacy segmented architecture; start a fresh continuous-documentary run instead of mixing caches.")
         blueprint = _validate_blueprint(blueprint)
         print(f"[Checkpoint] Resuming continuous documentary: {blueprint['topic']}")
     else:
         blueprint = _validate_blueprint(generate_movie_blueprint(load_used_topics(), learning_brief))
-        checkpoint = {"state":"building","checkpoint_saved":True,"run_succeeded":False,"run_marker":run_marker,"blueprint":blueprint}
+        checkpoint = {"pipeline_version":2,"state":"building","checkpoint_saved":True,"run_succeeded":False,"run_marker":run_marker,"blueprint":blueprint}
         _save_pipeline_checkpoint(checkpoint)
         print("[Checkpoint] Saved continuous documentary blueprint.")
 
