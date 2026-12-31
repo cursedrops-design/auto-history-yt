@@ -240,7 +240,7 @@ jobs:
           import os
           from pathlib import Path
           checkpoint = json.loads(Path("build_cache/checkpoint.json").read_text(encoding="utf-8"))
-          if checkpoint.get("pipeline_version") != 2:
+          if checkpoint.get("pipeline_version") != 3:
               raise SystemExit("Checkpoint is not from the continuous documentary pipeline.")
           blueprint = checkpoint.get("blueprint") or {}
           if not isinstance(blueprint.get("documentary"), dict) or "chapters" in blueprint:
