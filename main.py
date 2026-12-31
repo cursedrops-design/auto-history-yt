@@ -185,7 +185,7 @@ def call_groq_json(prompt):
                         delay = float(retry_after) if retry_after else (float(match.group(1)) if match else 10.0)
                     except (TypeError, ValueError):
                         delay = 10.0
-                    delay = min(90.0, max(5.0, delay + 1.0))
+                    delay = 5.0  # Keep Groq rate-limit retries short; do not wait up to 90 seconds.
                     errors.append(f"{mode_name} HTTP 429; waiting {delay:.1f}s")
                     if attempt < 2:
                         print(f"[Groq Rate Limit] Retrying {mode_name} in {delay:.1f}s.")
