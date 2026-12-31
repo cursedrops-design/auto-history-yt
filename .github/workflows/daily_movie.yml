@@ -207,14 +207,15 @@ jobs:
           path: build_cache/used_commons_visuals.json
           key: documentary-used-visual-registry-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Persist Global Visual Fingerprints
+      - name: Confirm Global Visual Registry Cache
         if: always()
         shell: bash
         run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-          git add -f build_cache/used_commons_visuals.json
-          git diff --cached --quiet || (git commit -m "Persist documentary visual reuse fingerprints" && git push)
+          if [ -s build_cache/used_commons_visuals.json ]; then
+            echo "[Visual Registry] Fingerprints are persisted in the run-scoped Actions cache saved above."
+          else
+            echo "[Visual Registry] No fingerprint registry was produced in this run."
+          fi
 
       - name: Save Documentary Checkpoints
         if: always()
