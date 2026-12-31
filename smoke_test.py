@@ -1,4 +1,4 @@
-"""One-chapter visual/audio smoke test through the production visual renderer."""
+"""Continuous-documentary visual/audio smoke test through the production visual renderer."""
 import json
 import os
 import subprocess
@@ -233,7 +233,7 @@ def main():
         # fallback rendering without inheriting production history from main.
         registry_path = temp / "used_commons_visuals.json"
         visual_engine._commons_used_assets_path = lambda _video_path: str(registry_path)
-        # Missing coordinates must skip map rendering cleanly; the chapter's
+        # Missing coordinates must skip map rendering cleanly; the documentary's
         # following visual path is then supplied by the bundled fallback pack.
         missing_map = visual_engine.render_map_animation([], 2.5, str(temp / "missing_map.mp4"))
         if missing_map is not None:
@@ -272,11 +272,11 @@ def main():
         raise SystemExit(f"Smoke test failed: invalid decoded video proof ({width}x{height}, {frames} frames).")
     size = OUTPUT.stat().st_size
     summary = (
-        "## One-chapter production-renderer smoke test\n"
+        "## Continuous-documentary production-renderer smoke test\n"
         f"- Result: PASS\n- Output: output.mp4\n- Size: {size:,} bytes\n"
         f"- Video: {width}x{height} at {fps:.2f} fps\n"
         f"- Decoded frame count: **{frames:,}**\n"
-        "- Scope: three chapter visual segments rendered through visual_engine's bundled offline fallback, "
+        "- Scope: three continuous-documentary visual segments rendered through visual_engine's bundled offline fallback, "
         "audio-muxed and concatenated. AI-provider/TTS/YouTube OAuth are not exercised by this CI smoke.\n"
     )
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
