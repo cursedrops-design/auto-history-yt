@@ -34,6 +34,12 @@ class GroqRateLimitFailoverTests(unittest.TestCase):
         self.assertIn("model_not_found", source)
         self.assertIn("if model_unavailable:", source)
 
+    def test_all_models_rate_limited_opens_run_level_circuit(self):
+        source = ast.get_source_segment(SOURCE, FUNCTION)
+        self.assertIn("_GROQ_RATE_LIMITED_FOR_RUN", SOURCE)
+        self.assertIn("_GROQ_RATE_LIMITED_FOR_RUN = True", source)
+        self.assertIn("All eligible configured models are rate-limited", source)
+
     def test_rate_limit_failure_is_reported_explicitly(self):
         source = ast.get_source_segment(SOURCE, FUNCTION)
         self.assertIn("Groq rate-limited every attempted model", source)
