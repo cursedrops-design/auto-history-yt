@@ -313,7 +313,7 @@ def call_pollinations_json(prompt):
 def call_free_text_json(prompt):
     """Try Groq model rotation, then the independent Pollinations text API."""
     try:
-        return call_free_text_json(prompt)
+        return call_groq_json(prompt)
     except Exception as groq_error:
         print(f"[AI Fallback] Groq unavailable; switching to Pollinations: {groq_error}")
     try:
