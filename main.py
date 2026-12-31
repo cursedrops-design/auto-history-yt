@@ -275,7 +275,7 @@ def call_pollinations_json(prompt):
         "model": model,
         "messages": [
             {"role": "system", "content": "Return one complete valid JSON object only. No markdown or commentary."},
-            {"role": "user", "content": prompt + "\\n\\nReturn exactly one complete valid JSON object. No markdown or explanation."},
+            {"role": "user", "content": prompt + "\n\nReturn exactly one complete valid JSON object. No markdown or explanation."},
         ],
         "temperature": 0.1,
         "max_completion_tokens": 8192,
