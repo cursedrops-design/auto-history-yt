@@ -450,7 +450,7 @@ def _validate_documentary_block(data, expected_block_num):
 
 
 def generate_documentary_script(topic, documentary_info, prev_hook, learning_brief):
-    """Generate and checkpoint 144 sequential narration batches for one continuous film."""
+    """Generate and checkpoint the dynamically sized narration batches for one continuous film."""
     lessons = (learning_brief or "")[:2500]
     progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
     blocks = []
