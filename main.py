@@ -170,7 +170,7 @@ def call_groq_json(prompt):
             wait_for_slot = _GROQ_NEXT_REQUEST_AT - time.monotonic()
             if wait_for_slot > 0:
                 print(f"[Groq Queue] Waiting {wait_for_slot:.1f}s before the next request.")
-                time.sleep(wait_for_slot)
+                time.sleep(min(5.0, wait_for_slot))
             try:
                 response = requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
