@@ -44,7 +44,7 @@ def commons_get(url, **kwargs):
     for attempt in range(3):
         wait = _COMMONS_NEXT_REQUEST_AT - time.monotonic()
         if wait > 0:
-            time.sleep(wait)
+            time.sleep(min(5.0, wait))
         response = requests.get(url, **kwargs)
         _COMMONS_NEXT_REQUEST_AT = time.monotonic() + 1.5
         if response.status_code not in (429, 500, 502, 503, 504):
@@ -55,11 +55,11 @@ def commons_get(url, **kwargs):
         except (TypeError, ValueError):
             delay = 3 * (2 ** attempt)
         if attempt < 2:
-            delay = min(6.0, max(2.0, delay))
+            delay = min(5.0, max(2.0, delay))
             print(f"[Visual] Wikimedia HTTP {response.status_code}; retrying after {delay:.1f}s (attempt {attempt + 1}/3).")
             time.sleep(delay)
             continue
-        _COMMONS_BLOCKED_UNTIL = time.monotonic() + min(90.0, max(30.0, delay))
+        _COMMONS_BLOCKED_UNTIL = time.monotonic() + min(5.0, max(3.0, delay))
         print(f"[Visual] Wikimedia HTTP {response.status_code}; circuit breaker opened for {int(_COMMONS_BLOCKED_UNTIL - time.monotonic())}s.")
         return response
     return response
@@ -1049,9 +1049,9 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 print("[AI Horde] HTTP 401 during model discovery; disabling this provider for the run. Free archive fallback continues.")
                 return None
             if getattr(model_response, "status_code", None) == 429:
-                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 5
                 _record_ai_horde_failure("model discovery HTTP 429")
-                print("[AI Horde] Model discovery rate-limited; 90s cooldown opened.")
+                print("[AI Horde] Model discovery rate-limited; 5s cooldown opened.")
             else:
                 _record_ai_horde_failure(f"model discovery HTTP {getattr(model_response, 'status_code', 'unknown')}")
             print("[AI Horde] Archive failover follows.")
@@ -1078,10 +1078,10 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
         return None
 
     try:
-        max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "90"))
+        max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "5"))
     except (TypeError, ValueError):
-        max_wait = 90
-    max_wait = min(120, max(30, max_wait))
+        max_wait = 5
+    max_wait = min(5, max(3, max_wait))
 
     for attempt in range(max(1, int(max_attempts))):
         seed = random.randint(1, 2_000_000_000)
@@ -1128,9 +1128,9 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 print("[AI Horde] Submit HTTP 401 (unauthorized key); disabling Horde immediately for this run. Continuing with free archive sources.")
                 return None
             if getattr(submitted, "status_code", None) == 429:
-                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 5
                 _record_ai_horde_failure("submit HTTP 429")
-                print("[AI Horde] Submit HTTP 429; opening a 90s provider cooldown without retrying.")
+                print("[AI Horde] Submit HTTP 429; opening a 5s provider cooldown without retrying.")
                 return None
 
             if submitted is not None and submitted.status_code == 400:
@@ -1199,7 +1199,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                         poll_429s += 1
                         if poll_429s >= 2:
                             _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
-                            print("[AI Horde] Repeated queue-check HTTP 429; opening a 90s cooldown.")
+                            print("[AI Horde] Repeated queue-check HTTP 429; opening a 5s cooldown.")
                             break
                     if check.status_code in (404, 429, 500, 502, 503, 504):
                         poll_errors += 1
@@ -1208,9 +1208,9 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                             break
                         retry_after = check.headers.get("Retry-After", "")
                         try:
-                            wait_seconds = min(12, max(3, int(float(retry_after)))) if retry_after else min(10, wait_seconds + 1)
+                            wait_seconds = min(5, max(3, int(float(retry_after)))) if retry_after else min(5, wait_seconds + 1)
                         except (TypeError, ValueError):
-                            wait_seconds = min(10, wait_seconds + 1)
+                            wait_seconds = min(5, wait_seconds + 1)
                         continue
                     print(f"[AI Horde] Queue check failed (HTTP {check.status_code}); abandoning this request.")
                     break
@@ -1242,7 +1242,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 if state.get("done"):
                     completed = True
                     break
-                wait_seconds = min(10, wait_seconds + 1)
+                wait_seconds = min(5, wait_seconds + 1)
 
             if not completed:
                 _record_ai_horde_failure("bounded worker queue wait exhausted")

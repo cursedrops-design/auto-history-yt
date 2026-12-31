@@ -21,10 +21,10 @@ DOWNLOAD_TIMEOUT = (6, 15)
 MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
 ARCHIVE_CACHE_DIR = os.path.join("build_cache", "archive_image_cache")
 _WIKIMEDIA_COOLDOWN_UNTIL = 0.0
-WIKIMEDIA_COOLDOWN_SECONDS = 90
+WIKIMEDIA_COOLDOWN_SECONDS = 5
 _SOURCE_CIRCUITS = {}
 _SOURCE_FAILURE_LIMIT = 2
-_SOURCE_COOLDOWN_SECONDS = 90
+_SOURCE_COOLDOWN_SECONDS = 5
 _SOURCE_REQUEST_ATTEMPTS = 2
 STOP_WORDS = {
     "the", "and", "for", "from", "with", "into", "over", "under", "this",
@@ -142,7 +142,7 @@ def _get_with_backoff(url, **kwargs):
                 delay = float(retry_after) if retry_after else min(8, 2 ** attempt * 2)
             except (TypeError, ValueError):
                 delay = min(8, 2 ** attempt * 2)
-            delay = min(8, max(1, delay))
+            delay = min(5, max(1, delay))
             print(f"[Archive Visual] {host} HTTP {status}; one bounded retry in {delay:.1f}s.")
             time.sleep(delay)
         except requests.Timeout as exc:
@@ -150,7 +150,7 @@ def _get_with_backoff(url, **kwargs):
             if attempt + 1 >= _SOURCE_REQUEST_ATTEMPTS:
                 print(f"[Archive Visual] {host} timed out; bounded retries exhausted.")
                 return None
-            delay = min(4, 2 ** attempt)
+            delay = min(3, 2 ** attempt)
             print(f"[Archive Visual] {host} timeout ({type(exc).__name__}); retrying once in {delay}s.")
             time.sleep(delay)
         except requests.RequestException as exc:

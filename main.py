@@ -170,7 +170,7 @@ def call_groq_json(prompt):
             wait_for_slot = _GROQ_NEXT_REQUEST_AT - time.monotonic()
             if wait_for_slot > 0:
                 print(f"[Groq Queue] Waiting {wait_for_slot:.1f}s before the next request.")
-                time.sleep(wait_for_slot)
+                time.sleep(min(5.0, wait_for_slot))
             try:
                 response = requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
@@ -185,7 +185,7 @@ def call_groq_json(prompt):
                         delay = float(retry_after) if retry_after else (float(match.group(1)) if match else 10.0)
                     except (TypeError, ValueError):
                         delay = 10.0
-                    delay = min(90.0, max(5.0, delay + 1.0))
+                    delay = 5.0  # Fast bounded retry; do not wait on long provider Retry-After values.
                     errors.append(f"{mode_name} HTTP 429; waiting {delay:.1f}s")
                     if attempt < 2:
                         print(f"[Groq Rate Limit] Retrying {mode_name} in {delay:.1f}s.")
@@ -196,7 +196,7 @@ def call_groq_json(prompt):
                     detail = (response.text or response.reason or "")[:500]
                     errors.append(f"{mode_name} HTTP {response.status_code}: {detail}")
                     if attempt < 2:
-                        delay = 5 * (2 ** attempt)
+                        delay = 5
                         print(f"[Groq Retry] {mode_name} server error; retrying in {delay}s.")
                         time.sleep(delay)
                         continue
@@ -226,7 +226,7 @@ def call_groq_json(prompt):
                 errors.append(f"{mode_name} attempt {attempt + 1}/3: {type(exc).__name__}: {exc}")
                 print(f"[AI Fallback] Groq {mode_name} attempt {attempt + 1}/3 failed: {errors[-1]}")
                 if attempt < 2 and _is_retryable_ai_error(exc):
-                    time.sleep(5 * (2 ** attempt))
+                    time.sleep(5)
                     continue
                 break
 
@@ -268,7 +268,7 @@ def call_gemini_json_with_retry(prompt, max_retries=4):
                 )
                 break
             if attempt + 1 < max_retries and _is_retryable_ai_error(exc):
-                wait_sec = min(60, 8 * (2 ** attempt))
+                wait_sec = 5
                 print(
                     f"[Gemini Retry {attempt + 1}/{max_retries}] Temporary provider failure: {exc}. "
                     f"Retrying in {wait_sec}s..."
@@ -276,7 +276,7 @@ def call_gemini_json_with_retry(prompt, max_retries=4):
                 time.sleep(wait_sec)
                 continue
             if attempt + 1 < max_retries:
-                wait_sec = min(20, 4 * (attempt + 1))
+                wait_sec = 5
                 print(
                     f"[Gemini Retry {attempt + 1}/{max_retries}] Invalid/failed response: {exc}. "
                     f"Retrying in {wait_sec}s..."
@@ -403,7 +403,7 @@ Original narration:
                 f"attempt {repair_attempt}/3 failed: {last_error}"
             )
             if repair_attempt < 3:
-                time.sleep(min(12, 3 * repair_attempt))
+                time.sleep(5)
         if last_error is not None:
             raise ValueError(
                 f"Block {block_num}, segment {segment_index} could not be repaired "
@@ -565,7 +565,7 @@ Exactly three complete segments. Every narration must contain 58–60 spoken wor
                 last_error = exc
                 print(f"[Documentary] Batch {block_num}/{TOTAL_BLOCKS} attempt {attempt}/3 failed: {type(exc).__name__}: {exc}")
                 if attempt < 3:
-                    time.sleep(min(12, 3 * attempt))
+                    time.sleep(5)
         if last_error is not None:
             raise RuntimeError(f"Documentary narration batch {block_num} failed after three attempts: {last_error}") from last_error
     result = _validate_documentary_script({"blocks": blocks})

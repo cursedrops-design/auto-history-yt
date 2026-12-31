@@ -106,9 +106,9 @@ class ArchiveVisualRecoveryTests(unittest.TestCase):
 
     def test_documentary_retry_backoff_is_strictly_bounded(self):
         from recovery_policy import documentary_retry_delay
-        self.assertEqual(documentary_retry_delay(1, visual_failure=True), 10)
-        self.assertEqual(documentary_retry_delay(50, visual_failure=True), 45)
-        self.assertEqual(documentary_retry_delay(50, visual_failure=False), 30)
+        self.assertEqual(documentary_retry_delay(1, visual_failure=True), 5)
+        self.assertEqual(documentary_retry_delay(50, visual_failure=True), 5)
+        self.assertEqual(documentary_retry_delay(50, visual_failure=False), 5)
 
     def test_visual_failure_classifier_walks_wrapped_exceptions(self):
         from recovery_policy import is_transient_visual_failure

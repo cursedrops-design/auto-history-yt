@@ -12,13 +12,13 @@ class DocumentaryRecoveryPolicyTests(unittest.TestCase):
         self.assertFalse(is_transient_visual_failure(RuntimeError("TTS unavailable")))
 
     def test_visual_retries_use_longer_bounded_backoff(self):
-        self.assertEqual([documentary_retry_delay(i, visual_failure=True) for i in range(1, 6)], [10, 20, 40, 45, 45])
+        self.assertEqual([documentary_retry_delay(i, visual_failure=True) for i in range(1, 6)], [5, 5, 5, 5, 5])
 
     def test_general_retries_keep_existing_backoff(self):
-        self.assertEqual([documentary_retry_delay(i) for i in range(1, 6)], [8, 16, 30, 30, 30])
+        self.assertEqual([documentary_retry_delay(i) for i in range(1, 6)], [5, 5, 5, 5, 5])
 
     def test_backoff_handles_nonpositive_attempts_safely(self):
-        self.assertEqual(documentary_retry_delay(0, visual_failure=True), 10)
+        self.assertEqual(documentary_retry_delay(0, visual_failure=True), 5)
 
 
 if __name__ == "__main__":
