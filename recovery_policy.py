@@ -1,6 +1,6 @@
-"""Bounded retry policy for documentary chapter failures."""
+"""Bounded retry policy for continuous documentary production."""
 
-MAX_CHAPTER_ATTEMPTS = 5
+MAX_DOCUMENTARY_ATTEMPTS = 5
 MAX_VISUAL_RETRY_DELAY_SECONDS = 45
 MAX_OTHER_RETRY_DELAY_SECONDS = 30
 
@@ -32,8 +32,8 @@ def is_transient_visual_failure(error):
     return False
 
 
-def chapter_retry_delay(attempt, visual_failure=False):
-    """Return a short, strictly bounded exponential delay for a 1-based retry."""
+def documentary_retry_delay(attempt, visual_failure=False):
+    """Return bounded exponential delay for a 1-based full-documentary retry."""
     try:
         attempt = max(1, min(10, int(attempt)))
     except (TypeError, ValueError, OverflowError):

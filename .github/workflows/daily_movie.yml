@@ -39,7 +39,7 @@ jobs:
         with:
           path: |
             build_cache
-            final_documentary_movie.mp4
+            continuous_documentary.mp4
             used_topics.json
           key: documentary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
@@ -173,9 +173,9 @@ jobs:
           if [ -s pipeline_attempt.log ]; then
             {
               echo "## Production engine diagnostics"
-              echo "```text"
+              echo '```text'
               tail -n 160 pipeline_attempt.log
-              echo "```"
+              echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Production engine log was not created." >> "$GITHUB_STEP_SUMMARY"
@@ -223,7 +223,7 @@ jobs:
         with:
           path: |
             build_cache
-            final_documentary_movie.mp4
+            continuous_documentary.mp4
             used_topics.json
           key: documentary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
 
@@ -240,6 +240,11 @@ jobs:
           import os
           from pathlib import Path
           checkpoint = json.loads(Path("build_cache/checkpoint.json").read_text(encoding="utf-8"))
+          if checkpoint.get("pipeline_version") != 2:
+              raise SystemExit("Checkpoint is not from the continuous documentary pipeline.")
+          blueprint = checkpoint.get("blueprint") or {}
+          if not isinstance(blueprint.get("documentary"), dict) or "chapters" in blueprint:
+              raise SystemExit("Checkpoint blueprint is not a single continuous documentary.")
           run_marker = str(checkpoint.get("run_marker") or "")
           if not run_marker:
               raise SystemExit("Checkpoint has no run_marker.")
@@ -248,7 +253,7 @@ jobs:
           succeeded = bool(checkpoint.get("run_succeeded"))
           print(f"[Checkpoint] checkpoint_saved=true state={checkpoint.get('state')} source_run={run_marker}")
           print(f"[Run Status] run_succeeded={str(succeeded).lower()}")
-          movie = Path("final_documentary_movie.mp4")
+          movie = Path("continuous_documentary.mp4")
           if movie.exists():
               if movie.stat().st_size == 0:
                   raise SystemExit("Final movie exists but is empty.")
@@ -272,7 +277,7 @@ jobs:
         with:
           name: documentary-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
-            final_documentary_movie.mp4
+            continuous_documentary.mp4
             build_cache/checkpoint.json
           if-no-files-found: error
           retention-days: 7

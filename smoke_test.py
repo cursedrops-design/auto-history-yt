@@ -1,4 +1,4 @@
-"""One-chapter visual/audio smoke test through the production visual renderer."""
+"""Continuous-documentary visual/audio smoke test through the production visual renderer."""
 import json
 import os
 import subprocess
@@ -138,13 +138,16 @@ def test_ai_horde_400_circuit_breaker():
         import io
         from contextlib import redirect_stdout
         output = io.StringIO()
-        with patch.object(visual_engine.requests, "get", return_value=ModelResponse()) as get:
-            with patch.object(visual_engine.requests, "post", return_value=BadRequest()) as post:
-                with redirect_stdout(output):
-                    for _ in range(3):
-                        visual_engine._generate_ai_horde_image("test scene", "unused.mp4", {}, max_attempts=1)
-                    # Fourth request must be short-circuited before model discovery or submit.
-                    visual_engine._generate_ai_horde_image("another scene", "unused.mp4", {}, max_attempts=1)
+        # The production renderer now skips Horde when no key is configured.
+        # Supply a fake key here so this unit test reaches the mocked HTTP 400 path.
+        with patch.dict(os.environ, {"AI_HORDE_API_KEY": "test-key"}):
+            with patch.object(visual_engine.requests, "get", return_value=ModelResponse()) as get:
+                with patch.object(visual_engine.requests, "post", return_value=BadRequest()) as post:
+                    with redirect_stdout(output):
+                        for _ in range(3):
+                            visual_engine._generate_ai_horde_image("test scene", "unused.mp4", {}, max_attempts=1)
+                        # Fourth request must be short-circuited before model discovery or submit.
+                        visual_engine._generate_ai_horde_image("another scene", "unused.mp4", {}, max_attempts=1)
         if post.call_count != 3 or get.call_count != 3:
             raise SystemExit(
                 f"AI Horde circuit breaker did not stop provider calls: GET={get.call_count}, POST={post.call_count}"
@@ -190,8 +193,11 @@ def test_ai_horde_queue_wait_and_result():
         captured.update(json or {})
         return FakeResponse({"id": "test-request"}, 202)
 
-    with patch.object(visual_engine.requests, "get", side_effect=responses), patch.object(visual_engine.requests, "post", side_effect=fake_submit), patch.object(visual_engine.time, "sleep", return_value=None), patch.object(visual_engine, "_is_near_duplicate_image", return_value=False):
-        result = visual_engine._generate_ai_horde_image("test historical scene", "unused.mp4", {})
+    # Use a fake credential so the test exercises the mocked provider lifecycle;
+    # production still skips Horde when no real key is configured.
+    with patch.dict(os.environ, {"AI_HORDE_API_KEY": "test-key"}):
+        with patch.object(visual_engine.requests, "get", side_effect=responses), patch.object(visual_engine.requests, "post", side_effect=fake_submit), patch.object(visual_engine.time, "sleep", return_value=None), patch.object(visual_engine, "_is_near_duplicate_image", return_value=False):
+            result = visual_engine._generate_ai_horde_image("test historical scene", "unused.mp4", {})
     if captured.get("slow_workers") is not True or captured.get("allow_downgrade") is not True:
         raise SystemExit("AI Horde anonymous request must allow slow workers and free-tier downgrade.")
     if "###" not in str(captured.get("prompt") or ""):
@@ -227,7 +233,7 @@ def main():
         # fallback rendering without inheriting production history from main.
         registry_path = temp / "used_commons_visuals.json"
         visual_engine._commons_used_assets_path = lambda _video_path: str(registry_path)
-        # Missing coordinates must skip map rendering cleanly; the chapter's
+        # Missing coordinates must skip map rendering cleanly; the documentary's
         # following visual path is then supplied by the bundled fallback pack.
         missing_map = visual_engine.render_map_animation([], 2.5, str(temp / "missing_map.mp4"))
         if missing_map is not None:
@@ -237,9 +243,14 @@ def main():
         for index, (prompt, label) in enumerate(scenes, start=1):
             visual = temp / f"visual_{index}.mp4"
             muxed = temp / f"segment_{index}.mp4"
-            rendered = visual_engine.generate_25d_parallax_vfx(prompt, 2.5, str(visual))
+            if index == len(scenes):
+                rendered = visual_engine.render_illustrated_2d_animation(prompt, 2.5, str(visual))
+                renderer_label = "offline illustrated 2D fallback"
+            else:
+                rendered = visual_engine.generate_25d_parallax_vfx(prompt, 2.5, str(visual))
+                renderer_label = "historical still with camera movement"
             if not rendered or not visual_engine.is_valid_video(rendered):
-                raise SystemExit(f"Production visual renderer failed local fallback scene: {label}")
+                raise SystemExit(f"Production {renderer_label} failed local fallback scene: {label}")
             run([
                 FFMPEG, "-y", "-i", str(visual),
                 "-f", "lavfi", "-i", f"sine=frequency={390 + index * 70}:sample_rate=44100",
@@ -247,6 +258,7 @@ def main():
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-shortest", str(muxed),
             ])
             segments.append(muxed)
+            print(f"[Smoke Visual] {label}: {renderer_label} passed.")
         concat = temp / "concat.txt"
         concat.write_text("".join(f"file '{p.as_posix()}'\n" for p in segments), encoding="utf-8")
         if OUTPUT.exists():
@@ -266,11 +278,11 @@ def main():
         raise SystemExit(f"Smoke test failed: invalid decoded video proof ({width}x{height}, {frames} frames).")
     size = OUTPUT.stat().st_size
     summary = (
-        "## One-chapter production-renderer smoke test\n"
+        "## Continuous-documentary production-renderer smoke test\n"
         f"- Result: PASS\n- Output: output.mp4\n- Size: {size:,} bytes\n"
         f"- Video: {width}x{height} at {fps:.2f} fps\n"
         f"- Decoded frame count: **{frames:,}**\n"
-        "- Scope: three chapter visual segments rendered through visual_engine's bundled offline fallback, "
+        "- Scope: three continuous-documentary visual segments rendered through visual_engine's bundled offline fallback, "
         "audio-muxed and concatenated. AI-provider/TTS/YouTube OAuth are not exercised by this CI smoke.\n"
     )
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
