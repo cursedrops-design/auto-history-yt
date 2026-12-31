@@ -28,6 +28,8 @@ class AIHordeTextTests(unittest.TestCase):
                             result = generate_horde_text("write JSON", timeout_seconds=3)
         self.assertEqual(result, '{"ok": true}')
         self.assertIn("/v2/generate/text/async", post.call_args.args[0])
+        connect_timeout, read_timeout = post.call_args.kwargs["timeout"]
+        self.assertLessEqual(connect_timeout + read_timeout, 3.0)
         self.assertTrue(post.call_args.kwargs["json"]["slow_workers"])
         self.assertTrue(post.call_args.kwargs["json"]["allow_downgrade"])
         self.assertIn("/v2/generate/text/status/request-123", get.call_args.args[0])
