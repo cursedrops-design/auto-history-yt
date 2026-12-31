@@ -831,10 +831,20 @@ def _record_ai_horde_success():
 
 
 def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
-    """Generate a fresh scene image; three consecutive HTTP 400s open a run-level circuit breaker."""
+    """Generate a fresh scene image only when a usable Horde key is configured.
+
+    The public anonymous placeholder is rejected by the current Horde API in this
+    environment. Missing/placeholder keys therefore skip Horde before any network
+    request; an explicit HTTP 401 permanently disables Horde for this run.
+    """
     global _AI_HORDE_CONSECUTIVE_400S, _AI_HORDE_DISABLED_FOR_RUN, _AI_HORDE_COOLDOWN_UNTIL
     if _AI_HORDE_DISABLED_FOR_RUN:
         print("[AI Horde] Run-level circuit breaker is open; skipping provider.")
+        return None
+    api_key = str(os.environ.get("AI_HORDE_API_KEY", "") or "").strip()
+    if not api_key or api_key == "0000000000":
+        _AI_HORDE_DISABLED_FOR_RUN = True
+        print("[AI Horde] No usable API key configured; skipping AI Horde and continuing with free archive sources.")
         return None
     if time.monotonic() < _AI_HORDE_COOLDOWN_UNTIL:
         remaining = max(1, int(_AI_HORDE_COOLDOWN_UNTIL - time.monotonic()))
@@ -842,7 +852,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
         return None
     api_root = "https://aihorde.net/api/v2"
     headers = {
-        "apikey": os.environ.get("AI_HORDE_API_KEY", "0000000000"),
+        "apikey": api_key,
         "Client-Agent": "auto-history-yt:2.1:documentary-visuals",
         "Content-Type": "application/json",
         "User-Agent": "AutoHistoryYT/2.1 (free community AI image generation)",
@@ -866,6 +876,10 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             f"{api_root}/status/models", headers=headers, timeout=(8, 20)
         )
         if not model_response.ok:
+            if getattr(model_response, "status_code", None) == 401:
+                _AI_HORDE_DISABLED_FOR_RUN = True
+                print("[AI Horde] HTTP 401 during model discovery; disabling this provider for the run. Free archive fallback continues.")
+                return None
             if getattr(model_response, "status_code", None) == 429:
                 _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
                 _record_ai_horde_failure("model discovery HTTP 429")
@@ -941,6 +955,10 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 json=payload,
                 timeout=(8, 25),
             )
+            if getattr(submitted, "status_code", None) == 401:
+                _AI_HORDE_DISABLED_FOR_RUN = True
+                print("[AI Horde] Submit HTTP 401 (unauthorized key); disabling Horde immediately for this run. Continuing with free archive sources.")
+                return None
             if getattr(submitted, "status_code", None) == 429:
                 _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
                 _record_ai_horde_failure("submit HTTP 429")
