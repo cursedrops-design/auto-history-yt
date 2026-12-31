@@ -118,6 +118,47 @@ def test_ai_horde_model_discovery():
     print("[AI Horde Test] Case-insensitive approved model discovery and online-worker filtering passed.")
 
 
+def test_ai_horde_400_circuit_breaker():
+    class ModelResponse:
+        status_code = 200
+        ok = True
+        def json(self):
+            return [{"name": "Z-Image-Turbo", "count": 1}]
+
+    class BadRequest:
+        status_code = 400
+        headers = {}
+        text = '{"message":"Input payload validation failed","field":"params"}'
+
+    old_count = visual_engine._AI_HORDE_CONSECUTIVE_400S
+    old_disabled = visual_engine._AI_HORDE_DISABLED_FOR_RUN
+    visual_engine._AI_HORDE_CONSECUTIVE_400S = 0
+    visual_engine._AI_HORDE_DISABLED_FOR_RUN = False
+    try:
+        import io
+        from contextlib import redirect_stdout
+        output = io.StringIO()
+        with patch.object(visual_engine.requests, "get", return_value=ModelResponse()) as get, \\
+             patch.object(visual_engine.requests, "post", return_value=BadRequest()) as post, \\
+             redirect_stdout(output):
+            for _ in range(3):
+                visual_engine._generate_ai_horde_image("test scene", "unused.mp4", {}, max_attempts=1)
+            # Fourth request must be short-circuited before model discovery or submit.
+            visual_engine._generate_ai_horde_image("another scene", "unused.mp4", {}, max_attempts=1)
+        if post.call_count != 3 or get.call_count != 3:
+            raise SystemExit(
+                f"AI Horde circuit breaker did not stop provider calls: GET={get.call_count}, POST={post.call_count}"
+            )
+        if "Input payload validation failed" not in output.getvalue():
+            raise SystemExit("AI Horde HTTP 400 raw response body was not logged.")
+        if not visual_engine._AI_HORDE_DISABLED_FOR_RUN:
+            raise SystemExit("AI Horde circuit breaker did not remain open for the run.")
+    finally:
+        visual_engine._AI_HORDE_CONSECUTIVE_400S = old_count
+        visual_engine._AI_HORDE_DISABLED_FOR_RUN = old_disabled
+    print("[AI Horde Test] Three consecutive HTTP 400s log raw response and open run-level circuit breaker.")
+
+
 def test_ai_horde_queue_wait_and_result():
     class FakeResponse:
         def __init__(self, payload, status_code=200):
@@ -167,6 +208,7 @@ def test_ai_horde_queue_wait_and_result():
 
 def main():
     test_ai_horde_model_discovery()
+    test_ai_horde_400_circuit_breaker()
     test_internet_archive_public_domain_video()
     test_ai_horde_queue_wait_and_result()
     # Force offline mode so this proof specifically exercises the bundled
