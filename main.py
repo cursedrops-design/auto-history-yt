@@ -471,7 +471,7 @@ def generate_documentary_script(topic, documentary_info, prev_hook, learning_bri
         continuity = str(blocks[-1]["segments"][-1]["narration"]).strip() if blocks else str(prev_hook or "")
         prompt = f"""
 Create only internal narration batch {block_num} of {TOTAL_BLOCKS} for one continuous factual cinematic English history documentary.
-The AI-selected target runtime is {documentary_info['target_duration_minutes']} minutes. These batches are invisible production units, not chapters or titled sections.
+The AI-selected target runtime is {documentary_info['target_duration_minutes']} minutes. These are invisible production batches, not titled sections.
 Film: "{topic}"
 Full documentary title: "{documentary_info['documentary_title']}"
 Continuous narrative focus: "{documentary_info['narrative_focus']}"
