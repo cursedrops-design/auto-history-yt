@@ -134,6 +134,9 @@ _GROQ_NEXT_REQUEST_AT = 0.0
 
 def call_groq_json(prompt):
     """Generate strict JSON and rotate models immediately when Groq rate-limits one."""
+    global _GROQ_RATE_LIMITED_FOR_RUN
+    if _GROQ_RATE_LIMITED_FOR_RUN:
+        raise RuntimeError("Groq run-level circuit breaker is open after every configured model was rate-limited.")
     api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
         raise RuntimeError("GROQ_API_KEY is not configured; cannot use Groq fallback.")
@@ -158,6 +161,7 @@ def call_groq_json(prompt):
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     errors = []
     rate_limited_models = []
+    unavailable_models = []
 
     for model in models:
         # A 429 is model/provider capacity feedback, not a JSON-format problem.
@@ -233,10 +237,14 @@ def call_groq_json(prompt):
             print(f"[Groq Rate Limit] {model} returned HTTP 429; immediately trying the next configured model.")
             continue
         if model_unavailable:
+            unavailable_models.append(model)
             print(f"[Groq Model] {model} is unavailable to this account; skipping its remaining request formats.")
             continue
 
     if rate_limited_models:
+        if len(rate_limited_models) + len(unavailable_models) == len(models):
+            _GROQ_RATE_LIMITED_FOR_RUN = True
+            print("[Groq Circuit Breaker] All eligible configured models are rate-limited; bypassing Groq for the remainder of this run.")
         raise RuntimeError(
             "Groq rate-limited every attempted model; no configured model could accept the narration request. "
             "Models: " + ", ".join(rate_limited_models) + ". Details: " + " | ".join(errors[-8:])
@@ -244,15 +252,106 @@ def call_groq_json(prompt):
     raise RuntimeError("Groq JSON generation failed across configured model fallbacks. " + " | ".join(errors[-8:]))
 
 
+
+def call_pollinations_json(prompt):
+    """Use up to four catalog-confirmed zero-price text models with provider-side failover."""
+    api_key = os.environ.get("POLLINATIONS_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("POLLINATIONS_API_KEY is not configured; Pollinations fallback is unavailable.")
+    import requests
+
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    catalog_response = requests.get("https://gen.pollinations.ai/text/models?free=true&limit=4", timeout=30)
+    if not catalog_response.ok:
+        raise RuntimeError(f"Pollinations free-model catalog failed (HTTP {catalog_response.status_code}).")
+    catalog = catalog_response.json()
+    if isinstance(catalog, dict):
+        catalog = catalog.get("data") or catalog.get("models") or []
+    model_names = []
+    for item in catalog if isinstance(catalog, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("id") or "").strip()
+        if name and name not in model_names:
+            model_names.append(name)
+        if len(model_names) == 4:
+            break
+    if not model_names:
+        raise RuntimeError("Pollinations returned no zero-price text models eligible for this account.")
+    model = ",".join(model_names)
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "Return one complete valid JSON object only. No markdown or commentary."},
+            {"role": "user", "content": prompt + "\n\nReturn exactly one complete valid JSON object. No markdown or explanation."},
+        ],
+        "temperature": 0.1,
+        "max_completion_tokens": 8192,
+        "response_format": {"type": "json_object"},
+    }
+    errors = []
+    for attempt in range(2):
+        try:
+            response = requests.post("https://gen.pollinations.ai/v1/chat/completions", headers=headers, json=payload, timeout=180)
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+            if attempt == 0:
+                time.sleep(5)
+                continue
+            break
+        if response.status_code in (429, 500, 502, 503, 504):
+            errors.append(f"HTTP {response.status_code}")
+            retry_after = response.headers.get("Retry-After", "5")
+            try:
+                wait_seconds = min(5, max(1, int(float(retry_after))))
+            except (TypeError, ValueError):
+                wait_seconds = 5
+            if attempt == 0:
+                print(f"[Pollinations Recovery] HTTP {response.status_code}; waiting {wait_seconds}s before one retry.")
+                time.sleep(wait_seconds)
+                continue
+            break
+        if not response.ok:
+            detail = (response.text or response.reason or "")[:400]
+            raise RuntimeError(f"Pollinations rejected the request (HTTP {response.status_code}): {detail}")
+        result = response.json()
+        choices = result.get("choices") or []
+        content = (choices[0].get("message") or {}).get("content") if choices else None
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        parsed = parse_json_response(content)
+        if not isinstance(parsed, dict):
+            raise ValueError("Pollinations JSON response must be an object.")
+        used_model = response.headers.get("x-model-used", model)
+        print(f"[AI Fallback] Pollinations returned valid JSON via {used_model}.")
+        return parsed
+    raise RuntimeError("Pollinations text generation failed: " + " | ".join(errors))
+
+
+def call_free_text_json(prompt):
+    """Try Groq model rotation, then the independent Pollinations text API."""
+    try:
+        return call_groq_json(prompt)
+    except Exception as groq_error:
+        print(f"[AI Fallback] Groq unavailable; switching to Pollinations: {groq_error}")
+    try:
+        return call_pollinations_json(prompt)
+    except Exception as pollinations_error:
+        raise RuntimeError(
+            "All configured free text providers failed. "
+            f"Groq: {groq_error}; Pollinations: {pollinations_error}"
+        ) from pollinations_error
+
+
 def call_gemini_json_with_retry(prompt, max_retries=4):
     """Retry transient Gemini errors; open a run-level circuit for daily quota exhaustion."""
     global _GEMINI_DAILY_QUOTA_EXHAUSTED
     if not GEMINI_API_KEY or client is None:
-        print("[Gemini] No Gemini API key configured; skipping directly to the Groq free-tier fallback.")
-        return call_groq_json(prompt)
+        print("[Gemini] No Gemini API key configured; skipping to Groq and Pollinations fallbacks.")
+        return call_free_text_json(prompt)
     if _GEMINI_DAILY_QUOTA_EXHAUSTED:
-        print("[Gemini Circuit Breaker] Daily free-tier quota is exhausted for this run; skipping Gemini and using Groq.")
-        return call_groq_json(prompt)
+        print("[Gemini Circuit Breaker] Daily free-tier quota is exhausted for this run; skipping Gemini and using Groq/Pollinations.")
+        return call_free_text_json(prompt)
 
     last_error = None
     for attempt in range(max_retries):
@@ -296,13 +395,13 @@ def call_gemini_json_with_retry(prompt, max_retries=4):
                 continue
             print(f"[Gemini] Failed after {max_retries} attempts: {exc}")
 
-    print("[AI Fallback] Switching from Gemini to Groq JSON recovery.")
+    print("[AI Fallback] Switching from Gemini to Groq, then Pollinations JSON recovery.")
     try:
-        return call_groq_json(prompt)
+        return call_free_text_json(prompt)
     except Exception as fallback_error:
         raise RuntimeError(
-            "Both Gemini and Groq text generation failed. "
-            f"Gemini error: {last_error}; Groq error: {fallback_error}"
+            "Gemini, Groq and Pollinations text generation failed. "
+            f"Gemini error: {last_error}; fallback error: {fallback_error}"
         ) from fallback_error
 
 def generate_movie_blueprint(used_topics, learning_brief):
