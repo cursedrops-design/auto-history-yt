@@ -134,6 +134,9 @@ _GROQ_NEXT_REQUEST_AT = 0.0
 
 def call_groq_json(prompt):
     """Generate strict JSON and rotate models immediately when Groq rate-limits one."""
+    global _GROQ_RATE_LIMITED_FOR_RUN
+    if _GROQ_RATE_LIMITED_FOR_RUN:
+        raise RuntimeError("Groq run-level circuit breaker is open after every configured model was rate-limited.")
     api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
         raise RuntimeError("GROQ_API_KEY is not configured; cannot use Groq fallback.")
@@ -158,6 +161,7 @@ def call_groq_json(prompt):
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     errors = []
     rate_limited_models = []
+    unavailable_models = []
 
     for model in models:
         # A 429 is model/provider capacity feedback, not a JSON-format problem.
@@ -233,10 +237,14 @@ def call_groq_json(prompt):
             print(f"[Groq Rate Limit] {model} returned HTTP 429; immediately trying the next configured model.")
             continue
         if model_unavailable:
+            unavailable_models.append(model)
             print(f"[Groq Model] {model} is unavailable to this account; skipping its remaining request formats.")
             continue
 
     if rate_limited_models:
+        if len(rate_limited_models) + len(unavailable_models) == len(models):
+            _GROQ_RATE_LIMITED_FOR_RUN = True
+            print("[Groq Circuit Breaker] All eligible configured models are rate-limited; bypassing Groq for the remainder of this run.")
         raise RuntimeError(
             "Groq rate-limited every attempted model; no configured model could accept the narration request. "
             "Models: " + ", ".join(rate_limited_models) + ". Details: " + " | ".join(errors[-8:])
