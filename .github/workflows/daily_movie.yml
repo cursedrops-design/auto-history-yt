@@ -157,8 +157,8 @@ jobs:
             if [ "$pipeline_status" -eq 0 ]; then
               exit 0
             fi
-            if grep -q "NON_RETRYABLE_VISUAL_FAILURE" pipeline_attempt.log; then
-              echo "[Pipeline Recovery] Stopping: deterministic visual-source failure is not repaired by rerunning the full pipeline." >&2
+            if grep -Eq "NON_RETRYABLE_VISUAL_FAILURE|NON_RETRYABLE_PROVIDER_FAILURE" pipeline_attempt.log; then
+              echo "[Pipeline Recovery] Stopping: deterministic provider/visual unavailability is not repaired by rerunning the full pipeline. Checkpoints are saved below." >&2
               exit "$pipeline_status"
             fi
             if [ "$attempt" -lt 3 ]; then
