@@ -33,7 +33,7 @@ from segment_cache import voice_cache_signature, segment_cache_signature, cache_
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-client = genai.Client(api_key=GEMINI_API_KEY, http_options=types.HttpOptions(timeout=(1, 2)00)) if GEMINI_API_KEY else None
+client = genai.Client(api_key=GEMINI_API_KEY, http_options=types.HttpOptions(timeout=3000)) if GEMINI_API_KEY else None
 
 TOTAL_BLOCKS = 0  # Set from the AI-selected runtime before any script generation.
 WORK_DIR = "build_cache"
