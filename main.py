@@ -20,6 +20,8 @@ from learning_engine import load_learning_history, build_learning_brief
 from media_paths import resolve_audio_path
 from final_quality_gate import validate_final_documentary
 from script_quality import validate_narration_length
+from recovery_policy import chapter_retry_delay, is_transient_visual_failure
+from segment_cache import voice_cache_signature, segment_cache_signature, cache_metadata_matches
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -548,11 +550,12 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
     voice_semaphore = asyncio.Semaphore(3)
 
     async def prepare_voice_track(narration_text, emotion, voice_path):
-        if os.path.isfile(resolve_audio_path(voice_path, allow_missing=True)) and os.path.getsize(resolve_audio_path(voice_path, allow_missing=True)) > 1000:
-            return
         async with voice_semaphore:
-            if not os.path.isfile(resolve_audio_path(voice_path, allow_missing=True)) or os.path.getsize(resolve_audio_path(voice_path, allow_missing=True)) <= 1000:
-                await synthesize_emotional_voice(narration_text, emotion, voice_path)
+            await synthesize_emotional_voice(narration_text, emotion, voice_path)
+            _atomic_json_write(
+                f"{voice_path}.meta.json",
+                {"signature": voice_cache_signature(narration_text, emotion)},
+            )
 
     voice_tasks = []
     preflight_counter = 0
@@ -564,11 +567,40 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
             preflight_counter += 1
             prefix = os.path.join(WORK_DIR, f"ch{ch_num:02d}_s{preflight_counter:03d}")
             voice_path = resolve_audio_path(f"{prefix}_voice.mp3", allow_missing=True)
+            voice_meta_path = f"{voice_path}.meta.json"
             merged_path = f"{prefix}_merged.mp4"
-            if os.path.exists(merged_path) and is_valid_video(merged_path):
+            merged_meta_path = f"{prefix}_merged.meta.json"
+            expected_segment_signature = segment_cache_signature(
+                segment, topic, chapter_info.get("chapter_title", "")
+            )
+            if (
+                os.path.exists(merged_path)
+                and is_valid_video(merged_path)
+                and cache_metadata_matches(merged_meta_path, expected_segment_signature)
+            ):
                 completed_segments.add(preflight_counter)
                 continue
-            if not os.path.exists(voice_path) or os.path.getsize(voice_path) <= 1000:
+            # Legacy merged clips without matching metadata are not trusted: they may
+            # contain narration from an older, shorter cached script.
+            if os.path.exists(merged_path):
+                os.remove(merged_path)
+            if os.path.exists(merged_meta_path):
+                os.remove(merged_meta_path)
+
+            expected_voice_signature = voice_cache_signature(
+                narration_text, segment.get("emotion", "solemn")
+            )
+            voice_exists = (
+                os.path.isfile(resolve_audio_path(voice_path, allow_missing=True))
+                and os.path.getsize(resolve_audio_path(voice_path, allow_missing=True)) > 1000
+            )
+            if not voice_exists or not cache_metadata_matches(
+                voice_meta_path, expected_voice_signature
+            ):
+                voice_root, _ = os.path.splitext(voice_path)
+                for stale_voice in (voice_root + ".mp3", voice_root + ".wav", voice_meta_path):
+                    if os.path.exists(stale_voice):
+                        os.remove(stale_voice)
                 voice_tasks.append(
                     prepare_voice_track(
                         narration_text,
@@ -682,6 +714,14 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
 
             if is_valid_video(final_seg):
                 seg_files.append(final_seg)
+                _atomic_json_write(
+                    f"{final_seg.rsplit('.', 1)[0]}.meta.json",
+                    {
+                        "signature": segment_cache_signature(
+                            seg, topic, chapter_info.get("chapter_title", "")
+                        )
+                    },
+                )
 
             for tmp in (voice_mp3, raw_vid):
                 if os.path.exists(tmp):
@@ -898,14 +938,15 @@ async def main():
                             f"[Chapter Recovery] Chapter {chapter_num} attempt {attempt}/5 failed: "
                             f"{type(exc).__name__}: {exc}"
                         )
-                        if "VISUAL_RENDERERS_FAILED" in str(exc):
-                            raise RuntimeError(
-                                f"NON_RETRYABLE_VISUAL_FAILURE: Chapter {chapter_num} has no "
-                                "available subject-matched visual source; repeated chapter retries "
-                                "cannot repair this deterministic failure."
-                            ) from exc
+                        visual_failure = is_transient_visual_failure(exc)
+                        if visual_failure:
+                            print(
+                                "[Chapter Recovery] Visual-source exhaustion can be temporary "
+                                "(free AI workers, archive rate limits or network availability); "
+                                "keeping the bounded retry active. Completed segments remain checkpointed."
+                            )
                         if attempt < 5:
-                            wait_seconds = min(180, 15 * (2 ** (attempt - 1)))
+                            wait_seconds = chapter_retry_delay(attempt, visual_failure=visual_failure)
                             print(f"[Chapter Recovery] Retrying this chapter in {wait_seconds}s.")
                             await asyncio.sleep(wait_seconds)
                 if last_error is not None:
