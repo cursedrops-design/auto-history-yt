@@ -1,5 +1,11 @@
 name: Recover Failed Documentary Runs
 
+# Share the production lock with the main workflow so manual runs and
+# automatic recovery dispatches can never upload concurrently.
+concurrency:
+  group: daily-documentary-production
+  cancel-in-progress: false
+
 on:
   workflow_run:
     workflows:
