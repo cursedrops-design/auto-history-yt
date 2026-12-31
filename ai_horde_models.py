@@ -50,7 +50,7 @@ def select_ai_horde_models(model_rows):
         if not isinstance(row, dict):
             continue
         name = str(row.get("name") or "").strip()
-        normalized = re.sub(r"\\s+", " ", name.casefold()).strip()
+        normalized = re.sub(r"\s+", " ", name.casefold()).strip()
         if not name or not normalized or normalized in seen:
             continue
         if _worker_count(row) <= 0:
