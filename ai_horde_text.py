@@ -47,10 +47,15 @@ def generate_horde_text(prompt, timeout_seconds=3):
     }
 
     def request_timeout():
+        # Requests' connect and read timeouts are separate limits. Split the
+        # remaining wall-clock budget between them instead of allowing their
+        # sum to exceed the configured per-provider budget.
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if remaining <= 0.05:
             raise TimeoutError("AI Horde exceeded the 3-second generation budget.")
-        return (min(1.0, remaining), min(2.0, remaining))
+        connect_timeout = min(0.75, remaining / 3.0)
+        read_timeout = max(0.05, remaining - connect_timeout)
+        return (connect_timeout, read_timeout)
 
     request_id = None
     terminal = False
