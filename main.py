@@ -1,5 +1,6 @@
 import os
 import json
+import math
 import time
 import asyncio
 import subprocess
@@ -646,6 +647,10 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
                 raise RuntimeError("[Duration Preflight] Unable to expand narration batches safely.")
             print(f"[Duration Auto-Expansion] Actual narration is {pre_render_audio_seconds / 60:.1f} minutes; expanding {TOTAL_BLOCKS} to {expanded_blocks} batches.")
             TOTAL_BLOCKS = expanded_blocks
+            _atomic_json_write(os.path.join(WORK_DIR, "duration_plan.json"), {
+                "target_duration_minutes": documentary_info["target_duration_minutes"],
+                "batch_count": TOTAL_BLOCKS,
+            })
             script_data = generate_documentary_script(topic, documentary_info, prev_hook, learning_brief)
             _atomic_json_write(script_cache, script_data)
             continue
@@ -658,6 +663,10 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
                 raise RuntimeError("[Duration Preflight] Cannot reduce narration below the 11-hour ceiling while preserving the 90-minute minimum.")
             print(f"[Duration Auto-Trim] Actual narration is {pre_render_audio_seconds / 3600:.2f} hours; reducing {TOTAL_BLOCKS} to {reduced_blocks} batches.")
             TOTAL_BLOCKS = reduced_blocks
+            _atomic_json_write(os.path.join(WORK_DIR, "duration_plan.json"), {
+                "target_duration_minutes": documentary_info["target_duration_minutes"],
+                "batch_count": TOTAL_BLOCKS,
+            })
             script_data["blocks"] = script_data["blocks"][:TOTAL_BLOCKS]
             _atomic_json_write(script_cache, script_data)
             progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
@@ -858,6 +867,21 @@ async def main():
     topic = blueprint["topic"]
     global TOTAL_BLOCKS
     TOTAL_BLOCKS = calculate_batch_count(blueprint["documentary"]["target_duration_minutes"])
+    duration_plan_path = os.path.join(WORK_DIR, "duration_plan.json")
+    if os.path.exists(duration_plan_path):
+        try:
+            saved_plan = json.loads(open(duration_plan_path, "r", encoding="utf-8").read())
+            if saved_plan.get("target_duration_minutes") == blueprint["documentary"]["target_duration_minutes"]:
+                saved_count = int(saved_plan.get("batch_count", 0))
+                if calculate_batch_count(90) <= saved_count <= calculate_batch_count(660):
+                    TOTAL_BLOCKS = saved_count
+                    print(f"[Duration Plan] Resuming measured runtime plan with {TOTAL_BLOCKS} internal batches.")
+        except (OSError, ValueError, TypeError):
+            print("[Duration Plan] Ignoring invalid saved duration plan.")
+    _atomic_json_write(duration_plan_path, {
+        "target_duration_minutes": blueprint["documentary"]["target_duration_minutes"],
+        "batch_count": TOTAL_BLOCKS,
+    })
     print(f"[Duration Plan] AI selected {blueprint['documentary']['target_duration_minutes']} minutes; planning {TOTAL_BLOCKS} internal narration batches ({TOTAL_BLOCKS * 3} segments).")
     final_movie = "continuous_documentary.mp4"
     if not (os.path.exists(final_movie) and is_valid_video(final_movie)):
