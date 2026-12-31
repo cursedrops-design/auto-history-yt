@@ -44,5 +44,63 @@ class ArchiveVisualRecoveryTests(unittest.TestCase):
             self.assertIsNone(sources._get_with_backoff("https://example.org/image.jpg"))
 
 
+
+    def test_wikimedia_429_opens_cooldown_and_skips_followup_requests(self):
+        import requests
+        response = Mock()
+        response.status_code = 429
+        response.headers = {"Retry-After": "90"}
+        with patch.object(sources, "_WIKIMEDIA_COOLDOWN_UNTIL", 0), \
+             patch.object(sources.time, "monotonic", return_value=100), \
+             patch.object(sources.requests, "get", return_value=response) as get:
+            first = sources._get_with_backoff("https://commons.wikimedia.org/w/api.php")
+            second = sources._get_with_backoff("https://commons.wikimedia.org/w/api.php")
+        self.assertEqual(first.status_code, 429)
+        self.assertIsNone(second)
+        self.assertEqual(get.call_count, 1)
+
+    def test_wikimedia_malformed_json_shape_is_skipped(self):
+        response = Mock()
+        response.status_code = 200
+        response.raise_for_status.return_value = None
+        response.json.return_value = ["unexpected", "list"]
+        with patch.object(sources, "_get_with_backoff", return_value=response):
+            self.assertIsNone(sources._wikimedia(["Franklin expedition"], {"franklin"}))
+
+    def test_library_of_congress_malformed_json_shape_is_skipped(self):
+        response = Mock()
+        response.status_code = 200
+        response.raise_for_status.return_value = None
+        response.json.return_value = None
+        with patch.object(sources, "_get_with_backoff", return_value=response):
+            self.assertIsNone(sources._library_of_congress(["Franklin expedition"], {"franklin"}))
+
+    def test_internet_archive_malformed_response_and_metadata_shapes_are_skipped(self):
+        response = Mock()
+        response.status_code = 200
+        response.raise_for_status.return_value = None
+        response.json.return_value = {"response": {"docs": [None, "bad", {}]}}
+        with patch.object(sources, "_get_with_backoff", return_value=response):
+            self.assertIsNone(sources._internet_archive(["Franklin expedition"], {"franklin"}))
+
+    def test_archive_timeout_opens_provider_circuit_after_bounded_attempts(self):
+        import requests
+        with patch.object(sources, "_SOURCE_CIRCUITS", {}), \
+             patch.object(sources.time, "monotonic", return_value=100), \
+             patch.object(sources.time, "sleep", return_value=None), \
+             patch.object(sources.requests, "get", side_effect=requests.Timeout("slow archive")) as get:
+            self.assertIsNone(sources._get_with_backoff("https://www.loc.gov/search/"))
+            self.assertEqual(get.call_count, sources._SOURCE_REQUEST_ATTEMPTS)
+            self.assertTrue(sources._source_circuit_open("www.loc.gov"))
+            self.assertIsNone(sources._get_with_backoff("https://www.loc.gov/search/"))
+            self.assertEqual(get.call_count, sources._SOURCE_REQUEST_ATTEMPTS)
+
+    def test_archive_fallback_exhaustion_returns_none_without_raising(self):
+        with patch.object(sources, "_wikimedia", return_value=None), \
+             patch.object(sources, "_internet_archive", return_value=None), \
+             patch.object(sources, "_library_of_congress", return_value=None):
+            self.assertIsNone(sources.fetch_free_historical_image("Franklin expedition ship"))
+
+
 if __name__ == "__main__":
     unittest.main()
