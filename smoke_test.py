@@ -138,13 +138,16 @@ def test_ai_horde_400_circuit_breaker():
         import io
         from contextlib import redirect_stdout
         output = io.StringIO()
-        with patch.object(visual_engine.requests, "get", return_value=ModelResponse()) as get:
-            with patch.object(visual_engine.requests, "post", return_value=BadRequest()) as post:
-                with redirect_stdout(output):
-                    for _ in range(3):
-                        visual_engine._generate_ai_horde_image("test scene", "unused.mp4", {}, max_attempts=1)
-                    # Fourth request must be short-circuited before model discovery or submit.
-                    visual_engine._generate_ai_horde_image("another scene", "unused.mp4", {}, max_attempts=1)
+        # The production renderer now skips Horde when no key is configured.
+        # Supply a fake key here so this unit test reaches the mocked HTTP 400 path.
+        with patch.dict(os.environ, {"AI_HORDE_API_KEY": "test-key"}):
+            with patch.object(visual_engine.requests, "get", return_value=ModelResponse()) as get:
+                with patch.object(visual_engine.requests, "post", return_value=BadRequest()) as post:
+                    with redirect_stdout(output):
+                        for _ in range(3):
+                            visual_engine._generate_ai_horde_image("test scene", "unused.mp4", {}, max_attempts=1)
+                        # Fourth request must be short-circuited before model discovery or submit.
+                        visual_engine._generate_ai_horde_image("another scene", "unused.mp4", {}, max_attempts=1)
         if post.call_count != 3 or get.call_count != 3:
             raise SystemExit(
                 f"AI Horde circuit breaker did not stop provider calls: GET={get.call_count}, POST={post.call_count}"
