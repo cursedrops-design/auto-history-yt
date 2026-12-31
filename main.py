@@ -394,7 +394,7 @@ def call_gemini_json_with_retry(prompt, max_retries=1):
         parsed = parse_json_response(response_text)
         if not isinstance(parsed, dict):
             raise ValueError("Gemini JSON response must be an object.")
-        print("[Gemini] REST JSON generation succeeded within the 3-second request budget.")
+        print("[Gemini] REST JSON generation succeeded; connect/read timeouts are 1s/2s.")
         return parsed
     except Exception as exc:
         last_error = exc
