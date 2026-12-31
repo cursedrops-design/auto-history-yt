@@ -1,5 +1,4 @@
 import json
-import os
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -16,23 +15,34 @@ class FinalDocumentaryQualityGateTests(unittest.TestCase):
         })
         return response
 
-    def test_accepts_150_to_180_minute_audio_video(self):
-        with tempfile.NamedTemporaryFile() as movie:
-            movie.write(b"x" * 1_000_001)
-            movie.flush()
-            with patch.object(final_quality_gate.subprocess, "run", return_value=self._probe(
-                150 * 60, [{"codec_type": "video"}, {"codec_type": "audio"}]
-            )):
-                self.assertEqual(final_quality_gate.validate_final_documentary(movie.name), 9000)
+    def test_accepts_90_minutes_and_11_hours(self):
+        for duration in (90 * 60, 11 * 60 * 60):
+            with tempfile.NamedTemporaryFile() as movie:
+                movie.write(b"x" * 1_000_001)
+                movie.flush()
+                with patch.object(final_quality_gate.subprocess, "run", return_value=self._probe(
+                    duration, [{"codec_type": "video"}, {"codec_type": "audio"}]
+                )):
+                    self.assertEqual(final_quality_gate.validate_final_documentary(movie.name), duration)
 
     def test_rejects_short_video_before_upload(self):
         with tempfile.NamedTemporaryFile() as movie:
             movie.write(b"x" * 1_000_001)
             movie.flush()
             with patch.object(final_quality_gate.subprocess, "run", return_value=self._probe(
-                60 * 60, [{"codec_type": "video"}, {"codec_type": "audio"}]
+                89 * 60, [{"codec_type": "video"}, {"codec_type": "audio"}]
             )):
-                with self.assertRaisesRegex(RuntimeError, "outside the required 150–180 minute range"):
+                with self.assertRaisesRegex(RuntimeError, "outside the required 90–660 minute range"):
+                    final_quality_gate.validate_final_documentary(movie.name)
+
+    def test_rejects_video_over_11_hours(self):
+        with tempfile.NamedTemporaryFile() as movie:
+            movie.write(b"x" * 1_000_001)
+            movie.flush()
+            with patch.object(final_quality_gate.subprocess, "run", return_value=self._probe(
+                11 * 60 * 60 + 1, [{"codec_type": "video"}, {"codec_type": "audio"}]
+            )):
+                with self.assertRaisesRegex(RuntimeError, "outside the required 90–660 minute range"):
                     final_quality_gate.validate_final_documentary(movie.name)
 
     def test_rejects_silent_video(self):
@@ -42,7 +52,15 @@ class FinalDocumentaryQualityGateTests(unittest.TestCase):
             with patch.object(final_quality_gate.subprocess, "run", return_value=self._probe(
                 160 * 60, [{"codec_type": "video"}]
             )):
-                with self.assertRaisesRegex(RuntimeError, "video and narration/audio streams"):
+                with self.assertRaisesRegex(RuntimeError, "video and audio streams"):
+                    final_quality_gate.validate_final_documentary(movie.name)
+
+    def test_ffprobe_failure_fails_closed(self):
+        with tempfile.NamedTemporaryFile() as movie:
+            movie.write(b"x" * 1_000_001)
+            movie.flush()
+            with patch.object(final_quality_gate.subprocess, "run", side_effect=FileNotFoundError("ffprobe")):
+                with self.assertRaisesRegex(RuntimeError, "ffprobe could not verify"):
                     final_quality_gate.validate_final_documentary(movie.name)
 
 
