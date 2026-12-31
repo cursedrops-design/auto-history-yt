@@ -115,7 +115,38 @@ class ArchiveVisualSourceTests(unittest.TestCase):
         finally:
             for item in reversed(patches):
                 item.stop()
-        self.assertEqual(calls, ["Openverse", "Wikimedia", "Internet Archive", "LOC"])
+        self.assertEqual(calls, ["Wikimedia", "Internet Archive", "LOC"])
+
+    def test_openverse_is_not_in_production_source_queue(self):
+        calls = []
+        with patch.object(sources, "_openverse", side_effect=AssertionError("Openverse must stay disabled")):
+            with patch.object(sources, "_wikimedia", side_effect=lambda *a, **k: calls.append("Wikimedia")):
+                with patch.object(sources, "_internet_archive", side_effect=lambda *a, **k: calls.append("Internet Archive")):
+                    with patch.object(sources, "_library_of_congress", side_effect=lambda *a, **k: calls.append("LOC")):
+                        sources.fetch_free_historical_image("Antikythera Mechanism")
+        self.assertEqual(calls, ["Wikimedia", "Internet Archive", "LOC"])
+
+    def test_download_cache_reuses_bytes_without_network(self):
+        import tempfile
+        payload = b"x" * 12000
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(sources, "ARCHIVE_CACHE_DIR", tmp):
+                with patch.object(sources, "_get_with_backoff") as get:
+                    first = Mock()
+                    first.__enter__ = Mock(return_value=first)
+                    first.__exit__ = Mock(return_value=False)
+                    first.headers = {"Content-Type": "image/jpeg"}
+                    first.iter_content.return_value = [payload]
+                    get.return_value = first
+                    self.assertEqual(sources._download_image("https://example.test/a.jpg"), payload)
+                    self.assertEqual(sources._download_image("https://example.test/a.jpg"), payload)
+                    self.assertEqual(get.call_count, 1)
+
+    def test_wikimedia_429_opens_cooldown(self):
+        response = Mock(status_code=429, headers={"Retry-After": "1"})
+        with patch.object(sources, "_WIKIMEDIA_COOLDOWN_UNTIL", 0), patch.object(sources.requests, "get", return_value=response) as get:
+            self.assertEqual(sources._get_with_backoff("https://commons.wikimedia.org/w/api.php"), response)
+            self.assertEqual(get.call_count, 1)
 
 
 if __name__ == "__main__":
