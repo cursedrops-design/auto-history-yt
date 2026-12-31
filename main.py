@@ -19,7 +19,7 @@ from youtube_manager import upload_and_schedule_movie
 from learning_engine import load_learning_history, build_learning_brief
 from media_paths import resolve_audio_path
 from final_quality_gate import validate_final_documentary
-from script_quality import validate_narration_length
+from script_quality import normalize_narration_length, validate_narration_length
 from recovery_policy import chapter_retry_delay, is_transient_visual_failure
 from segment_cache import voice_cache_signature, segment_cache_signature, cache_metadata_matches
 
@@ -320,6 +320,9 @@ def _validate_chapter_script(data):
         for segment_index, segment in enumerate(segments, start=1):
             if not isinstance(segment, dict) or not str(segment.get("narration", "")).strip():
                 raise ValueError(f"Block {block_index}, segment {segment_index} has no narration.")
+            segment["narration"] = normalize_narration_length(
+                segment["narration"], f"chapter script block {block_index}, segment {segment_index}"
+            )
             validate_narration_length(
                 segment["narration"], f"chapter script block {block_index}, segment {segment_index}"
             )
@@ -366,6 +369,9 @@ def _validate_chapter_block(data, expected_block_num):
             raise ValueError(
                 f"Block {expected_block_num}, segment {segment_index} has no narration."
             )
+        segment["narration"] = normalize_narration_length(
+            segment["narration"], f"chapter block {expected_block_num}, segment {segment_index}"
+        )
         validate_narration_length(
             segment["narration"], f"chapter block {expected_block_num}, segment {segment_index}"
         )
