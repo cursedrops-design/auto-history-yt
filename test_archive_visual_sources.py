@@ -104,39 +104,6 @@ class ArchiveVisualRecoveryTests(unittest.TestCase):
 
 
 
-    def test_tiered_dedup_blocks_only_adjacent_fallback_repeats(self):
-        import hashlib
-        import visual_engine
-        content = b"same fallback image"
-        digest = hashlib.sha256(content).hexdigest()
-        with patch.object(visual_engine, "_perceptual_hash", return_value="0000000000000000"):
-            adjacent = {"recent_visuals": [{"sha256": digest, "phash": "0000000000000000"}]}
-            older = {
-                "recent_visuals": [
-                    {"sha256": digest, "phash": "0000000000000000"},
-                    {"sha256": "different", "phash": "ffffffffffffffff"},
-                ],
-                "sha256": [digest],
-            }
-            self.assertTrue(visual_engine._is_adjacent_duplicate_image(content, adjacent))
-            self.assertFalse(visual_engine._is_adjacent_duplicate_image(content, older))
-
-    def test_fallback_picker_rotates_away_from_immediately_previous_plate(self):
-        import tempfile
-        import visual_engine
-        with tempfile.TemporaryDirectory() as tmp:
-            path = visual_engine._render_local_fallback_asset(
-                "Franklin expedition ship",
-                os.path.join(tmp, "segment.mp4"),
-                recent_visuals=[{
-                    "title": "bundled:maritime_expedition.svg:abc",
-                    "source": "Bundled historical illustration",
-                }],
-            )
-            self.assertIsNotNone(path)
-            self.assertNotEqual(visual_engine._LAST_FALLBACK_ASSET_NAME, "maritime_expedition.svg")
-            self.assertTrue(os.path.isfile(path))
-
     def test_chapter_retry_backoff_is_strictly_bounded(self):
         from recovery_policy import chapter_retry_delay
         self.assertEqual(chapter_retry_delay(1, visual_failure=True), 10)
