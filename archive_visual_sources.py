@@ -346,10 +346,24 @@ def _wikimedia(queries, query_tokens, reject_candidate=None):
             if response is None:
                 continue
             response.raise_for_status()
-            pages = list(response.json().get("query", {}).get("pages", {}).values())
+            payload = _safe_json_dict(response, "Wikimedia")
+            query_data = payload.get("query") if isinstance(payload, dict) else None
+            page_data = query_data.get("pages") if isinstance(query_data, dict) else None
+            if isinstance(page_data, dict):
+                pages = list(page_data.values())
+            elif isinstance(page_data, list):
+                pages = page_data
+            else:
+                print("[Archive Visual] Wikimedia response has no valid pages collection.")
+                continue
             ranked = []
             for page in pages:
-                info = (page.get("imageinfo") or [{}])[0]
+                if not isinstance(page, dict):
+                    continue
+                image_rows = page.get("imageinfo")
+                if not isinstance(image_rows, list) or not image_rows or not isinstance(image_rows[0], dict):
+                    continue
+                info = image_rows[0]
                 meta = info.get("extmetadata") or {}
                 license_name = str((meta.get("LicenseShortName") or {}).get("value") or "")
                 usage = str((meta.get("UsageTerms") or {}).get("value") or "")
@@ -398,7 +412,7 @@ def _wikimedia(queries, query_tokens, reject_candidate=None):
                         "rights": rights,
                         "source_url": used_url,
                     }
-        except (requests.RequestException, ValueError, TypeError) as exc:
+        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
             print(f"[Archive Visual] Wikimedia query unavailable: {type(exc).__name__}.")
     return None
 
@@ -416,14 +430,20 @@ def _library_of_congress(queries, query_tokens, reject_candidate=None):
                 print("[Archive Visual] Library of Congress request exhausted retries.")
                 continue
             response.raise_for_status()
-            results = response.json().get("results", [])
+            payload = _safe_json_dict(response, "Library of Congress")
+            results = payload.get("results", []) if isinstance(payload, dict) else []
+            if not isinstance(results, list):
+                print("[Archive Visual] Library of Congress results field is not a list.")
+                continue
             print(f"[Archive Visual] Library of Congress query '{query[:90]}' returned {len(results)} records.")
-        except (requests.RequestException, ValueError) as exc:
+        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
             print(f"[Archive Visual] Library of Congress query unavailable: {type(exc).__name__}.")
             continue
 
         ranked = []
         for item in results:
+            if not isinstance(item, dict):
+                continue
             title = str(item.get("title") or "")
             description = item.get("description") or []
             if isinstance(description, str):
@@ -478,14 +498,21 @@ def _internet_archive(queries, query_tokens, reject_candidate=None):
                 print("[Archive Visual] Internet Archive search exhausted retries.")
                 continue
             response.raise_for_status()
-            docs = response.json().get("response", {}).get("docs", [])
+            payload = _safe_json_dict(response, "Internet Archive search")
+            response_data = payload.get("response") if isinstance(payload, dict) else None
+            docs = response_data.get("docs", []) if isinstance(response_data, dict) else []
+            if not isinstance(docs, list):
+                print("[Archive Visual] Internet Archive docs field is not a list.")
+                continue
             print(f"[Archive Visual] Internet Archive query '{query[:90]}' returned {len(docs)} records.")
-        except (requests.RequestException, ValueError) as exc:
+        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
             print(f"[Archive Visual] Internet Archive search unavailable: {type(exc).__name__}.")
             continue
 
         ranked = []
         for doc in docs:
+            if not isinstance(doc, dict):
+                continue
             identifier = str(doc.get("identifier") or "")
             title = str(doc.get("title") or "")
             description = doc.get("description") or ""
@@ -506,8 +533,12 @@ def _internet_archive(queries, query_tokens, reject_candidate=None):
                 if meta_response is None:
                     continue
                 meta_response.raise_for_status()
-                item_data = meta_response.json()
+                item_data = _safe_json_dict(meta_response, "Internet Archive metadata")
+                if not isinstance(item_data, dict):
+                    continue
                 metadata = item_data.get("metadata", {})
+                if not isinstance(metadata, dict):
+                    metadata = {}
                 license_text = " ".join(
                     str(metadata.get(k) or "")
                     for k in ("licenseurl", "rights", "license")
@@ -515,7 +546,12 @@ def _internet_archive(queries, query_tokens, reject_candidate=None):
                 if not _public_domain(license_text):
                     continue
                 candidates = []
-                for file_info in item_data.get("files", []):
+                file_rows = item_data.get("files", [])
+                if not isinstance(file_rows, list):
+                    continue
+                for file_info in file_rows:
+                    if not isinstance(file_info, dict):
+                        continue
                     name = str(file_info.get("name") or "")
                     fmt = str(file_info.get("format") or "").lower()
                     if (
@@ -548,7 +584,7 @@ def _internet_archive(queries, query_tokens, reject_candidate=None):
                             "content": content,
                             "rights": license_text,
                         }
-            except (requests.RequestException, ValueError) as exc:
+            except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
                 print(f"[Archive Visual] Internet Archive item skipped: {type(exc).__name__}.")
     return None
 
@@ -567,8 +603,16 @@ def fetch_free_historical_image(query, query_tokens=None, reject_candidate=None)
     print(f"[Archive Visual] Trying free image sources with {len(queries)} bounded subject queries.")
     # Openverse is intentionally disabled until its anonymous/authenticated API path is verified.
     for source in (_wikimedia, _internet_archive, _library_of_congress):
-        result = source(queries, tokens) if reject_candidate is None else source(queries, tokens, reject_candidate=reject_candidate)
-        if result:
-            return result
+        try:
+            result = source(queries, tokens) if reject_candidate is None else source(queries, tokens, reject_candidate=reject_candidate)
+        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
+            print(f"[Archive Visual] {getattr(source, '__name__', 'provider')} failed safely: {type(exc).__name__}.")
+            continue
+        if isinstance(result, dict):
+            content = result.get("content")
+            if isinstance(content, (bytes, bytearray)) and len(content) >= 12000:
+                result["content"] = bytes(content)
+                return result
+            print(f"[Archive Visual] {getattr(source, '__name__', 'provider')} returned an invalid media payload; continuing.")
     print("[Archive Visual] Wikimedia, Internet Archive and Library of Congress exhausted bounded relevant searches (Openverse disabled pending auth verification).")
     return None
