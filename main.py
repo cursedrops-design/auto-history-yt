@@ -261,7 +261,7 @@ def call_pollinations_json(prompt):
     import requests
 
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    catalog_response = requests.get("https://gen.pollinations.ai/text/models?free=true&limit=4", timeout=30)
+    catalog_response = requests.get("https://gen.pollinations.ai/text/models?free=true&limit=4", timeout=(1, 2))
     if not catalog_response.ok:
         raise RuntimeError(f"Pollinations free-model catalog failed (HTTP {catalog_response.status_code}).")
     catalog = catalog_response.json()
@@ -303,9 +303,9 @@ def call_pollinations_json(prompt):
             errors.append(f"HTTP {response.status_code}")
             retry_after = response.headers.get("Retry-After", "5")
             try:
-                wait_seconds = min(5, max(1, int(float(retry_after))))
+                wait_seconds = min(3, max(1, int(float(retry_after))))
             except (TypeError, ValueError):
-                wait_seconds = 5
+                wait_seconds = 3
             if attempt == 0:
                 print(f"[Pollinations Recovery] HTTP {response.status_code}; retrying immediately.")
                 pass  # Retry immediately; provider attempt is bounded to 3s.
@@ -354,7 +354,7 @@ def call_gemini_json_with_retry(prompt, max_retries=4):
         return call_free_text_json(prompt)
 
     last_error = None
-    for attempt in range(max_retries):
+    for attempt in range(min(1, max_retries)):
         try:
             res = client.models.generate_content(
                 model=GEMINI_MODEL,
@@ -378,7 +378,7 @@ def call_gemini_json_with_retry(prompt, max_retries=4):
                 )
                 break
             if attempt + 1 < max_retries and _is_retryable_ai_error(exc):
-                wait_sec = 5
+                wait_sec = 0
                 print(
                     f"[Gemini Retry {attempt + 1}/{max_retries}] Temporary provider failure: {exc}. "
                     "Retrying immediately within the 3s provider-attempt policy."
@@ -389,9 +389,9 @@ def call_gemini_json_with_retry(prompt, max_retries=4):
                 wait_sec = 5
                 print(
                     f"[Gemini Retry {attempt + 1}/{max_retries}] Invalid/failed response: {exc}. "
-                    f"Retrying in {wait_sec}s..."
+                    "Retrying immediately."
                 )
-                time.sleep(wait_sec)
+                pass  # Immediate failover; no retry sleep.
                 continue
             print(f"[Gemini] Failed after {max_retries} attempts: {exc}")
 
@@ -513,7 +513,7 @@ Original narration:
                 f"attempt {repair_attempt}/3 failed: {last_error}"
             )
             if repair_attempt < 3:
-                time.sleep(5)
+                pass  # Immediate failover; no retry sleep.
         if last_error is not None:
             raise ValueError(
                 f"Block {block_num}, segment {segment_index} could not be repaired "
