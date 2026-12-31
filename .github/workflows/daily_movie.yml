@@ -240,6 +240,11 @@ jobs:
           import os
           from pathlib import Path
           checkpoint = json.loads(Path("build_cache/checkpoint.json").read_text(encoding="utf-8"))
+          if checkpoint.get("pipeline_version") != 2:
+              raise SystemExit("Checkpoint is not from the continuous documentary pipeline.")
+          blueprint = checkpoint.get("blueprint") or {}
+          if not isinstance(blueprint.get("documentary"), dict) or "chapters" in blueprint:
+              raise SystemExit("Checkpoint blueprint is not a single continuous documentary.")
           run_marker = str(checkpoint.get("run_marker") or "")
           if not run_marker:
               raise SystemExit("Checkpoint has no run_marker.")
