@@ -133,43 +133,52 @@ _GROQ_NEXT_REQUEST_AT = 0.0
 
 
 def call_groq_json(prompt):
-    """Generate strict JSON with compatibility, transient-error and empty-output recovery."""
+    """Generate strict JSON and rotate models immediately when Groq rate-limits one."""
     api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
         raise RuntimeError("GROQ_API_KEY is not configured; cannot use Groq fallback.")
 
-    import re
     import requests
 
     global _GROQ_NEXT_REQUEST_AT
-    model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
+    primary_model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+    configured_fallbacks = os.environ.get("GROQ_FALLBACK_MODELS", "").split(",")
+    default_fallbacks = (
+        "openai/gpt-oss-20b",
+        "llama-3.3-70b-versatile",
+    )
+    models = []
+    for candidate in (primary_model, *configured_fallbacks, *default_fallbacks):
+        candidate = candidate.strip()
+        if candidate and candidate not in models:
+            models.append(candidate)
+
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     errors = []
-    # Try JSON mode first, then ordinary completion with a stricter JSON-only instruction,
-    # then a compact retry. All responses are still parsed and structurally validated locally.
-    request_modes = (
-        ("json_mode", True, prompt),
-        ("plain_json", False, prompt + "\n\nIMPORTANT: Your previous response was not valid JSON. Return exactly one complete JSON object. Do not use markdown, fences, comments, or explanations. Do not omit required keys or array items."),
-        ("compact_plain_json", False, prompt + "\n\nOUTPUT RULE: Return one complete syntactically valid JSON object only. Keep every required field. No markdown or prose."),
-    )
+    rate_limited_models = []
 
-    for mode_name, use_json_mode, request_prompt in request_modes:
-        payload = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": "Return one complete valid JSON object only. No markdown or commentary."},
-                {"role": "user", "content": request_prompt},
-            ],
-            "temperature": 0.1,
-            "max_completion_tokens": 8192,
-        }
-        if use_json_mode:
-            payload["response_format"] = {"type": "json_object"}
+    for model in models:
+        # A 429 is model/provider capacity feedback, not a JSON-format problem.
+        # Do not waste further requests trying alternate JSON formats on that model.
+        model_rate_limited = False
+        for mode_name, use_json_mode, request_prompt in (
+            ("json_mode", True, prompt),
+            ("plain_json", False, prompt + "\n\nReturn exactly one complete valid JSON object. No markdown or explanation."),
+        ):
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": "Return one complete valid JSON object only. No markdown or commentary."},
+                    {"role": "user", "content": request_prompt},
+                ],
+                "temperature": 0.1,
+                "max_completion_tokens": 8192,
+            }
+            if use_json_mode:
+                payload["response_format"] = {"type": "json_object"}
 
-        for attempt in range(3):
             wait_for_slot = _GROQ_NEXT_REQUEST_AT - time.monotonic()
             if wait_for_slot > 0:
-                print(f"[Groq Queue] Waiting {wait_for_slot:.1f}s before the next request.")
                 time.sleep(min(5.0, wait_for_slot))
             try:
                 response = requests.post(
@@ -177,60 +186,49 @@ def call_groq_json(prompt):
                     headers=headers, json=payload, timeout=150,
                 )
                 _GROQ_NEXT_REQUEST_AT = time.monotonic() + 2.0
-                if response.status_code == 429:
-                    body = response.text or ""
-                    retry_after = response.headers.get("Retry-After", "")
-                    match = re.search(r"try again in ([0-9.]+)s", body, re.I)
-                    try:
-                        delay = float(retry_after) if retry_after else (float(match.group(1)) if match else 10.0)
-                    except (TypeError, ValueError):
-                        delay = 10.0
-                    delay = 5.0  # Fast bounded retry; do not wait on long provider Retry-After values.
-                    errors.append(f"{mode_name} HTTP 429; waiting {delay:.1f}s")
-                    if attempt < 2:
-                        print(f"[Groq Rate Limit] Retrying {mode_name} in {delay:.1f}s.")
-                        time.sleep(delay)
-                        continue
-                    break
-                if response.status_code in (500, 502, 503, 504):
-                    detail = (response.text or response.reason or "")[:500]
-                    errors.append(f"{mode_name} HTTP {response.status_code}: {detail}")
-                    if attempt < 2:
-                        delay = 5
-                        print(f"[Groq Retry] {mode_name} server error; retrying in {delay}s.")
-                        time.sleep(delay)
-                        continue
-                    break
-                if not response.ok:
-                    detail = (response.text or response.reason or "No error body")[:1000]
-                    errors.append(f"{mode_name} HTTP {response.status_code}: {detail}")
-                    # JSON-mode incompatibility proceeds to the plain JSON request mode.
-                    break
+            except Exception as exc:
+                errors.append(f"{model}/{mode_name}: {type(exc).__name__}: {exc}")
+                continue
 
+            if response.status_code == 429:
+                errors.append(f"{model}/{mode_name}: HTTP 429; switching model without waiting")
+                rate_limited_models.append(model)
+                model_rate_limited = True
+                break
+            if response.status_code in (500, 502, 503, 504):
+                errors.append(f"{model}/{mode_name}: HTTP {response.status_code}")
+                continue
+            if not response.ok:
+                detail = (response.text or response.reason or "")[:500]
+                errors.append(f"{model}/{mode_name}: HTTP {response.status_code}: {detail}")
+                # JSON-mode incompatibility is the one case where plain JSON is useful.
+                continue
+
+            try:
                 result = response.json()
                 choices = result.get("choices") or []
                 content = (choices[0].get("message") or {}).get("content") if choices else None
                 if isinstance(content, list):
                     content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-                try:
-                    parsed = parse_json_response(content)
-                    if not isinstance(parsed, dict):
-                        raise ValueError("Groq JSON response must be an object.")
-                    print(f"[AI Fallback] Groq model {model} returned valid JSON via {mode_name}.")
-                    return parsed
-                except Exception as parse_error:
-                    errors.append(f"{mode_name} response parse/validation: {type(parse_error).__name__}: {parse_error}")
-                    print(f"[Groq JSON Recovery] {mode_name} returned invalid/empty JSON; trying recovery path.")
-                    break
+                parsed = parse_json_response(content)
+                if not isinstance(parsed, dict):
+                    raise ValueError("Groq JSON response must be an object.")
+                print(f"[AI Fallback] Groq model {model} returned valid JSON via {mode_name}.")
+                return parsed
             except Exception as exc:
-                errors.append(f"{mode_name} attempt {attempt + 1}/3: {type(exc).__name__}: {exc}")
-                print(f"[AI Fallback] Groq {mode_name} attempt {attempt + 1}/3 failed: {errors[-1]}")
-                if attempt < 2 and _is_retryable_ai_error(exc):
-                    time.sleep(5)
-                    continue
-                break
+                errors.append(f"{model}/{mode_name}: invalid JSON: {type(exc).__name__}: {exc}")
+                # Try the plain JSON prompt on this same model, then rotate.
 
-    raise RuntimeError("Groq JSON generation failed after JSON-mode and plain-JSON recovery. " + " | ".join(errors[-8:]))
+        if model_rate_limited:
+            print(f"[Groq Rate Limit] {model} returned HTTP 429; immediately trying the next configured model.")
+            continue
+
+    if rate_limited_models:
+        raise RuntimeError(
+            "Groq rate-limited every attempted model; no configured model could accept the narration request. "
+            "Models: " + ", ".join(rate_limited_models) + ". Details: " + " | ".join(errors[-8:])
+        )
+    raise RuntimeError("Groq JSON generation failed across configured model fallbacks. " + " | ".join(errors[-8:]))
 
 
 def call_gemini_json_with_retry(prompt, max_retries=4):
