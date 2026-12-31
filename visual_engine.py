@@ -155,7 +155,7 @@ def _video_frame_fingerprints(video_path):
     return hashes
 
 
-def claim_unique_rendered_visual(video_path, label="documentary visual", max_distance=8):
+def claim_unique_rendered_visual(video_path, label="documentary visual", max_distance=8, check_global_duplicates=True):
     """Atomically reject repeated/near-repeated video frames and persist fresh fingerprints."""
     path = _commons_used_assets_path(video_path)
     data = _load_used_commons_assets(video_path)
@@ -172,25 +172,32 @@ def claim_unique_rendered_visual(video_path, label="documentary visual", max_dis
     if within_clip_motion <= 1:
         print("[Visual Quality Gate] Static/near-static frame sequence rejected; real temporal change is required.")
         return False
-    previous = data.get("video_phash", [])
-    matches = 0
-    for candidate in candidate_hashes:
-        candidate_value = int(candidate, 16)
-        if any(
-            (candidate_value ^ int(old, 16)).bit_count() <= max_distance
-            for old in previous
-            if isinstance(old, str)
-        ):
-            matches += 1
-    if matches >= 2:
-        print(f"[Visual Quality Gate] Repeated/near-repeated video footage rejected: {label}.")
-        return False
-    data["video_phash"].extend(candidate_hashes)
-    temp = path + ".tmp"
-    with open(temp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
-    os.replace(temp, path)
-    print(f"[Visual Proof] Unique video-frame fingerprints locked for {label}.")
+    if check_global_duplicates:
+        previous = data.get("video_phash", [])
+        matches = 0
+        for candidate in candidate_hashes:
+            candidate_value = int(candidate, 16)
+            if any(
+                (candidate_value ^ int(old, 16)).bit_count() <= max_distance
+                for old in previous
+                if isinstance(old, str)
+            ):
+                matches += 1
+        if matches >= 2:
+            print(f"[Visual Quality Gate] Repeated/near-repeated video footage rejected: {label}.")
+            return False
+        data["video_phash"].extend(candidate_hashes)
+        temp = path + ".tmp"
+        with open(temp, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+        os.replace(temp, path)
+        print(f"[Visual Proof] Unique video-frame fingerprints locked for {label}.")
+    else:
+        # Still-image renderers already enforce source-image uniqueness before encoding:
+        # AI/archive images use the global image fingerprint gate; bundled plates use
+        # the adjacent-only gate. Comparing their Ken Burns frames against the flat
+        # historical video-frame registry wrongly rejects permitted non-adjacent reuse.
+        print(f"[Visual Proof] Source-image duplicate policy passed; temporal motion verified for {label}.")
     return True
 
 
