@@ -34,6 +34,10 @@ class ContinuousDocumentaryArchitectureTests(unittest.TestCase):
         self.assertIn("documentary_script.json", self.source)
         self.assertNotIn("chapter_", self.source)
 
+    def test_checkpoint_version_prevents_legacy_output_reuse(self):
+        self.assertIn('"pipeline_version":2', self.source)
+        self.assertIn('checkpoint.get("pipeline_version") != 2', self.source)
+
     def test_blueprint_is_documentary_metadata_not_an_array(self):
         self.assertIn('"documentary":{{', self.source)
         self.assertIn('"documentary_title"', self.source)
