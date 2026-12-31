@@ -44,7 +44,7 @@ def commons_get(url, **kwargs):
     for attempt in range(3):
         wait = _COMMONS_NEXT_REQUEST_AT - time.monotonic()
         if wait > 0:
-            time.sleep(min(5.0, wait))
+            pass  # No cooldown sleep; move to the next free source immediately.
         response = requests.get(url, **kwargs)
         _COMMONS_NEXT_REQUEST_AT = time.monotonic() + 1.5
         if response.status_code not in (429, 500, 502, 503, 504):
@@ -57,7 +57,7 @@ def commons_get(url, **kwargs):
         if attempt < 2:
             delay = min(5.0, max(2.0, delay))
             print(f"[Visual] Wikimedia HTTP {response.status_code}; retrying after {delay:.1f}s (attempt {attempt + 1}/3).")
-            time.sleep(delay)
+            pass  # Immediate provider failover; no retry sleep.
             continue
         _COMMONS_BLOCKED_UNTIL = time.monotonic() + min(5.0, max(3.0, delay))
         print(f"[Visual] Wikimedia HTTP {response.status_code}; circuit breaker opened for {int(_COMMONS_BLOCKED_UNTIL - time.monotonic())}s.")
@@ -646,7 +646,7 @@ def fetch_internet_archive_broll(query, duration_sec, out_mp4):
     headers = {"User-Agent": "AutoHistoryYT/2.3 (public-domain archival documentary footage)"}
     try:
         response = requests.get("https://archive.org/advancedsearch.php", params=params,
-                                headers=headers, timeout=(8, 25))
+                                headers=headers, timeout=(1, 2))
         if not response.ok:
             print(f"[Internet Archive] Search failed (HTTP {response.status_code}); trying Wikimedia video.")
             return None
@@ -675,7 +675,7 @@ def fetch_internet_archive_broll(query, duration_sec, out_mp4):
             continue
         try:
             meta = requests.get(f"https://archive.org/metadata/{urllib.parse.quote(identifier)}",
-                                headers=headers, timeout=(8, 25))
+                                headers=headers, timeout=(1, 2))
             if not meta.ok:
                 continue
             files = meta.json().get("files", [])
@@ -703,7 +703,7 @@ def fetch_internet_archive_broll(query, duration_sec, out_mp4):
         media_url = "https://archive.org/download/" + urllib.parse.quote(identifier, safe="") + "/" + urllib.parse.quote(filename, safe="")
         raw_path = f"{out_mp4}_ia_raw"
         try:
-            with requests.get(media_url, headers=headers, timeout=(10, 90), stream=True) as media:
+            with requests.get(media_url, headers=headers, timeout=(1, 2), stream=True) as media:
                 if media.status_code in (403, 404, 429):
                     print(f"[Internet Archive] Media download HTTP {media.status_code}; trying next item.")
                     continue
@@ -790,7 +790,7 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
     try:
         response = None
         try:
-            response = commons_get(url, params=params, headers=headers, timeout=15)
+            response = commons_get(url, params=params, headers=headers, timeout=(1, 2))
             response.raise_for_status()
         except requests.RequestException as search_error:
             print(f"[Visual] Wikimedia B-roll search unavailable: {type(search_error).__name__}.")
@@ -822,7 +822,7 @@ def fetch_wikimedia_broll(query, duration_sec, out_mp4):
             if not vid_url.lower().endswith((".webm", ".ogv", ".mp4")):
                 continue
             try:
-                r = commons_get(vid_url, headers=headers, timeout=30)
+                r = commons_get(vid_url, headers=headers, timeout=(1, 2))
                 if r.status_code == 429 or r.status_code >= 500:
                     print(f"[Visual] Wikimedia media HTTP {r.status_code}; skipping to avoid wasting scene time.")
                     continue
@@ -1041,7 +1041,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
 
     try:
         model_response = requests.get(
-            f"{api_root}/status/models", headers=headers, timeout=(8, 20)
+            f"{api_root}/status/models", headers=headers, timeout=(1, 2)
         )
         if not model_response.ok:
             if getattr(model_response, "status_code", None) == 401:
@@ -1049,7 +1049,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 print("[AI Horde] HTTP 401 during model discovery; disabling this provider for the run. Free archive fallback continues.")
                 return None
             if getattr(model_response, "status_code", None) == 429:
-                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 5
+                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic()
                 _record_ai_horde_failure("model discovery HTTP 429")
                 print("[AI Horde] Model discovery rate-limited; 5s cooldown opened.")
             else:
@@ -1078,10 +1078,10 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
         return None
 
     try:
-        max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "5"))
+        max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "3"))
     except (TypeError, ValueError):
         max_wait = 5
-    max_wait = min(5, max(3, max_wait))
+    max_wait = min(3, max(0, max_wait))
 
     for attempt in range(max(1, int(max_attempts))):
         seed = random.randint(1, 2_000_000_000)
@@ -1121,14 +1121,14 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 f"{api_root}/generate/async",
                 headers=headers,
                 json=payload,
-                timeout=(8, 25),
+                timeout=(1, 2),
             )
             if getattr(submitted, "status_code", None) == 401:
                 _AI_HORDE_DISABLED_FOR_RUN = True
                 print("[AI Horde] Submit HTTP 401 (unauthorized key); disabling Horde immediately for this run. Continuing with free archive sources.")
                 return None
             if getattr(submitted, "status_code", None) == 429:
-                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 5
+                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic()
                 _record_ai_horde_failure("submit HTTP 429")
                 print("[AI Horde] Submit HTTP 429; opening a 5s provider cooldown without retrying.")
                 return None
@@ -1183,11 +1183,11 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             poll_errors = 0
             poll_429s = 0
             while time.monotonic() < deadline:
-                time.sleep(wait_seconds)
+                pass  # Poll again only within the 3s attempt budget.
                 check = requests.get(
                     f"{api_root}/generate/check/{request_id}",
                     headers=headers,
-                    timeout=(5, 15),
+                    timeout=(1, 2),
                 )
                 if check is None:
                     poll_errors += 1
@@ -1198,7 +1198,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     if check.status_code == 429:
                         poll_429s += 1
                         if poll_429s >= 2:
-                            _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                            _AI_HORDE_COOLDOWN_UNTIL = time.monotonic()
                             print("[AI Horde] Repeated queue-check HTTP 429; opening a 5s cooldown.")
                             break
                     if check.status_code in (404, 429, 500, 502, 503, 504):
@@ -1251,7 +1251,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     requests.delete(
                         f"{api_root}/generate/status/{request_id}",
                         headers=headers,
-                        timeout=(5, 10),
+                        timeout=(1, 2),
                     )
                     print(f"[AI Horde] Cancelled unfinished request {request_id} after bounded wait.")
                 except requests.RequestException:
@@ -1261,7 +1261,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             status = requests.get(
                 f"{api_root}/generate/status/{request_id}",
                 headers=headers,
-                timeout=(8, 25),
+                timeout=(1, 2),
             )
             status.raise_for_status()
             status_data = status.json()
@@ -1285,7 +1285,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     image_response = requests.get(
                         image_ref,
                         headers={"User-Agent": headers["User-Agent"]},
-                        timeout=(8, 25),
+                        timeout=(1, 2),
                     )
                     image_response.raise_for_status()
                     content = image_response.content
@@ -1335,7 +1335,7 @@ def _generate_pollinations_classic_image(prompt):
             url,
             params={"width": 768, "height": 432, "nologo": "true", "enhance": "true"},
             headers={"User-Agent": "AutoHistoryYT/2.2 (free documentary image generation)"},
-            timeout=(10, 90),
+            timeout=(1, 2),
         )
         if response.status_code == 429:
             print("[Pollinations] Free classic endpoint rate-limited this runner; moving to archive sources.")
