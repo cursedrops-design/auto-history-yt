@@ -3,6 +3,11 @@ name: Daily 3-Hour Global History Documentary
 run-name: Documentary production (recovery attempt ${{ github.event.inputs.recovery_attempt || '0' }}, source run ${{ github.event.inputs.recovery_run_id || '0' }})
 
 on:
+  push:
+    branches:
+      - production-run-once-20261231
+    paths:
+      - .github/workflows/daily_movie.yml
   schedule:
     - cron: '0 4 * * *'
   workflow_dispatch:
