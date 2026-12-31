@@ -1,4 +1,4 @@
-"""Free, bounded, keyless historical-image fallbacks.
+"""Free, three-second-bounded, keyless historical-image fallbacks.
 
 The production queue is Wikimedia Commons, Internet Archive, then Library of
 Congress (Openverse remains disabled until its auth path is verified). Accepted
@@ -25,7 +25,7 @@ WIKIMEDIA_COOLDOWN_SECONDS = 0
 _SOURCE_CIRCUITS = {}
 _SOURCE_FAILURE_LIMIT = 2
 _SOURCE_COOLDOWN_SECONDS = 0
-_SOURCE_REQUEST_ATTEMPTS = 2
+_SOURCE_REQUEST_ATTEMPTS = 1
 STOP_WORDS = {
     "the", "and", "for", "from", "with", "into", "over", "under", "this",
     "that", "lost", "history", "historical", "documentary", "scene",
@@ -143,7 +143,7 @@ def _get_with_backoff(url, **kwargs):
             except (TypeError, ValueError):
                 delay = min(8, 2 ** attempt * 2)
             delay = min(5, max(1, delay))
-            print(f"[Archive Visual] {host} HTTP {status}; one bounded retry in {delay:.1f}s.")
+            print(f"[Archive Visual] {host} HTTP {status}; handing off immediately.")
             pass  # Skip backoff and hand off to the next free archive.
         except requests.Timeout as exc:
             _record_source_failure(host)
@@ -151,7 +151,7 @@ def _get_with_backoff(url, **kwargs):
                 print(f"[Archive Visual] {host} timed out; bounded retries exhausted.")
                 return None
             delay = min(3, 2 ** attempt)
-            print(f"[Archive Visual] {host} timeout ({type(exc).__name__}); retrying once in {delay}s.")
+            print(f"[Archive Visual] {host} timeout ({type(exc).__name__}); handing off immediately.")
             pass  # Skip backoff and hand off to the next free archive.
         except requests.RequestException as exc:
             _record_source_failure(host)
