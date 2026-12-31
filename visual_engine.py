@@ -1128,9 +1128,9 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 print("[AI Horde] Submit HTTP 401 (unauthorized key); disabling Horde immediately for this run. Continuing with free archive sources.")
                 return None
             if getattr(submitted, "status_code", None) == 429:
-                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 5
                 _record_ai_horde_failure("submit HTTP 429")
-                print("[AI Horde] Submit HTTP 429; opening a 90s provider cooldown without retrying.")
+                print("[AI Horde] Submit HTTP 429; opening a 5s provider cooldown without retrying.")
                 return None
 
             if submitted is not None and submitted.status_code == 400:
@@ -1199,7 +1199,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                         poll_429s += 1
                         if poll_429s >= 2:
                             _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
-                            print("[AI Horde] Repeated queue-check HTTP 429; opening a 90s cooldown.")
+                            print("[AI Horde] Repeated queue-check HTTP 429; opening a 5s cooldown.")
                             break
                     if check.status_code in (404, 429, 500, 502, 503, 504):
                         poll_errors += 1
@@ -1242,7 +1242,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 if state.get("done"):
                     completed = True
                     break
-                wait_seconds = min(10, wait_seconds + 1)
+                wait_seconds = min(5, wait_seconds + 1)
 
             if not completed:
                 _record_ai_horde_failure("bounded worker queue wait exhausted")
