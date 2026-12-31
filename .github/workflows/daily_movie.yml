@@ -114,7 +114,7 @@ jobs:
               fi
               echo "[Assets] Missing/empty generated assets: ${missing[*]}" >&2
             fi
-            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 10)); fi
+            if [ "$attempt" -lt 3 ]; then sleep 5; fi
           done
           echo "Asset generation failed after 3 attempts." >&2
           exit 1
@@ -160,7 +160,7 @@ jobs:
               exit "$pipeline_status"
             fi
             if [ "$attempt" -lt 3 ]; then
-              sleep $((attempt * 30))
+              sleep 5
             fi
           done
           echo "Documentary pipeline failed after 3 checkpoint-aware attempts." >&2
