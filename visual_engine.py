@@ -753,8 +753,21 @@ def _select_ai_horde_models(model_rows):
     return list(dict.fromkeys(selected))
 
 
+_AI_HORDE_CONSECUTIVE_400S = 0
+_AI_HORDE_DISABLED_FOR_RUN = False
+_AI_HORDE_400_LIMIT = 3
+
+
 def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
-    """Generate a fresh scene image through AI Horde with bounded, cancellable queue polling."""
+    """Generate a fresh scene image; three consecutive HTTP 400s open a run-level circuit breaker."""
+    global _AI_HORDE_CONSECUTIVE_400S, _AI_HORDE_DISABLED_FOR_RUN
+    if _AI_HORDE_DISABLED_FOR_RUN:
+        print("[AI Horde] Run-level circuit breaker is open after repeated HTTP 400 responses; skipping provider.")
+        return None
+    global _AI_HORDE_CONSECUTIVE_400S, _AI_HORDE_DISABLED_FOR_RUN
+    if _AI_HORDE_DISABLED_FOR_RUN:
+        print("[AI Horde] Run-level circuit breaker is open; skipping provider for this segment.")
+        return None
     api_root = "https://aihorde.net/api/v2"
     headers = {
         "apikey": os.environ.get("AI_HORDE_API_KEY", "0000000000"),
@@ -870,6 +883,17 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     )
                     time.sleep(delay)
 
+            if submitted is not None and submitted.status_code == 400:
+                _AI_HORDE_CONSECUTIVE_400S += 1
+                raw_body = (submitted.text or "")[:4000]
+                print(f"[AI Horde] HTTP 400 raw response body ({_AI_HORDE_CONSECUTIVE_400S}/{_AI_HORDE_400_LIMIT} consecutive): {raw_body}")
+                if _AI_HORDE_CONSECUTIVE_400S >= _AI_HORDE_400_LIMIT:
+                    _AI_HORDE_DISABLED_FOR_RUN = True
+                    print("[AI Horde] Circuit breaker OPEN for this production run after 3 consecutive HTTP 400s; archive fallback will continue.")
+                    return None
+                continue
+            if submitted is not None and submitted.status_code not in (429, 500, 502, 503, 504):
+                _AI_HORDE_CONSECUTIVE_400S = 0
             if submitted is None or submitted.status_code not in (200, 202):
                 status_code = submitted.status_code if submitted is not None else "no-response"
                 detail = ""
