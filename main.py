@@ -27,7 +27,8 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-TOTAL_CHAPTERS = 24  # Single continuous 2.5-to-3-hour movie run
+TOTAL_CHAPTERS = 1  # One continuous documentary; no internal chapter divisions
+TOTAL_BLOCKS = 144  # 432 narration segments target approximately three hours
 WORK_DIR = "build_cache"
 VERIFIED_MAPS_PATH = "verified_historical_maps.json"
 os.makedirs(WORK_DIR, exist_ok=True)
@@ -301,7 +302,7 @@ def generate_movie_blueprint(used_topics, learning_brief):
         }}
       ]
     }}
-    Generate exactly {TOTAL_CHAPTERS} sequential chapters covering the complete story from origins, investigation, theories, global impact, to final unanswered questions.
+    Generate exactly one continuous documentary unit. Its title is the full documentary topic, not a chapter heading. The summary_focus must cover the complete story from origins through events, evidence, interpretations, consequences, and unresolved questions. Do not create internal chapters.
     """
     return call_gemini_json_with_retry(prompt)
 
@@ -310,8 +311,8 @@ def _validate_chapter_script(data):
     """Reject incomplete model output instead of silently building a broken chapter."""
     if not isinstance(data, dict) or not isinstance(data.get("blocks"), list):
         raise ValueError("Chapter response must contain a blocks array.")
-    if len(data["blocks"]) != 6:
-        raise ValueError(f"Expected 6 script blocks, received {len(data['blocks'])}.")
+    if len(data["blocks"]) != TOTAL_BLOCKS:
+        raise ValueError(f"Expected {TOTAL_BLOCKS} script blocks, received {len(data['blocks'])}.")
     total_segments = 0
     for block_index, block in enumerate(data["blocks"], start=1):
         segments = block.get("segments") if isinstance(block, dict) else None
@@ -332,8 +333,9 @@ def _validate_chapter_script(data):
                 segment["emotion"] = "solemn"
             segment.setdefault("visual_query", "Historically accurate documentary scene")
             total_segments += 1
-    if total_segments != 18:
-        raise ValueError(f"Expected 18 narration segments, received {total_segments}.")
+    expected_segments = TOTAL_BLOCKS * 3
+    if total_segments != expected_segments:
+        raise ValueError(f"Expected {expected_segments} narration segments, received {total_segments}.")
     return data
 
 
@@ -398,16 +400,16 @@ def generate_chapter_script(topic, chapter_info, prev_hook, learning_brief):
     blocks = []
     errors = []
 
-    for block_num in range(1, 7):
+    for block_num in range(1, TOTAL_BLOCKS + 1):
         continuity_hook = (
             str(blocks[-1]["segments"][-1]["narration"]).strip()
             if blocks else str(prev_hook or "")
         )
         prompt = f"""
-Create ONLY block {block_num} of 6 for a factual, cinematic English documentary.
+Create ONLY block {block_num} of {TOTAL_BLOCKS} for one continuous, factual, cinematic English history documentary. This is NOT a multi-chapter series.
 Movie: "{topic}"
-Chapter {chapter_num}: "{chapter_info['chapter_title']}"
-Chapter focus: {chapter_info['summary_focus']}
+Full documentary: "{chapter_info['chapter_title']}"
+Continuous narrative focus: {chapter_info['summary_focus']}
 Previous chapter/block ending to continue naturally from: "{continuity_hook}"
 Performance lessons (use only if supported by measurements):
 {lessons}
@@ -474,7 +476,7 @@ Do not invent quotations, facts, dates or evidence. Do not write any other block
     result = _validate_chapter_script({"blocks": blocks})
     print(
         f"[Chapter {chapter_num}] Complete script validated: "
-        "6 independently generated blocks, 18 narration segments."
+        f"{TOTAL_BLOCKS} blocks and {TOTAL_BLOCKS * 3} narration segments validated as one continuous documentary."
     )
     return result
 
@@ -536,7 +538,7 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
     ch_num = chapter_info["chapter_num"]
     ch_mp4 = os.path.join(WORK_DIR, f"chapter_{ch_num:02d}.mp4")
 
-    print(f"[Chapter {ch_num}/{TOTAL_CHAPTERS}] Generating script & visuals...")
+    print("[Documentary] Generating one continuous three-hour history feature...")
     script_cache = os.path.join(WORK_DIR, f"chapter_{ch_num:02d}_script.json")
     if os.path.exists(script_cache):
         try:
@@ -807,7 +809,7 @@ def _validate_blueprint(blueprint):
         raise ValueError("Movie blueprint topic/title cannot be empty.")
     chapters = blueprint["chapters"]
     if not isinstance(chapters, list) or len(chapters) != TOTAL_CHAPTERS:
-        raise ValueError(f"Movie blueprint must contain exactly {TOTAL_CHAPTERS} chapters.")
+        raise ValueError("Movie blueprint must contain exactly one continuous documentary unit; chapter divisions are disabled.")
     for index, chapter in enumerate(chapters, start=1):
         if not isinstance(chapter, dict) or int(chapter.get("chapter_num", 0)) != index:
             raise ValueError(f"Movie blueprint chapter sequence is invalid at chapter {index}.")
@@ -941,7 +943,7 @@ async def main():
                     except Exception as exc:
                         last_error = exc
                         print(
-                            f"[Chapter Recovery] Chapter {chapter_num} attempt {attempt}/5 failed: "
+                            f"[Documentary Recovery] Full feature attempt {attempt}/5 failed: "
                             f"{type(exc).__name__}: {exc}"
                         )
                         visual_failure = is_transient_visual_failure(exc)
@@ -957,7 +959,7 @@ async def main():
                             await asyncio.sleep(wait_seconds)
                 if last_error is not None:
                     raise RuntimeError(
-                        f"Chapter {chapter_num} could not be completed after 5 attempts."
+                        "The single continuous documentary could not be completed after 5 attempts."
                     ) from last_error
 
                 chapter_records[str(chapter_num)] = {
@@ -966,7 +968,7 @@ async def main():
                     "file": os.path.basename(chapter_path),
                 }
                 _save_pipeline_checkpoint(checkpoint)
-                print(f"[Checkpoint] Chapter {chapter_num}/{TOTAL_CHAPTERS} safely saved.")
+                print("[Checkpoint] Single documentary unit safely saved.")
 
             chapter_timestamps.append(
                 f"{format_timestamp(cumulative_sec)} - {chapter['chapter_title']}"
@@ -979,7 +981,7 @@ async def main():
             for chapter_path in chapter_files:
                 handle.write(f"file '{os.path.abspath(chapter_path)}'\n")
 
-        print("[Assembly] Merging all 24 verified chapters into one documentary...")
+        print("[Assembly] Finalizing one continuous documentary MP4; no chapter split...")
         subprocess.run([
             "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", master_list,
             "-c", "copy", final_movie
@@ -1002,7 +1004,7 @@ async def main():
 
     full_description = (
         f"{blueprint['youtube_description']}\n\n"
-        f"CHAPTERS:\n" + "\n".join(chapter_timestamps)
+        ""
     )
     video_id = upload_and_schedule_movie(
         video_path=final_movie,
