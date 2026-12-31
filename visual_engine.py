@@ -85,11 +85,11 @@ def _load_used_commons_assets(out_mp4):
             data = json.load(handle)
         if isinstance(data, dict):
             return {
-                "titles": list(data.get("titles", [])),
-                "sha256": list(data.get("sha256", [])),
-                "phash": list(data.get("phash", [])),
-                "video_phash": list(data.get("video_phash", [])) if isinstance(data.get("video_phash", []), list) else [],
-                "recent_visuals": list(data.get("recent_visuals", [])) if isinstance(data.get("recent_visuals", []), list) else [],
+                "titles": data.get("titles", []) if isinstance(data.get("titles", []), list) else [],
+                "sha256": data.get("sha256", []) if isinstance(data.get("sha256", []), list) else [],
+                "phash": data.get("phash", []) if isinstance(data.get("phash", []), list) else [],
+                "video_phash": data.get("video_phash", []) if isinstance(data.get("video_phash", []), list) else [],
+                "recent_visuals": data.get("recent_visuals", []) if isinstance(data.get("recent_visuals", []), list) else [],
             }
     except (OSError, json.JSONDecodeError):
         pass
@@ -692,8 +692,8 @@ _LAST_FALLBACK_ASSET_NAME = ""
 
 
 def _render_local_fallback_asset(prompt, out_mp4, recent_visuals=None, exclude_filenames=None):
+    """Render a bundled historical plate, rotating away from the immediately prior plate."""
     global _LAST_FALLBACK_ASSET_NAME
-    """Render a bundled, clearly illustrative historical plate when every online source is unavailable."""
     import shutil
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "historical_fallback")
     words = set(re.findall(r"[a-z0-9]+", str(prompt or "").lower()))
@@ -1299,8 +1299,9 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         source_kind = "bundled_fallback"
 
     try:
-        # Each still has already passed the strict cross-scene/cross-run duplicate gate.
-        # Apply continuous camera movement to that fresh image; this is not AI-generated video.
+        # Live AI/archive images pass the strict global duplicate gate. Bundled plates
+        # pass the adjacent-only gate above so the small offline pack can be reused safely.
+        # Apply camera movement to the accepted still; this is not AI-generated video.
         frame_count = max(24, int(round(float(duration_sec) * 24)))
         run_cmd([
             "ffmpeg", "-y", "-loop", "1", "-framerate", "24", "-i", img_path,
