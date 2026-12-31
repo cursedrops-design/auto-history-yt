@@ -49,6 +49,7 @@ def generate_horde_text(prompt, timeout_seconds=3):
         return (min(1.0, remaining), min(2.0, remaining))
 
     request_id = None
+    terminal = False
     try:
         response = requests.post(
             f"{BASE_URL}/v2/generate/text/async",
@@ -77,6 +78,7 @@ def generate_horde_text(prompt, timeout_seconds=3):
             if result.get("faulted"):
                 raise RuntimeError("AI Horde worker faulted the text-generation request.")
             if result.get("done"):
+                terminal = True
                 generations = result.get("generations") or []
                 for generation in generations:
                     if not isinstance(generation, dict):
@@ -92,7 +94,7 @@ def generate_horde_text(prompt, timeout_seconds=3):
             time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
         raise TimeoutError("AI Horde worker queue exceeded the 3-second generation budget.")
     finally:
-        if request_id:
+        if request_id and not terminal:
             try:
                 requests.delete(
                     f"{BASE_URL}/v2/generate/text/status/{request_id}",
