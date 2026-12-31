@@ -1051,7 +1051,7 @@ async def main():
             saved_plan = json.loads(open(duration_plan_path, "r", encoding="utf-8").read())
             if saved_plan.get("target_duration_minutes") == blueprint["documentary"]["target_duration_minutes"]:
                 saved_count = int(saved_plan.get("batch_count", 0))
-                if calculate_batch_count(90) <= saved_count <= calculate_batch_count(660):
+                if calculate_batch_count(5) <= saved_count <= calculate_batch_count(660):
                     TOTAL_BLOCKS = saved_count
                     print(f"[Duration Plan] Resuming measured runtime plan with {TOTAL_BLOCKS} internal batches.")
         except (OSError, ValueError, TypeError):
