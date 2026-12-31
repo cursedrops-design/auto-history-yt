@@ -1,0 +1,37 @@
+"""Regression tests for immediate Groq model rotation on HTTP 429."""
+import ast
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = (ROOT / "main.py").read_text(encoding="utf-8")
+TREE = ast.parse(SOURCE)
+FUNCTION = next(
+    node for node in TREE.body
+    if isinstance(node, ast.FunctionDef) and node.name == "call_groq_json"
+)
+
+
+class GroqRateLimitFailoverTests(unittest.TestCase):
+    def test_primary_and_fallback_models_are_configurable(self):
+        source = ast.get_source_segment(SOURCE, FUNCTION)
+        self.assertIn("GROQ_FALLBACK_MODELS", source)
+        self.assertIn("openai/gpt-oss-20b", source)
+        self.assertIn("llama-3.3-70b-versatile", source)
+
+    def test_http_429_switches_model_without_json_mode_retries(self):
+        source = ast.get_source_segment(SOURCE, FUNCTION)
+        self.assertIn("response.status_code == 429", source)
+        self.assertIn("rate_limited_models.append(model)", source)
+        self.assertIn("if model_rate_limited:", source)
+        self.assertIn("continue", source)
+        self.assertNotIn("for attempt in range(3)", source)
+
+    def test_rate_limit_failure_is_reported_explicitly(self):
+        source = ast.get_source_segment(SOURCE, FUNCTION)
+        self.assertIn("Groq rate-limited every attempted model", source)
+        self.assertIn("no configured model could accept the narration request", source)
+
+
+if __name__ == "__main__":
+    unittest.main()
