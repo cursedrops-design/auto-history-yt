@@ -85,14 +85,15 @@ def _load_used_commons_assets(out_mp4):
             data = json.load(handle)
         if isinstance(data, dict):
             return {
-                "titles": list(data.get("titles", [])),
-                "sha256": list(data.get("sha256", [])),
-                "phash": list(data.get("phash", [])),
-                "video_phash": list(data.get("video_phash", [])),
+                "titles": data.get("titles", []) if isinstance(data.get("titles", []), list) else [],
+                "sha256": data.get("sha256", []) if isinstance(data.get("sha256", []), list) else [],
+                "phash": data.get("phash", []) if isinstance(data.get("phash", []), list) else [],
+                "video_phash": data.get("video_phash", []) if isinstance(data.get("video_phash", []), list) else [],
+                "recent_visuals": data.get("recent_visuals", []) if isinstance(data.get("recent_visuals", []), list) else [],
             }
     except (OSError, json.JSONDecodeError):
         pass
-    return {"titles": [], "sha256": [], "phash": [], "video_phash": []}
+    return {"titles": [], "sha256": [], "phash": [], "video_phash": [], "recent_visuals": []}
 
 
 def _perceptual_hash(content):
@@ -194,10 +195,10 @@ def claim_unique_rendered_visual(video_path, label="documentary visual", max_dis
 
 
 def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons"):
-    """Persist fingerprints only; never retain media bytes for future reuse."""
+    """Persist source fingerprints and a bounded adjacency history, never media bytes."""
     path = _commons_used_assets_path(out_mp4)
     data = _load_used_commons_assets(out_mp4)
-    title_key = str(title).strip().lower()
+    title_key = str(title or "").strip().lower()
     digest = hashlib.sha256(content).hexdigest()
     if title_key and title_key not in data["titles"]:
         data["titles"].append(title_key)
@@ -206,11 +207,39 @@ def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons")
     fingerprint = _perceptual_hash(content)
     if fingerprint and fingerprint not in data["phash"]:
         data["phash"].append(fingerprint)
+    recent = data.get("recent_visuals", [])
+    recent.append({
+        "sha256": digest,
+        "phash": fingerprint,
+        "title": title_key,
+        "source": str(source or ""),
+    })
+    data["recent_visuals"] = recent[-100:]
     temp = path + ".tmp"
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
     os.replace(temp, path)
 
+
+def _is_adjacent_duplicate_image(content, used_assets, max_distance=2):
+    """Reject exact/perceptual repeats only against the immediately previous scene."""
+    recent = used_assets.get("recent_visuals", [])
+    if not isinstance(recent, list) or not recent:
+        return False
+    previous = recent[-1]
+    if not isinstance(previous, dict):
+        return False
+    digest = hashlib.sha256(content).hexdigest()
+    if digest and digest == previous.get("sha256"):
+        return True
+    fingerprint = _perceptual_hash(content)
+    previous_hash = previous.get("phash")
+    if not fingerprint or not isinstance(previous_hash, str):
+        return False
+    try:
+        return (int(fingerprint, 16) ^ int(previous_hash, 16)).bit_count() <= max_distance
+    except (TypeError, ValueError):
+        return False
 
 def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
     """Legacy compatibility shim: historical media is never reused."""
@@ -659,8 +688,12 @@ def is_valid_image(img_path):
     return np.mean(img) > 15.0 and np.std(img) > 10.0
 
 
-def _render_local_fallback_asset(prompt, out_mp4):
-    """Render a bundled, clearly illustrative historical plate when every online source is unavailable."""
+_LAST_FALLBACK_ASSET_NAME = ""
+
+
+def _render_local_fallback_asset(prompt, out_mp4, recent_visuals=None, exclude_filenames=None):
+    """Render a bundled historical plate, rotating away from the immediately prior plate."""
+    global _LAST_FALLBACK_ASSET_NAME
     import shutil
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "historical_fallback")
     words = set(re.findall(r"[a-z0-9]+", str(prompt or "").lower()))
@@ -670,7 +703,27 @@ def _render_local_fallback_asset(prompt, out_mp4):
         ({"manuscript", "scroll", "tablet", "code", "writing", "book", "document", "mechanism", "artifact", "artefact"}, "archive_artifact.svg"),
         ({"battle", "war", "army", "siege", "fortress", "castle", "campaign"}, "historic_fortress.svg"),
     ]
-    selected = next((filename for terms, filename in packs if words.intersection(terms)), "historic_atlas.svg")
+    preferred = next((filename for terms, filename in packs if words.intersection(terms)), "historic_atlas.svg")
+    candidates = [preferred] + [filename for _, filename in packs if filename != preferred] + ["historic_atlas.svg"]
+    candidates = list(dict.fromkeys(candidates))
+    excluded = set(exclude_filenames or [])
+    recent_visuals = recent_visuals if isinstance(recent_visuals, list) else []
+    last = recent_visuals[-1] if recent_visuals and isinstance(recent_visuals[-1], dict) else {}
+    last_title = str(last.get("title") or "")
+    last_fallback = ""
+    if last_title.startswith("bundled:"):
+        last_fallback = last_title.split(":", 2)[1]
+    selected = next(
+        (name for name in candidates if name not in excluded and name != last_fallback
+         and os.path.isfile(os.path.join(root, name))),
+        None,
+    )
+    if not selected:
+        print("[Visual Fallback] No non-adjacent bundled illustration remains in the fallback pack.")
+        return None
+    if selected != preferred:
+        print(f"[Visual Fallback] Controlled non-adjacent reuse selected alternate illustration: {selected}.")
+    _LAST_FALLBACK_ASSET_NAME = selected
     source = os.path.join(root, selected)
     if not os.path.isfile(source):
         print(f"[Visual Fallback] Bundled asset is missing: {selected}.")
@@ -748,15 +801,37 @@ def _select_ai_horde_models(model_rows):
 
 
 _AI_HORDE_CONSECUTIVE_400S = 0
+_AI_HORDE_CONSECUTIVE_FAILURES = 0
 _AI_HORDE_DISABLED_FOR_RUN = False
 _AI_HORDE_400_LIMIT = 3
+_AI_HORDE_FAILURE_LIMIT = 2
+_AI_HORDE_COOLDOWN_UNTIL = 0.0
+
+
+def _record_ai_horde_failure(reason):
+    global _AI_HORDE_CONSECUTIVE_FAILURES, _AI_HORDE_DISABLED_FOR_RUN
+    _AI_HORDE_CONSECUTIVE_FAILURES += 1
+    print(f"[AI Horde] Consecutive provider failure {_AI_HORDE_CONSECUTIVE_FAILURES}/{_AI_HORDE_FAILURE_LIMIT}: {reason}.")
+    if _AI_HORDE_CONSECUTIVE_FAILURES >= _AI_HORDE_FAILURE_LIMIT:
+        _AI_HORDE_DISABLED_FOR_RUN = True
+        print("[AI Horde] Run-level circuit breaker OPEN; skipping further AI Horde requests for this production run.")
+
+
+def _record_ai_horde_success():
+    global _AI_HORDE_CONSECUTIVE_FAILURES, _AI_HORDE_CONSECUTIVE_400S
+    _AI_HORDE_CONSECUTIVE_FAILURES = 0
+    _AI_HORDE_CONSECUTIVE_400S = 0
 
 
 def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
     """Generate a fresh scene image; three consecutive HTTP 400s open a run-level circuit breaker."""
-    global _AI_HORDE_CONSECUTIVE_400S, _AI_HORDE_DISABLED_FOR_RUN
+    global _AI_HORDE_CONSECUTIVE_400S, _AI_HORDE_DISABLED_FOR_RUN, _AI_HORDE_COOLDOWN_UNTIL
     if _AI_HORDE_DISABLED_FOR_RUN:
-        print("[AI Horde] Run-level circuit breaker is open after repeated HTTP 400 responses; skipping provider.")
+        print("[AI Horde] Run-level circuit breaker is open; skipping provider.")
+        return None
+    if time.monotonic() < _AI_HORDE_COOLDOWN_UNTIL:
+        remaining = max(1, int(_AI_HORDE_COOLDOWN_UNTIL - time.monotonic()))
+        print(f"[AI Horde] Provider cooldown active ({remaining}s); moving to archives.")
         return None
     api_root = "https://aihorde.net/api/v2"
     headers = {
@@ -784,10 +859,13 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             f"{api_root}/status/models", headers=headers, timeout=(8, 20)
         )
         if not model_response.ok:
-            print(
-                f"[AI Horde] Model discovery failed (HTTP {model_response.status_code}); "
-                "archive failover follows."
-            )
+            if getattr(model_response, "status_code", None) == 429:
+                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                _record_ai_horde_failure("model discovery HTTP 429")
+                print("[AI Horde] Model discovery rate-limited; 90s cooldown opened.")
+            else:
+                _record_ai_horde_failure(f"model discovery HTTP {getattr(model_response, 'status_code', 'unknown')}")
+            print("[AI Horde] Archive failover follows.")
             return None
         model_rows = model_response.json()
         model_names = _select_ai_horde_models(model_rows)
@@ -800,22 +878,21 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             f"[AI Horde] Model discovery: {len(model_names)} approved active model(s); "
             f"{row_count} model records received."
         )
-    except (requests.RequestException, ValueError, TypeError) as exc:
+    except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+        _record_ai_horde_failure(f"model discovery {type(exc).__name__}")
         print(f"[AI Horde] Model discovery error ({type(exc).__name__}); archive failover follows.")
         return None
 
     if not model_names:
-        print(
-            "[AI Horde] No online worker for approved free-license models "
-            "(Flux.1-Schnell / Z-Image-Turbo); archive failover follows."
-        )
+        _record_ai_horde_failure("no active approved free-license workers")
+        print("[AI Horde] No active approved free-license workers; archive failover follows.")
         return None
 
     try:
-        max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "240"))
+        max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "90"))
     except (TypeError, ValueError):
-        max_wait = 180
-    max_wait = min(300, max(45, max_wait))
+        max_wait = 90
+    max_wait = min(120, max(30, max_wait))
 
     for attempt in range(max(1, int(max_attempts))):
         seed = random.randint(1, 2_000_000_000)
@@ -851,28 +928,17 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
         request_id = None
         completed = False
         try:
-            submitted = None
-            for submit_attempt in range(3):
-                submitted = requests.post(
-                    f"{api_root}/generate/async",
-                    headers=headers,
-                    json=payload,
-                    timeout=(8, 25),
-                )
-                if submitted.status_code != 429:
-                    break
-                retry_after = submitted.headers.get("Retry-After", "")
-                try:
-                    delay = float(retry_after) if retry_after else 5 * (submit_attempt + 1)
-                except (TypeError, ValueError):
-                    delay = 5 * (submit_attempt + 1)
-                if submit_attempt < 2:
-                    delay = min(20.0, max(3.0, delay))
-                    print(
-                        f"[AI Horde] Submit rate-limited (HTTP 429); "
-                        f"retrying after {delay:.1f}s ({submit_attempt + 1}/3)."
-                    )
-                    time.sleep(delay)
+            submitted = requests.post(
+                f"{api_root}/generate/async",
+                headers=headers,
+                json=payload,
+                timeout=(8, 25),
+            )
+            if getattr(submitted, "status_code", None) == 429:
+                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                _record_ai_horde_failure("submit HTTP 429")
+                print("[AI Horde] Submit HTTP 429; opening a 90s provider cooldown without retrying.")
+                return None
 
             if submitted is not None and submitted.status_code == 400:
                 _AI_HORDE_CONSECUTIVE_400S += 1
@@ -901,20 +967,28 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     except (ValueError, TypeError):
                         detail = ""
                 suffix = f"; reason: {detail}" if detail else ""
+                _record_ai_horde_failure(f"submit HTTP {status_code}")
                 print(
                     f"[AI Horde] Submit failed (HTTP {status_code}){suffix}; "
                     "trying the next AI attempt."
                 )
                 continue
 
-            request_id = submitted.json().get("id")
+            submit_data = submitted.json()
+            if not isinstance(submit_data, dict):
+                _record_ai_horde_failure("malformed submit JSON")
+                continue
+            request_id = submit_data.get("id")
             if not request_id:
+                _record_ai_horde_failure("submit response missing request ID")
                 print("[AI Horde] Submit response had no request ID; trying the next AI attempt.")
                 continue
 
             deadline = time.monotonic() + max_wait
             wait_seconds = 3
             poll_count = 0
+            poll_errors = 0
+            poll_429s = 0
             while time.monotonic() < deadline:
                 time.sleep(wait_seconds)
                 check = requests.get(
@@ -922,8 +996,23 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     headers=headers,
                     timeout=(5, 15),
                 )
+                if check is None:
+                    poll_errors += 1
+                    if poll_errors >= 3:
+                        break
+                    continue
                 if not check.ok:
+                    if check.status_code == 429:
+                        poll_429s += 1
+                        if poll_429s >= 2:
+                            _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                            print("[AI Horde] Repeated queue-check HTTP 429; opening a 90s cooldown.")
+                            break
                     if check.status_code in (404, 429, 500, 502, 503, 504):
+                        poll_errors += 1
+                        if poll_errors >= 3:
+                            print("[AI Horde] Queue-check error budget exhausted; abandoning this request.")
+                            break
                         retry_after = check.headers.get("Retry-After", "")
                         try:
                             wait_seconds = min(12, max(3, int(float(retry_after)))) if retry_after else min(10, wait_seconds + 1)
@@ -934,6 +1023,11 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     break
 
                 state = check.json()
+                if not isinstance(state, dict):
+                    print("[AI Horde] Queue-check returned malformed JSON; abandoning this request.")
+                    break
+                poll_errors = 0
+                poll_429s = 0
                 poll_count += 1
                 if poll_count == 1 or poll_count % 6 == 0:
                     print(
@@ -958,6 +1052,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 wait_seconds = min(10, wait_seconds + 1)
 
             if not completed:
+                _record_ai_horde_failure("bounded worker queue wait exhausted")
                 # Do not leave abandoned jobs consuming community worker capacity.
                 try:
                     requests.delete(
@@ -977,8 +1072,16 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             )
             status.raise_for_status()
             status_data = status.json()
+            if not isinstance(status_data, dict):
+                _record_ai_horde_failure("malformed generation status JSON")
+                continue
             generations = status_data.get("generations") or []
+            if not isinstance(generations, list):
+                _record_ai_horde_failure("generation status has invalid generations collection")
+                continue
             for generation in generations:
+                if not isinstance(generation, dict):
+                    continue
                 image_ref = generation.get("img")
                 if not isinstance(image_ref, str) or not image_ref:
                     continue
@@ -1004,12 +1107,16 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     f"{generation.get('worker_name', 'community worker')} "
                     f"using {generation.get('model', 'an approved model')}."
                 )
+                _record_ai_horde_success()
                 return content
 
+            _record_ai_horde_failure("completed request contained no usable image")
             print(f"[AI Horde] Request {request_id} completed without a usable image; trying another seed.")
-        except (requests.RequestException, ValueError, TypeError) as exc:
+        except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+            _record_ai_horde_failure(type(exc).__name__)
             print(f"[AI Horde] Request failed ({type(exc).__name__}); trying another seed.")
         except Exception as exc:
+            _record_ai_horde_failure(type(exc).__name__)
             print(f"[AI Horde] Unexpected provider error ({type(exc).__name__}); trying another seed.")
 
     print("[AI Horde] All bounded generation attempts exhausted; archive providers are next.")
@@ -1139,31 +1246,65 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 archive_asset = None
     
     if not os.path.isfile(img_path):
-        # Never substitute an asset used by an earlier scene or documentary.
-        fallback_path = _render_local_fallback_asset(prompt, out_mp4)
-        if not fallback_path:
-            print("[Visual Fallback] No fresh subject-matched visual is available; refusing reused or unrelated media.")
-            return None
-        with open(fallback_path, "rb") as fallback_file:
-            fallback_content = fallback_file.read()
-        fallback_digest = hashlib.sha256(fallback_content).hexdigest()
-        if _is_near_duplicate_image(fallback_content, used_assets):
-            print("[Visual Quality Gate] Bundled fallback is an exact or perceptual duplicate; refusing reuse.")
+        # Live sources exhausted: use the bundled historical plates as a bounded,
+        # non-adjacent fallback rotation. Exact/near repeats against the immediately
+        # preceding scene remain blocked; older fallback plates may be reused.
+        excluded_fallbacks = set()
+        fallback_path = None
+        fallback_content = None
+        for fallback_attempt in range(5):
+            candidate_path = _render_local_fallback_asset(
+                prompt,
+                out_mp4,
+                recent_visuals=used_assets.get("recent_visuals", []),
+                exclude_filenames=excluded_fallbacks,
+            )
+            if not candidate_path:
+                break
             try:
-                os.remove(fallback_path)
-            except OSError:
-                pass
+                with open(candidate_path, "rb") as fallback_file:
+                    candidate_content = fallback_file.read()
+            except OSError as fallback_error:
+                print(f"[Visual Fallback] Could not read bundled illustration: {type(fallback_error).__name__}.")
+                candidate_content = b""
+            if len(candidate_content) < 12000 or not is_valid_image(candidate_path):
+                excluded_fallbacks.add(_LAST_FALLBACK_ASSET_NAME)
+                try:
+                    os.remove(candidate_path)
+                except OSError:
+                    pass
+                continue
+            if _is_adjacent_duplicate_image(candidate_content, used_assets):
+                print("[Visual Quality Gate] Adjacent duplicate bundled fallback rejected; rotating to another plate.")
+                excluded_fallbacks.add(_LAST_FALLBACK_ASSET_NAME)
+                try:
+                    os.remove(candidate_path)
+                except OSError:
+                    pass
+                continue
+            fallback_path = candidate_path
+            fallback_content = candidate_content
+            break
+
+        if not fallback_path or not fallback_content:
+            print("[Visual Fallback] No valid non-adjacent bundled illustration is available.")
             return None
+        fallback_digest = hashlib.sha256(fallback_content).hexdigest()
         _remember_commons_asset(
-            out_mp4, f"bundled:{os.path.basename(fallback_path)}:{fallback_digest}",
+            out_mp4, f"bundled:{_LAST_FALLBACK_ASSET_NAME}:{fallback_digest}",
             fallback_content, source="Bundled historical illustration",
+        )
+        print(
+            f"[Visual Fallback] Controlled fallback reuse accepted: "
+            f"{_LAST_FALLBACK_ASSET_NAME} (not adjacent to the preceding scene)."
         )
         img_path = fallback_path
         source_kind = "bundled_fallback"
 
     try:
-        # Each still has already passed the strict cross-scene/cross-run duplicate gate.
-        # Apply continuous camera movement to that fresh image; this is not AI-generated video.
+        # Live AI/archive images pass the strict global duplicate gate. Bundled plates
+        # pass the adjacent-only gate above so the small offline pack can be reused safely.
+        # Apply camera movement to the accepted still; this is not AI-generated video.
         frame_count = max(24, int(round(float(duration_sec) * 24)))
         run_cmd([
             "ffmpeg", "-y", "-loop", "1", "-framerate", "24", "-i", img_path,

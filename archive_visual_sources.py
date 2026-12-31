@@ -22,6 +22,10 @@ MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
 ARCHIVE_CACHE_DIR = os.path.join("build_cache", "archive_image_cache")
 _WIKIMEDIA_COOLDOWN_UNTIL = 0.0
 WIKIMEDIA_COOLDOWN_SECONDS = 90
+_SOURCE_CIRCUITS = {}
+_SOURCE_FAILURE_LIMIT = 2
+_SOURCE_COOLDOWN_SECONDS = 90
+_SOURCE_REQUEST_ATTEMPTS = 2
 STOP_WORDS = {
     "the", "and", "for", "from", "with", "into", "over", "under", "this",
     "that", "lost", "history", "historical", "documentary", "scene",
@@ -48,45 +52,118 @@ def _public_domain(text):
     ))
 
 
+def _source_host(url):
+    try:
+        return str(url).split("/", 3)[2].lower()
+    except (AttributeError, IndexError, TypeError):
+        return ""
+
+
+def _source_circuit_open(host):
+    state = _SOURCE_CIRCUITS.get(host) or {}
+    try:
+        return time.monotonic() < float(state.get("until", 0.0))
+    except (TypeError, ValueError):
+        return False
+
+
+def _record_source_failure(host, cooldown=False):
+    if not host:
+        return
+    state = _SOURCE_CIRCUITS.setdefault(host, {"failures": 0, "until": 0.0})
+    state["failures"] = int(state.get("failures", 0) or 0) + 1
+    if cooldown or state["failures"] >= _SOURCE_FAILURE_LIMIT:
+        state["until"] = time.monotonic() + _SOURCE_COOLDOWN_SECONDS
+        print(f"[Archive Visual] Circuit breaker opened for {host} ({_SOURCE_COOLDOWN_SECONDS}s).")
+
+
+def _record_source_success(host):
+    if host in _SOURCE_CIRCUITS:
+        _SOURCE_CIRCUITS[host] = {"failures": 0, "until": 0.0}
+
+
+def _safe_json_dict(response, source_name):
+    if response is None:
+        print(f"[Archive Visual] {source_name} returned no response object.")
+        return None
+    try:
+        payload = response.json()
+    except (AttributeError, TypeError, ValueError) as exc:
+        print(f"[Archive Visual] {source_name} returned invalid JSON ({type(exc).__name__}).")
+        return None
+    if not isinstance(payload, dict):
+        print(f"[Archive Visual] {source_name} returned {type(payload).__name__}, expected an object.")
+        return None
+    return payload
+
+
 def _get_with_backoff(url, **kwargs):
-    """Bounded retry; Wikimedia 429 opens a shared cooldown for the rest of the chapter window."""
+    """Bounded provider request with host-level cooldowns and no retry storms."""
     global _WIKIMEDIA_COOLDOWN_UNTIL
-    headers = dict(kwargs.pop("headers", {}) or {})
-    headers.setdefault("User-Agent", HEADERS["User-Agent"])
-    host = str(url).split("/", 3)[2].lower() if str(url).count("/") >= 2 else ""
+    host = _source_host(url)
     is_wikimedia = host.endswith("wikimedia.org") or host.endswith("wikipedia.org")
     if is_wikimedia and time.monotonic() < _WIKIMEDIA_COOLDOWN_UNTIL:
-        remaining = int(_WIKIMEDIA_COOLDOWN_UNTIL - time.monotonic())
-        print(f"[Archive Visual] Wikimedia cooldown active ({remaining}s remaining); skipping this chapter's requests.")
+        remaining = max(1, int(_WIKIMEDIA_COOLDOWN_UNTIL - time.monotonic()))
+        print(f"[Archive Visual] Wikimedia cooldown active ({remaining}s); skipping request.")
         return None
-    for attempt in range(3):
+    if _source_circuit_open(host):
+        print(f"[Archive Visual] Provider circuit open for {host}; skipping request.")
+        return None
+
+    headers = dict(kwargs.pop("headers", {}) or {})
+    headers.setdefault("User-Agent", HEADERS["User-Agent"])
+    for attempt in range(_SOURCE_REQUEST_ATTEMPTS):
         try:
             response = requests.get(url, headers=headers, **kwargs)
-            if response.status_code not in (429, 500, 502, 503, 504):
+            if response is None:
+                _record_source_failure(host)
+                return None
+            status = getattr(response, "status_code", None)
+            if not isinstance(status, int):
+                _record_source_failure(host)
+                print(f"[Archive Visual] {host} returned an invalid response status.")
+                return None
+            if status == 429:
+                if is_wikimedia:
+                    _WIKIMEDIA_COOLDOWN_UNTIL = time.monotonic() + WIKIMEDIA_COOLDOWN_SECONDS
+                    print(f"[Archive Visual] Wikimedia HTTP 429; cooldown opened for {WIKIMEDIA_COOLDOWN_SECONDS}s.")
+                else:
+                    _record_source_failure(host, cooldown=True)
                 return response
-            if is_wikimedia and response.status_code == 429:
-                _WIKIMEDIA_COOLDOWN_UNTIL = time.monotonic() + WIKIMEDIA_COOLDOWN_SECONDS
-                print(f"[Archive Visual] Wikimedia HTTP 429; chapter cooldown opened for {WIKIMEDIA_COOLDOWN_SECONDS}s.")
+            if status not in (500, 502, 503, 504):
+                if status < 400:
+                    _record_source_success(host)
                 return response
-            retry_after = response.headers.get("Retry-After", "")
+            if attempt + 1 >= _SOURCE_REQUEST_ATTEMPTS:
+                _record_source_failure(host)
+                return response
+            retry_after = getattr(response, "headers", {}).get("Retry-After", "")
             try:
-                delay = float(retry_after) if retry_after else min(20, 2 ** attempt * 3)
+                delay = float(retry_after) if retry_after else min(8, 2 ** attempt * 2)
             except (TypeError, ValueError):
-                delay = min(20, 2 ** attempt * 3)
-            if attempt == 2:
-                return response
-            delay = min(12, max(2, delay))
-            print(f"[Archive Visual] HTTP {response.status_code}; retrying in {delay:.1f}s.")
+                delay = min(8, 2 ** attempt * 2)
+            delay = min(8, max(1, delay))
+            print(f"[Archive Visual] {host} HTTP {status}; one bounded retry in {delay:.1f}s.")
+            time.sleep(delay)
+        except requests.Timeout as exc:
+            _record_source_failure(host)
+            if attempt + 1 >= _SOURCE_REQUEST_ATTEMPTS:
+                print(f"[Archive Visual] {host} timed out; bounded retries exhausted.")
+                return None
+            delay = min(4, 2 ** attempt)
+            print(f"[Archive Visual] {host} timeout ({type(exc).__name__}); retrying once in {delay}s.")
             time.sleep(delay)
         except requests.RequestException as exc:
-            if attempt >= 2:
-                print(f"[Archive Visual] Request failed after bounded retries: {type(exc).__name__}.")
+            _record_source_failure(host)
+            if attempt + 1 >= _SOURCE_REQUEST_ATTEMPTS:
+                print(f"[Archive Visual] {host} request failed: {type(exc).__name__}.")
                 return None
-            delay = min(12, 2 ** attempt * 3)
-            print(f"[Archive Visual] Network error ({type(exc).__name__}); retrying in {delay}s.")
-            time.sleep(delay)
+            time.sleep(1)
+        except (AttributeError, TypeError, ValueError) as exc:
+            _record_source_failure(host)
+            print(f"[Archive Visual] {host} malformed response ({type(exc).__name__}); skipping provider.")
+            return None
     return None
-
 
 def _download_image(url):
     """Download once per URL into the checkpoint cache; callers still run duplicate gates."""
@@ -104,22 +181,28 @@ def _download_image(url):
             os.remove(cache_path)
     except OSError:
         pass
+
+    response = _get_with_backoff(
+        url, headers=HEADERS, timeout=DOWNLOAD_TIMEOUT, stream=True
+    )
+    if response is None:
+        return None
     try:
-        with _get_with_backoff(
-            url, headers=HEADERS, timeout=DOWNLOAD_TIMEOUT, stream=True
-        ) as response:
-            response.raise_for_status()
-            if not response.headers.get("Content-Type", "").lower().startswith("image/"):
+        with response as opened:
+            opened.raise_for_status()
+            headers = getattr(opened, "headers", {})
+            content_type = headers.get("Content-Type", "") if isinstance(headers, dict) else ""
+            if not str(content_type).lower().startswith("image/"):
                 return None
             chunks, total = [], 0
-            for chunk in response.iter_content(64 * 1024):
-                if not chunk:
+            for chunk in opened.iter_content(64 * 1024):
+                if not isinstance(chunk, (bytes, bytearray)) or not chunk:
                     continue
                 total += len(chunk)
                 if total > MAX_DOWNLOAD_BYTES:
                     print("[Archive Visual] Candidate image exceeded 15 MB; skipped.")
                     return None
-                chunks.append(chunk)
+                chunks.append(bytes(chunk))
             content = b"".join(chunks)
             if len(content) < 12000:
                 return None
@@ -134,13 +217,11 @@ def _download_image(url):
             return content
     except requests.HTTPError as exc:
         status = getattr(getattr(exc, "response", None), "status_code", "unknown")
-        host = url.split("/", 3)[2] if isinstance(url, str) and url.count("/") >= 2 else "unknown"
-        print(f"[Archive Visual] Image download rejected: HTTP {status} from {host}; trying next candidate.")
+        print(f"[Archive Visual] Image download rejected: HTTP {status}; trying next provider candidate.")
         return None
-    except requests.RequestException as exc:
-        print(f"[Archive Visual] Image download skipped: {type(exc).__name__}; trying next candidate.")
+    except (requests.RequestException, AttributeError, TypeError, ValueError) as exc:
+        print(f"[Archive Visual] Image download skipped: {type(exc).__name__}; trying next provider candidate.")
         return None
-
 
 def _query_variants(query, query_tokens):
     # Prefer the meaningful subject tokens already extracted from the full
@@ -265,10 +346,24 @@ def _wikimedia(queries, query_tokens, reject_candidate=None):
             if response is None:
                 continue
             response.raise_for_status()
-            pages = list(response.json().get("query", {}).get("pages", {}).values())
+            payload = _safe_json_dict(response, "Wikimedia")
+            query_data = payload.get("query") if isinstance(payload, dict) else None
+            page_data = query_data.get("pages") if isinstance(query_data, dict) else None
+            if isinstance(page_data, dict):
+                pages = list(page_data.values())
+            elif isinstance(page_data, list):
+                pages = page_data
+            else:
+                print("[Archive Visual] Wikimedia response has no valid pages collection.")
+                continue
             ranked = []
             for page in pages:
-                info = (page.get("imageinfo") or [{}])[0]
+                if not isinstance(page, dict):
+                    continue
+                image_rows = page.get("imageinfo")
+                if not isinstance(image_rows, list) or not image_rows or not isinstance(image_rows[0], dict):
+                    continue
+                info = image_rows[0]
                 meta = info.get("extmetadata") or {}
                 license_name = str((meta.get("LicenseShortName") or {}).get("value") or "")
                 usage = str((meta.get("UsageTerms") or {}).get("value") or "")
@@ -317,7 +412,7 @@ def _wikimedia(queries, query_tokens, reject_candidate=None):
                         "rights": rights,
                         "source_url": used_url,
                     }
-        except (requests.RequestException, ValueError, TypeError) as exc:
+        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
             print(f"[Archive Visual] Wikimedia query unavailable: {type(exc).__name__}.")
     return None
 
@@ -335,14 +430,20 @@ def _library_of_congress(queries, query_tokens, reject_candidate=None):
                 print("[Archive Visual] Library of Congress request exhausted retries.")
                 continue
             response.raise_for_status()
-            results = response.json().get("results", [])
+            payload = _safe_json_dict(response, "Library of Congress")
+            results = payload.get("results", []) if isinstance(payload, dict) else []
+            if not isinstance(results, list):
+                print("[Archive Visual] Library of Congress results field is not a list.")
+                continue
             print(f"[Archive Visual] Library of Congress query '{query[:90]}' returned {len(results)} records.")
-        except (requests.RequestException, ValueError) as exc:
+        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
             print(f"[Archive Visual] Library of Congress query unavailable: {type(exc).__name__}.")
             continue
 
         ranked = []
         for item in results:
+            if not isinstance(item, dict):
+                continue
             title = str(item.get("title") or "")
             description = item.get("description") or []
             if isinstance(description, str):
@@ -397,14 +498,21 @@ def _internet_archive(queries, query_tokens, reject_candidate=None):
                 print("[Archive Visual] Internet Archive search exhausted retries.")
                 continue
             response.raise_for_status()
-            docs = response.json().get("response", {}).get("docs", [])
+            payload = _safe_json_dict(response, "Internet Archive search")
+            response_data = payload.get("response") if isinstance(payload, dict) else None
+            docs = response_data.get("docs", []) if isinstance(response_data, dict) else []
+            if not isinstance(docs, list):
+                print("[Archive Visual] Internet Archive docs field is not a list.")
+                continue
             print(f"[Archive Visual] Internet Archive query '{query[:90]}' returned {len(docs)} records.")
-        except (requests.RequestException, ValueError) as exc:
+        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
             print(f"[Archive Visual] Internet Archive search unavailable: {type(exc).__name__}.")
             continue
 
         ranked = []
         for doc in docs:
+            if not isinstance(doc, dict):
+                continue
             identifier = str(doc.get("identifier") or "")
             title = str(doc.get("title") or "")
             description = doc.get("description") or ""
@@ -425,8 +533,12 @@ def _internet_archive(queries, query_tokens, reject_candidate=None):
                 if meta_response is None:
                     continue
                 meta_response.raise_for_status()
-                item_data = meta_response.json()
+                item_data = _safe_json_dict(meta_response, "Internet Archive metadata")
+                if not isinstance(item_data, dict):
+                    continue
                 metadata = item_data.get("metadata", {})
+                if not isinstance(metadata, dict):
+                    metadata = {}
                 license_text = " ".join(
                     str(metadata.get(k) or "")
                     for k in ("licenseurl", "rights", "license")
@@ -434,7 +546,12 @@ def _internet_archive(queries, query_tokens, reject_candidate=None):
                 if not _public_domain(license_text):
                     continue
                 candidates = []
-                for file_info in item_data.get("files", []):
+                file_rows = item_data.get("files", [])
+                if not isinstance(file_rows, list):
+                    continue
+                for file_info in file_rows:
+                    if not isinstance(file_info, dict):
+                        continue
                     name = str(file_info.get("name") or "")
                     fmt = str(file_info.get("format") or "").lower()
                     if (
@@ -467,7 +584,7 @@ def _internet_archive(queries, query_tokens, reject_candidate=None):
                             "content": content,
                             "rights": license_text,
                         }
-            except (requests.RequestException, ValueError) as exc:
+            except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
                 print(f"[Archive Visual] Internet Archive item skipped: {type(exc).__name__}.")
     return None
 
@@ -486,8 +603,16 @@ def fetch_free_historical_image(query, query_tokens=None, reject_candidate=None)
     print(f"[Archive Visual] Trying free image sources with {len(queries)} bounded subject queries.")
     # Openverse is intentionally disabled until its anonymous/authenticated API path is verified.
     for source in (_wikimedia, _internet_archive, _library_of_congress):
-        result = source(queries, tokens) if reject_candidate is None else source(queries, tokens, reject_candidate=reject_candidate)
-        if result:
-            return result
+        try:
+            result = source(queries, tokens) if reject_candidate is None else source(queries, tokens, reject_candidate=reject_candidate)
+        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
+            print(f"[Archive Visual] {getattr(source, '__name__', 'provider')} failed safely: {type(exc).__name__}.")
+            continue
+        if isinstance(result, dict):
+            content = result.get("content")
+            if isinstance(content, (bytes, bytearray)) and len(content) >= 12000:
+                result["content"] = bytes(content)
+                return result
+            print(f"[Archive Visual] {getattr(source, '__name__', 'provider')} returned an invalid media payload; continuing.")
     print("[Archive Visual] Wikimedia, Internet Archive and Library of Congress exhausted bounded relevant searches (Openverse disabled pending auth verification).")
     return None

@@ -24,7 +24,7 @@ def segment_cache_signature(segment, topic, chapter_title):
         "emotion": str((segment or {}).get("emotion") or "solemn"),
         "visual_type": str((segment or {}).get("visual_type") or "VFX_SCENE"),
         "visual_query": str((segment or {}).get("visual_query") or ""),
-        "render_profile_version": 1,
+        "render_profile_version": 2,
     })
 
 
