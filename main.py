@@ -244,6 +244,87 @@ def call_groq_json(prompt):
     raise RuntimeError("Groq JSON generation failed across configured model fallbacks. " + " | ".join(errors[-8:]))
 
 
+
+def call_pollinations_json(prompt):
+    """Independent OpenAI-compatible text fallback; requires a Pollinations API key."""
+    api_key = os.environ.get("POLLINATIONS_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("POLLINATIONS_API_KEY is not configured; Pollinations fallback is unavailable.")
+    import requests
+    model = os.environ.get("POLLINATIONS_TEXT_MODEL", "openai/gpt-oss-20b").strip()
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "Return one complete valid JSON object only. No markdown or commentary."},
+            {"role": "user", "content": prompt + "\\n\\nReturn exactly one complete valid JSON object. No markdown or explanation."},
+        ],
+        "temperature": 0.1,
+        "max_completion_tokens": 8192,
+        "response_format": {"type": "json_object"},
+    }
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    errors = []
+    for attempt in range(2):
+        try:
+            response = requests.post(
+                "https://gen.pollinations.ai/v1/chat/completions",
+                headers=headers, json=payload, timeout=180,
+            )
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+            if attempt == 0:
+                time.sleep(5)
+                continue
+            break
+        if response.status_code == 429:
+            retry_after = response.headers.get("Retry-After", "5")
+            try:
+                wait_seconds = min(5, max(1, int(float(retry_after))))
+            except (TypeError, ValueError):
+                wait_seconds = 5
+            errors.append("HTTP 429 rate limit")
+            if attempt == 0:
+                print(f"[Pollinations Rate Limit] Waiting {wait_seconds}s before one retry.")
+                time.sleep(wait_seconds)
+                continue
+            break
+        if response.status_code in (500, 502, 503, 504):
+            errors.append(f"HTTP {response.status_code}")
+            if attempt == 0:
+                time.sleep(5)
+                continue
+            break
+        if not response.ok:
+            detail = (response.text or response.reason or "")[:400]
+            raise RuntimeError(f"Pollinations rejected the request (HTTP {response.status_code}): {detail}")
+        result = response.json()
+        choices = result.get("choices") or []
+        content = (choices[0].get("message") or {}).get("content") if choices else None
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        parsed = parse_json_response(content)
+        if not isinstance(parsed, dict):
+            raise ValueError("Pollinations JSON response must be an object.")
+        print(f"[AI Fallback] Pollinations model {model} returned valid JSON.")
+        return parsed
+    raise RuntimeError("Pollinations text generation failed: " + " | ".join(errors))
+
+
+def call_free_text_json(prompt):
+    """Try Groq model rotation, then the independent Pollinations text API."""
+    try:
+        return call_free_text_json(prompt)
+    except Exception as groq_error:
+        print(f"[AI Fallback] Groq unavailable; switching to Pollinations: {groq_error}")
+    try:
+        return call_pollinations_json(prompt)
+    except Exception as pollinations_error:
+        raise RuntimeError(
+            "All configured free text providers failed. "
+            f"Groq: {groq_error}; Pollinations: {pollinations_error}"
+        ) from pollinations_error
+
+
 def call_gemini_json_with_retry(prompt, max_retries=4):
     """Retry transient Gemini errors; open a run-level circuit for daily quota exhaustion."""
     global _GEMINI_DAILY_QUOTA_EXHAUSTED
@@ -296,12 +377,12 @@ def call_gemini_json_with_retry(prompt, max_retries=4):
                 continue
             print(f"[Gemini] Failed after {max_retries} attempts: {exc}")
 
-    print("[AI Fallback] Switching from Gemini to Groq JSON recovery.")
+    print("[AI Fallback] Switching from Gemini to Groq, then Pollinations JSON recovery.")
     try:
         return call_groq_json(prompt)
     except Exception as fallback_error:
         raise RuntimeError(
-            "Both Gemini and Groq text generation failed. "
+            "Gemini, Groq and Pollinations text generation failed. "
             f"Gemini error: {last_error}; Groq error: {fallback_error}"
         ) from fallback_error
 
