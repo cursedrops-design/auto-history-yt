@@ -737,29 +737,13 @@ def _render_local_fallback_asset(prompt, out_mp4):
 
 
 def _select_ai_horde_models(model_rows):
-    """Select online Horde workers from the known permissive-license model families."""
-    if isinstance(model_rows, dict):
-        model_rows = model_rows.get("models") or model_rows.get("results") or []
-    if not isinstance(model_rows, list):
-        return []
-    approved_families = ("flux.1-schnell", "z-image-turbo")
-    selected = []
-    for row in model_rows:
-        if not isinstance(row, dict):
-            continue
-        name = str(row.get("name") or "").strip()
-        try:
-            online_workers = max(
-                int(row.get("count") or 0),
-                int(row.get("workers") or 0),
-            )
-        except (TypeError, ValueError):
-            online_workers = 0
-        if name and online_workers > 0 and any(
-            family in name.casefold() for family in approved_families
-        ):
-            selected.append(name)
-    return list(dict.fromkeys(selected))
+    """Select active SFW models whose published licenses permit commercial use.
+
+    Prefer Apache-2.0 Flux/Z-Image workers, then allow known OpenRAIL
+    Stable Diffusion/SDXL checkpoints as a broader free-community fallback.
+    """
+    from ai_horde_models import select_ai_horde_models
+    return select_ai_horde_models(model_rows)
 
 
 _AI_HORDE_CONSECUTIVE_400S = 0
