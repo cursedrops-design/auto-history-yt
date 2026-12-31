@@ -25,10 +25,13 @@ def generate_horde_text(prompt, timeout_seconds=3):
         "Client-Agent": "auto-history-yt:1.0:github-actions",
         "Content-Type": "application/json",
     }
+    prompt_text = str(prompt or "")
+    if len(prompt_text) > 4800:
+        prompt_text = prompt_text[:4100] + "\n\n[Context compacted for free Horde limits.]\n\n" + prompt_text[-600:]
     payload = {
         "prompt": (
             "Return exactly one complete valid JSON object. No markdown or commentary.\n\n"
-            + str(prompt or "")
+            + prompt_text
         ),
         "params": {
             "max_context_length": 4096,
@@ -39,6 +42,7 @@ def generate_horde_text(prompt, timeout_seconds=3):
         },
         "trusted_workers": False,
         "slow_workers": True,
+        "allow_downgrade": True,
         "dry_run": False,
     }
 
