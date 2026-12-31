@@ -658,17 +658,17 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                 verified_points = _verified_route_points(topic, chapter_info)
                 visual_attempts.append(("verified route map", lambda: render_map_animation(verified_points, dur, raw_vid)))
                 # If a route is absent or invalid, fall back to a subject-matched historical image.
-                visual_attempts.append(("static historical image hold (no pan/zoom)", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+                visual_attempts.append(("historical still image with Ken Burns camera movement (not AI video)", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
             elif vtype == "BROLL":
                 # Prefer a fresh, rights-verified archival video clip; only then
                 # fall back to a unique subject-matched still with camera motion.
                 visual_attempts.append(("Internet Archive / Wikimedia archival video", lambda: fetch_free_archival_video(vquery, dur, raw_vid)))
-                visual_attempts.append(("static historical image hold (no pan/zoom)", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+                visual_attempts.append(("historical still image with Ken Burns camera movement (not AI video)", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
             elif vtype == "AI_MOTION":
                 visual_attempts.append(("Internet Archive / Wikimedia archival video", lambda: fetch_free_archival_video(vquery, dur, raw_vid)))
-                visual_attempts.append(("static historical image hold (no pan/zoom; no AI video API)", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
+                visual_attempts.append(("historical still image with Ken Burns movement (no AI video API)", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
             else:
-                visual_attempts.append(("static historical image hold (no pan/zoom)", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+                visual_attempts.append(("historical still image with Ken Burns camera movement (not AI video)", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
 
             visual_diagnostics = []
             for visual_name, render_visual in visual_attempts:
@@ -676,7 +676,14 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                     candidate = render_visual()
                     if candidate and is_valid_video(candidate):
                         visual_label = f"chapter-{ch_num}-segment-{seg_counter}:{visual_name}"
-                        if not claim_unique_rendered_visual(candidate, visual_label):
+                        requires_global_video_check = (
+                            "archival video" in visual_name.lower()
+                            or "verified route map" in visual_name.lower()
+                        )
+                        if not claim_unique_rendered_visual(
+                            candidate, visual_label,
+                            check_global_duplicates=requires_global_video_check,
+                        ):
                             visual_diagnostics.append(f"{visual_name}:reused_or_near_duplicate_frames")
                             try:
                                 os.remove(candidate)
