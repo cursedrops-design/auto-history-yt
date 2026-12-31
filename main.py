@@ -1,6 +1,7 @@
 import os
 import json
 import math
+import re
 import time
 import asyncio
 import subprocess
@@ -297,10 +298,10 @@ Return strict JSON with exactly these fields:
  "documentary":{{
    "documentary_title":"Full documentary title",
    "narrative_focus":"Complete continuous historical arc from origins through events, evidence, interpretations, consequences and unresolved questions",
-   "target_duration_minutes":180
+   "target_duration_minutes":null
  }}
 }}
-Set target_duration_minutes to an integer from 90 through 660. Choose it from the topic's real historical depth, number of independently meaningful events, surviving evidence and consequences; broad subjects may justify many hours, focused subjects may justify 90–150 minutes. Never choose less than 90 or more than 660. Do not stretch the story with repetition or filler. Do not return headings, titled divisions, episode splits, or multi-part structure. This is one uninterrupted narrative.
+Replace target_duration_minutes with an integer from 90 through 660. Choose it from the topic's real historical depth, number of independently meaningful events, surviving evidence and consequences; broad subjects may justify many hours, focused subjects may justify 90–150 minutes. Never choose less than 90 or more than 660. Do not stretch the story with repetition or filler. Do not return headings, titled divisions, episode splits, or multi-part structure. This is one uninterrupted narrative.
 """
     return call_gemini_json_with_retry(prompt)
 
@@ -449,6 +450,56 @@ def _validate_documentary_block(data, expected_block_num):
     return block
 
 
+def _coverage_index(blocks, max_items=100):
+    """Build a compact, spread-out index of previously covered subjects for later prompts."""
+    entries = []
+    for block_index, block in enumerate(blocks, start=1):
+        for segment in block.get("segments", []):
+            subject = " ".join(str(segment.get("visual_query") or "").split())
+            if subject:
+                entries.append(f"B{block_index}: {subject[:130]}")
+    if len(entries) <= max_items:
+        selected = entries
+    else:
+        indexes = sorted({round(i * (len(entries) - 1) / (max_items - 1)) for i in range(max_items)})
+        selected = [entries[index] for index in indexes]
+    return " | ".join(selected)
+
+
+def _narration_ngrams(text, size=3):
+    words = re.findall(r"[a-z0-9']+", str(text or "").lower())
+    return set(tuple(words[index:index + size]) for index in range(max(0, len(words) - size + 1)))
+
+
+def _validate_narration_novelty(existing_blocks, candidate_block, block_num):
+    """Reject exact or strongly overlapping narration before a batch is checkpointed."""
+    previous = []
+    for block in existing_blocks:
+        previous.extend(
+            " ".join(str(segment.get("narration") or "").lower().split())
+            for segment in block.get("segments", [])
+        )
+    previous_exact = set(previous)
+    previous_ngrams = [_narration_ngrams(text) for text in previous]
+    for segment_index, segment in enumerate(candidate_block.get("segments", []), start=1):
+        narration = " ".join(str(segment.get("narration") or "").lower().split())
+        if narration in previous_exact:
+            raise ValueError(
+                f"Documentary batch {block_num}, segment {segment_index} duplicates an earlier narration segment."
+            )
+        grams = _narration_ngrams(narration)
+        for prior_grams in previous_ngrams:
+            if not grams or not prior_grams:
+                continue
+            overlap = len(grams & prior_grams) / max(1, min(len(grams), len(prior_grams)))
+            if overlap >= 0.78:
+                raise ValueError(
+                    f"Documentary batch {block_num}, segment {segment_index} substantially repeats earlier narration."
+                )
+        previous_exact.add(narration)
+        previous_ngrams.append(grams)
+
+
 def generate_documentary_script(topic, documentary_info, prev_hook, learning_brief):
     """Generate and checkpoint the dynamically sized narration batches for one continuous film."""
     lessons = (learning_brief or "")[:2500]
@@ -469,6 +520,7 @@ def generate_documentary_script(topic, documentary_info, prev_hook, learning_bri
             blocks = []
     for block_num in range(len(blocks) + 1, TOTAL_BLOCKS + 1):
         continuity = str(blocks[-1]["segments"][-1]["narration"]).strip() if blocks else str(prev_hook or "")
+        coverage_index = _coverage_index(blocks)
         prompt = f"""
 Create only internal narration batch {block_num} of {TOTAL_BLOCKS} for one continuous factual cinematic English history documentary.
 The AI-selected target runtime is {documentary_info['target_duration_minutes']} minutes. These are invisible production batches, not titled sections.
@@ -476,6 +528,7 @@ Film: "{topic}"
 Full documentary title: "{documentary_info['documentary_title']}"
 Continuous narrative focus: "{documentary_info['narrative_focus']}"
 Previous narration ending to continue naturally from: "{continuity}"
+Previously covered subjects and events (do not repeat): {coverage_index}
 Measured performance lessons: {lessons}
 Return one JSON object only:
 {{"block":{{"block_num":{block_num},"segments":[
@@ -489,6 +542,7 @@ Exactly three complete segments. Every narration must contain 58–60 spoken wor
         for attempt in range(1, 4):
             try:
                 block = _validate_documentary_block(call_gemini_json_with_retry(prompt), block_num)
+                _validate_narration_novelty(blocks, block, block_num)
                 blocks.append(block)
                 _atomic_json_write(progress_path, {"topic": topic, "target_duration_minutes": documentary_info["target_duration_minutes"], "blocks": blocks, "validated_blocks": len(blocks)})
                 print(f"[Documentary] Narration batch {block_num}/{TOTAL_BLOCKS} validated.")
