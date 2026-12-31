@@ -567,7 +567,7 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
             preflight_counter += 1
             prefix = os.path.join(WORK_DIR, f"ch{ch_num:02d}_s{preflight_counter:03d}")
             voice_path = resolve_audio_path(f"{prefix}_voice.mp3", allow_missing=True)
-            voice_meta_path = f"{prefix}_voice.meta.json"
+            voice_meta_path = f"{voice_path}.meta.json"
             merged_path = f"{prefix}_merged.mp4"
             merged_meta_path = f"{prefix}_merged.meta.json"
             expected_segment_signature = segment_cache_signature(
