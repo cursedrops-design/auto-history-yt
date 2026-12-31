@@ -161,6 +161,15 @@ def claim_unique_rendered_visual(video_path, label="documentary visual", max_dis
     if len(candidate_hashes) < 2:
         print("[Visual Quality Gate] Could not fingerprint enough frames; refusing an unverifiable visual.")
         return False
+    # A static image encoded as thousands of identical frames is not accepted as a video.
+    within_clip_motion = max(
+        (int(left, 16) ^ int(right, 16)).bit_count()
+        for index, left in enumerate(candidate_hashes)
+        for right in candidate_hashes[index + 1:]
+    )
+    if within_clip_motion <= 1:
+        print("[Visual Quality Gate] Static/near-static frame sequence rejected; real temporal change is required.")
+        return False
     previous = data.get("video_phash", [])
     matches = 0
     for candidate in candidate_hashes:
@@ -1167,14 +1176,17 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
         source_kind = "bundled_fallback"
 
     try:
-        # Still images are held completely static. No zoom, pan, Ken Burns,
-        # parallax, or fabricated motion is applied to a photograph.
+        # Each still has already passed the strict cross-scene/cross-run duplicate gate.
+        # Apply continuous camera movement to that fresh image; this is not AI-generated video.
+        frame_count = max(24, int(round(float(duration_sec) * 24)))
         run_cmd([
             "ffmpeg", "-y", "-loop", "1", "-framerate", "24", "-i", img_path,
             "-t", str(max(float(duration_sec), 0.1)),
             "-vf",
-            "scale=1920:1080:force_original_aspect_ratio=decrease,"
-            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1",
+            "scale=2560:1440:force_original_aspect_ratio=increase,crop=2560:1440,"
+            "zoompan=z='min(1.0+0.10*on/" + str(frame_count) + ",1.10)':"
+            "x='iw/2-(iw/zoom/2)+sin(on/110)*18':"
+            "y='ih/2-(ih/zoom/2)+cos(on/145)*12':d=1:s=1920x1080:fps=24,setsar=1",
             "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
             "-pix_fmt", "yuv420p", "-r", "24", out_mp4,
         ])
@@ -1193,16 +1205,16 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
                 f"[Visual Proof] fetched={str(fetched).lower()} "
                 f"fallback_frames={fallback_frames} output_frames={output_frames} source={source_kind}."
             )
-            print("[Visual] Still image held static; no pan, zoom, parallax or simulated camera motion.")
+            print("[Visual] Fresh unique still rendered with continuous cinematic camera movement (Ken Burns); not an AI video clip.")
             return out_mp4
     except Exception as render_error:
-        print(f"[Visual Diagnostic] FFmpeg image motion failed: {type(render_error).__name__}: {render_error}")
+        print(f"[Visual Diagnostic] FFmpeg cinematic camera-motion render failed: {type(render_error).__name__}: {render_error}")
         if os.path.exists(img_path):
             os.remove(img_path)
     return None
 
 
 def generate_ai_motion_clip(prompt, duration_sec, out_mp4):
-    """Use a fresh still as a static hold; this is not an AI video generator."""
-    print("[Visual] No AI video provider is configured; still-image fallback will remain static.")
+    """No AI video provider is configured; use a unique still with camera movement as an explicit fallback."""
+    print("[Visual] No free AI video provider is configured; trying a fresh unique still with cinematic camera movement.")
     return generate_25d_parallax_vfx(prompt, duration_sec, out_mp4)
