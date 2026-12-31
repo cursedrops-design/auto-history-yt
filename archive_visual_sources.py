@@ -113,17 +113,24 @@ def _query_variants(query, query_tokens):
         ordered = [w for w in meaningful if w.lower() in query_tokens]
         ordered.extend(w for w in sorted(query_tokens) if w.lower() not in {x.lower() for x in ordered})
         meaningful = ordered
+    # Search several distinct subject slices rather than repeating near-identical
+    # phrases. This helps recover alternate historical subjects when the top result
+    # is already present in the global duplicate registry.
     variants = []
-    for candidate in (
+    candidates = (
         " ".join(meaningful[:6]),
+        " ".join(meaningful[:4]),
         " ".join(meaningful[:3]),
         " ".join(meaningful[:2]),
+        " ".join(meaningful[1:4]),
         " ".join(meaningful[2:5]),
-    ):
+        " ".join(meaningful[-3:]),
+    )
+    for candidate in candidates:
         candidate = candidate.strip()
         if candidate and candidate.lower() not in [v.lower() for v in variants]:
             variants.append(candidate)
-    return variants[:4]
+    return variants[:6]
 
 
 def _ranked_overlap(query_tokens, title, description=""):
