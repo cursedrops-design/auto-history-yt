@@ -1,10 +1,9 @@
 """Free, bounded, keyless historical-image fallbacks.
 
-The bounded source queue is Openverse, Wikimedia Commons, Internet Archive,
-then Library of Congress. Accepted image rights are restricted to public domain / CC0. A result is accepted only when
-its rights metadata is explicitly public-domain/CC0 and its title/description
-matches the requested subject. Every downloaded image is byte-limited and
-validated by the caller before use.
+The production queue is Wikimedia Commons, Internet Archive, then Library of
+Congress (Openverse remains disabled until its auth path is verified). Accepted
+rights are restricted to public domain / CC0. Results must match the requested
+subject; downloads are byte-limited and validated before use.
 """
 import re
 import time
@@ -249,6 +248,9 @@ def _wikimedia(queries, query_tokens, reject_candidate=None):
     """Search Wikimedia Commons after Openverse; accept only PD/CC0/PDM files."""
     endpoint = "https://commons.wikimedia.org/w/api.php"
     for query in queries:
+        if time.monotonic() < _WIKIMEDIA_COOLDOWN_UNTIL:
+            print("[Archive Visual] Wikimedia cooldown active; handing off immediately to Internet Archive.")
+            return None
         try:
             response = _get_with_backoff(
                 endpoint,
@@ -298,6 +300,12 @@ def _wikimedia(queries, query_tokens, reject_candidate=None):
                     if content:
                         used_url = url
                         break
+                    # A download-level 429 opens the shared cooldown. Do not
+                    # issue more requests to the same host for the remaining
+                    # candidates; immediately hand off to the next provider.
+                    if time.monotonic() < _WIKIMEDIA_COOLDOWN_UNTIL:
+                        print("[Archive Visual] Wikimedia download rate-limited; handing off to Internet Archive.")
+                        return None
                 if content and reject_candidate and reject_candidate(content):
                     print(f"[Visual Quality Gate] Wikimedia candidate is already used; trying next result: {title[:100]}")
                     continue
@@ -378,7 +386,7 @@ def _internet_archive(queries, query_tokens, reject_candidate=None):
                 params={
                     "q": ia_query,
                     "fl[]": ["identifier", "title", "description"],
-                    "rows": 40,
+                    "rows": 100,
                     "page": 1,
                     "output": "json",
                 },
@@ -407,7 +415,7 @@ def _internet_archive(queries, query_tokens, reject_candidate=None):
                 ranked.append((overlap, identifier, title))
         ranked.sort(key=lambda row: row[0], reverse=True)
 
-        for overlap, identifier, title in ranked[:5]:
+        for overlap, identifier, title in ranked[:12]:
             try:
                 meta_response = _get_with_backoff(
                     f"https://archive.org/metadata/{quote(identifier, safe='')}",
