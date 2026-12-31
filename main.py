@@ -19,6 +19,7 @@ from youtube_manager import upload_and_schedule_movie
 from learning_engine import load_learning_history, build_learning_brief
 from media_paths import resolve_audio_path
 from final_quality_gate import validate_final_documentary
+from script_quality import validate_narration_length
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -317,6 +318,9 @@ def _validate_chapter_script(data):
         for segment_index, segment in enumerate(segments, start=1):
             if not isinstance(segment, dict) or not str(segment.get("narration", "")).strip():
                 raise ValueError(f"Block {block_index}, segment {segment_index} has no narration.")
+            validate_narration_length(
+                segment["narration"], f"chapter script block {block_index}, segment {segment_index}"
+            )
             if segment.get("visual_type") not in {"MAP", "BROLL", "AI_MOTION", "VFX_SCENE"}:
                 segment["visual_type"] = "VFX_SCENE"
             if segment.get("emotion") not in {"suspense", "dramatic", "solemn"}:
@@ -360,6 +364,9 @@ def _validate_chapter_block(data, expected_block_num):
             raise ValueError(
                 f"Block {expected_block_num}, segment {segment_index} has no narration."
             )
+        validate_narration_length(
+            segment["narration"], f"chapter block {expected_block_num}, segment {segment_index}"
+        )
         if segment.get("visual_type") not in {"MAP", "BROLL", "AI_MOTION", "VFX_SCENE"}:
             segment["visual_type"] = "VFX_SCENE"
         if segment.get("emotion") not in {"suspense", "dramatic", "solemn"}:
@@ -405,13 +412,13 @@ Return one JSON object only, with this exact shape:
 ]}}}}
 
 The block MUST have block_num={block_num} and exactly 3 complete segments.
-Each narration should be roughly 50-56 spoken words (about 150-170 words total).
+Each narration MUST contain 58-60 spoken words (about 174-180 words total).
 Write for compelling spoken performance, not an encyclopedia: vary sentence lengths,
 use natural contractions where appropriate, deliberate punctuation and meaningful
 pauses. Build a clear emotional beat for the selected emotion; vary intensity naturally,
 avoid repetitive dramatic clichés, and never include stage directions or markdown.
 Each segment must include:
-- narration: original, factual spoken narration, roughly 50-56 words
+- narration: original, factual spoken narration, 58-60 words
 - emotion: suspense, dramatic, or solemn; fit this exact moment
 - visual_type: MAP, BROLL, AI_MOTION, or VFX_SCENE
 - visual_query: a specific, historically grounded shot brief with subject, period-accurate
