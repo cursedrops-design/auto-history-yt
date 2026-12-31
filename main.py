@@ -691,9 +691,14 @@ Exactly three complete segments. Every narration must contain 58–60 spoken wor
             except Exception as exc:
                 last_error = exc
                 print(f"[Documentary] Batch {block_num}/{TOTAL_BLOCKS} attempt {attempt}/3 failed: {type(exc).__name__}: {exc}")
+                if "All configured free text providers failed" in str(exc):
+                    print("[Provider Recovery] No free text provider is available; keeping the validated checkpoint and stopping immediately.")
+                    break
                 if attempt < 3:
                     pass  # Immediate failover; no retry sleep.
         if last_error is not None:
+            if "All configured free text providers failed" in str(last_error):
+                raise RuntimeError(f"NON_RETRYABLE_PROVIDER_FAILURE: documentary batch {block_num} paused because all configured free text providers are unavailable. Earlier validated batches remain checkpointed.") from last_error
             raise RuntimeError(f"Documentary narration batch {block_num} failed after three attempts: {last_error}") from last_error
     result = _validate_documentary_script({"blocks": blocks})
     if os.path.exists(progress_path):
@@ -1093,6 +1098,9 @@ async def main():
             except Exception as exc:
                 last_error = exc
                 print(f"[Documentary Recovery] Full production attempt {attempt}/5 failed: {type(exc).__name__}: {exc}")
+                if "NON_RETRYABLE_PROVIDER_FAILURE" in str(exc):
+                    print("[Documentary Recovery] Stopping immediately; provider quota exhaustion cannot be fixed by repeating the entire build.")
+                    break
                 if attempt < 5:
                     delay = documentary_retry_delay(attempt, visual_failure=is_transient_visual_failure(exc))
                     print("[Documentary Recovery] Retrying immediately; completed segment cache is retained.")
