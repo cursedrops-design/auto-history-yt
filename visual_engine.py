@@ -861,6 +861,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
         if not model_response.ok:
             if getattr(model_response, "status_code", None) == 429:
                 _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                _record_ai_horde_failure("model discovery HTTP 429")
                 print("[AI Horde] Model discovery rate-limited; 90s cooldown opened.")
             else:
                 _record_ai_horde_failure(f"model discovery HTTP {getattr(model_response, 'status_code', 'unknown')}")
@@ -935,6 +936,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             )
             if getattr(submitted, "status_code", None) == 429:
                 _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                _record_ai_horde_failure("submit HTTP 429")
                 print("[AI Horde] Submit HTTP 429; opening a 90s provider cooldown without retrying.")
                 return None
 
@@ -965,6 +967,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     except (ValueError, TypeError):
                         detail = ""
                 suffix = f"; reason: {detail}" if detail else ""
+                _record_ai_horde_failure(f"submit HTTP {status_code}")
                 print(
                     f"[AI Horde] Submit failed (HTTP {status_code}){suffix}; "
                     "trying the next AI attempt."
