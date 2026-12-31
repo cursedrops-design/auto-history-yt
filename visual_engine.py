@@ -318,6 +318,7 @@ def render_illustrated_2d_animation(prompt, duration_sec, out_mp4):
     stars = [(rng.randrange(width), rng.randrange(30, 390), rng.randrange(1, 3)) for _ in range(95)]
     snow = [(rng.randrange(width), rng.randrange(height), rng.uniform(0.7, 2.0)) for _ in range(85)]
     clouds = [(rng.randrange(-200, width), rng.randrange(70, 300), rng.randrange(65, 150)) for _ in range(5)]
+    archive_line_ends = [900 - rng.randrange(0, 90) for _ in range(10)]
 
     def polygon(draw, pts, fill, outline=None, width_px=1):
         draw.polygon(pts, fill=fill)
@@ -370,7 +371,7 @@ def render_illustrated_2d_animation(prompt, duration_sec, out_mp4):
         draw.rounded_rectangle((250,65,1030,655), radius=24, fill="#d5bd91", outline="#795b3c", width=12)
         for i in range(10):
             y = 150 + i*43
-            draw.line((340,y,900-rng.randrange(0,90),y), fill="#8b704f", width=4)
+            draw.line((340,y,archive_line_ends[i],y), fill="#8b704f", width=4)
         draw.ellipse((515,275,765,525), outline="#9b744b", width=9)
         draw.line((640,285,640,515), fill="#9b744b", width=5)
         draw.line((530,400,750,400), fill="#9b744b", width=5)
