@@ -15,8 +15,8 @@ class FinalDocumentaryQualityGateTests(unittest.TestCase):
         })
         return response
 
-    def test_accepts_90_minutes_and_11_hours(self):
-        for duration in (90 * 60, 11 * 60 * 60):
+    def test_accepts_5_minutes_and_11_hours(self):
+        for duration in (5 * 60, 11 * 60 * 60):
             with tempfile.NamedTemporaryFile() as movie:
                 movie.write(b"x" * 1_000_001)
                 movie.flush()
@@ -30,9 +30,9 @@ class FinalDocumentaryQualityGateTests(unittest.TestCase):
             movie.write(b"x" * 1_000_001)
             movie.flush()
             with patch.object(final_quality_gate.subprocess, "run", return_value=self._probe(
-                89 * 60, [{"codec_type": "video"}, {"codec_type": "audio"}]
+                5 * 60 - 1, [{"codec_type": "video"}, {"codec_type": "audio"}]
             )):
-                with self.assertRaisesRegex(RuntimeError, "outside the required 90–660 minute range"):
+                with self.assertRaisesRegex(RuntimeError, "outside the required 5–660 minute range"):
                     final_quality_gate.validate_final_documentary(movie.name)
 
     def test_rejects_video_over_11_hours(self):
