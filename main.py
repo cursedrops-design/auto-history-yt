@@ -12,6 +12,7 @@ from visual_engine import (
     generate_25d_parallax_vfx,
     generate_ai_motion_clip,
     render_guaranteed_procedural_scene,
+    render_illustrated_2d_animation,
     is_valid_video,
     claim_unique_rendered_visual,
 )
@@ -669,6 +670,10 @@ async def build_chapter(chapter_info, topic, prev_hook, learning_brief):
                 visual_attempts.append(("historical still image with Ken Burns movement (no AI video API)", lambda: generate_ai_motion_clip(vquery, dur, raw_vid)))
             else:
                 visual_attempts.append(("historical still image with Ken Burns camera movement (not AI video)", lambda: generate_25d_parallax_vfx(vquery, dur, raw_vid)))
+
+            # Last-resort offline visual: a topic-aware illustrated 2D animation.
+            # It is explicitly labeled as an illustration, never as archival footage.
+            visual_attempts.append(("subject-matched illustrated 2D animation fallback", lambda: render_illustrated_2d_animation(vquery, dur, raw_vid)))
 
             visual_diagnostics = []
             for visual_name, render_visual in visual_attempts:
