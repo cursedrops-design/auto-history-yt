@@ -10,6 +10,7 @@ import base64
 import cv2
 import imageio_ffmpeg
 import visual_engine
+import archive_visual_sources
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / "output.mp4"
@@ -81,6 +82,18 @@ def test_internet_archive_public_domain_video():
         finally:
             visual_engine._commons_used_assets_path = original_path
     print("[Internet Archive Test] Explicit public-domain video retrieval, render and source fingerprint passed.")
+
+
+def test_archive_query_expansion_and_network_budgets():
+    variants = archive_visual_sources._query_variants(
+        "The Lost Franklin Arctic Expedition cinematic historical documentary scene",
+        {"franklin", "arctic", "expedition"},
+    )
+    if len(variants) < 3 or not any("Franklin" in item for item in variants):
+        raise SystemExit(f"Archive search did not expand meaningful subject queries: {variants!r}")
+    if archive_visual_sources.SEARCH_TIMEOUT[0] < 5 or archive_visual_sources.DOWNLOAD_TIMEOUT[1] < 12:
+        raise SystemExit("Archive network timeouts are too short for normal public-archive latency.")
+    print("[Archive Search Test] Expanded subject queries and realistic bounded network timeouts passed.")
 
 
 def test_ai_horde_model_discovery():
