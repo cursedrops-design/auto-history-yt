@@ -88,11 +88,12 @@ def _load_used_commons_assets(out_mp4):
                 "titles": list(data.get("titles", [])),
                 "sha256": list(data.get("sha256", [])),
                 "phash": list(data.get("phash", [])),
-                "video_phash": list(data.get("video_phash", [])),
+                "video_phash": list(data.get("video_phash", [])) if isinstance(data.get("video_phash", []), list) else [],
+                "recent_visuals": list(data.get("recent_visuals", [])) if isinstance(data.get("recent_visuals", []), list) else [],
             }
     except (OSError, json.JSONDecodeError):
         pass
-    return {"titles": [], "sha256": [], "phash": [], "video_phash": []}
+    return {"titles": [], "sha256": [], "phash": [], "video_phash": [], "recent_visuals": []}
 
 
 def _perceptual_hash(content):
@@ -194,10 +195,10 @@ def claim_unique_rendered_visual(video_path, label="documentary visual", max_dis
 
 
 def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons"):
-    """Persist fingerprints only; never retain media bytes for future reuse."""
+    """Persist source fingerprints and a bounded adjacency history, never media bytes."""
     path = _commons_used_assets_path(out_mp4)
     data = _load_used_commons_assets(out_mp4)
-    title_key = str(title).strip().lower()
+    title_key = str(title or "").strip().lower()
     digest = hashlib.sha256(content).hexdigest()
     if title_key and title_key not in data["titles"]:
         data["titles"].append(title_key)
@@ -206,11 +207,39 @@ def _remember_commons_asset(out_mp4, title, content, source="Wikimedia Commons")
     fingerprint = _perceptual_hash(content)
     if fingerprint and fingerprint not in data["phash"]:
         data["phash"].append(fingerprint)
+    recent = data.get("recent_visuals", [])
+    recent.append({
+        "sha256": digest,
+        "phash": fingerprint,
+        "title": title_key,
+        "source": str(source or ""),
+    })
+    data["recent_visuals"] = recent[-100:]
     temp = path + ".tmp"
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
     os.replace(temp, path)
 
+
+def _is_adjacent_duplicate_image(content, used_assets, max_distance=2):
+    """Reject exact/perceptual repeats only against the immediately previous scene."""
+    recent = used_assets.get("recent_visuals", [])
+    if not isinstance(recent, list) or not recent:
+        return False
+    previous = recent[-1]
+    if not isinstance(previous, dict):
+        return False
+    digest = hashlib.sha256(content).hexdigest()
+    if digest and digest == previous.get("sha256"):
+        return True
+    fingerprint = _perceptual_hash(content)
+    previous_hash = previous.get("phash")
+    if not fingerprint or not isinstance(previous_hash, str):
+        return False
+    try:
+        return (int(fingerprint, 16) ^ int(previous_hash, 16)).bit_count() <= max_distance
+    except (TypeError, ValueError):
+        return False
 
 def _reuse_cached_historical_image(out_mp4, query_tokens, used_hashes):
     """Legacy compatibility shim: historical media is never reused."""
@@ -659,7 +688,7 @@ def is_valid_image(img_path):
     return np.mean(img) > 15.0 and np.std(img) > 10.0
 
 
-def _render_local_fallback_asset(prompt, out_mp4):
+def _render_local_fallback_asset(prompt, out_mp4, recent_visuals=None, exclude_filenames=None):
     """Render a bundled, clearly illustrative historical plate when every online source is unavailable."""
     import shutil
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "historical_fallback")
@@ -670,7 +699,26 @@ def _render_local_fallback_asset(prompt, out_mp4):
         ({"manuscript", "scroll", "tablet", "code", "writing", "book", "document", "mechanism", "artifact", "artefact"}, "archive_artifact.svg"),
         ({"battle", "war", "army", "siege", "fortress", "castle", "campaign"}, "historic_fortress.svg"),
     ]
-    selected = next((filename for terms, filename in packs if words.intersection(terms)), "historic_atlas.svg")
+    preferred = next((filename for terms, filename in packs if words.intersection(terms)), "historic_atlas.svg")
+    candidates = [preferred] + [filename for _, filename in packs if filename != preferred] + ["historic_atlas.svg"]
+    candidates = list(dict.fromkeys(candidates))
+    excluded = set(exclude_filenames or [])
+    recent_visuals = recent_visuals if isinstance(recent_visuals, list) else []
+    last = recent_visuals[-1] if recent_visuals and isinstance(recent_visuals[-1], dict) else {}
+    last_title = str(last.get("title") or "")
+    last_fallback = ""
+    if last_title.startswith("bundled:"):
+        last_fallback = last_title.split(":", 2)[1]
+    selected = next(
+        (name for name in candidates if name not in excluded and name != last_fallback
+         and os.path.isfile(os.path.join(root, name))),
+        None,
+    )
+    if not selected:
+        print("[Visual Fallback] No non-adjacent bundled illustration remains in the fallback pack.")
+        return None
+    if selected != preferred:
+        print(f"[Visual Fallback] Controlled non-adjacent reuse selected alternate illustration: {selected}.")
     source = os.path.join(root, selected)
     if not os.path.isfile(source):
         print(f"[Visual Fallback] Bundled asset is missing: {selected}.")
