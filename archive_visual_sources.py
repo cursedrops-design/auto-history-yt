@@ -8,6 +8,8 @@ validated by the caller before use.
 """
 import re
 import time
+import os
+import hashlib
 from urllib.parse import quote
 
 import requests
@@ -18,6 +20,9 @@ HEADERS = {
 SEARCH_TIMEOUT = (6, 12)
 DOWNLOAD_TIMEOUT = (6, 15)
 MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
+ARCHIVE_CACHE_DIR = os.path.join("build_cache", "archive_image_cache")
+_WIKIMEDIA_COOLDOWN_UNTIL = 0.0
+WIKIMEDIA_COOLDOWN_SECONDS = 90
 STOP_WORDS = {
     "the", "and", "for", "from", "with", "into", "over", "under", "this",
     "that", "lost", "history", "historical", "documentary", "scene",
@@ -45,13 +50,24 @@ def _public_domain(text):
 
 
 def _get_with_backoff(url, **kwargs):
-    """Bounded retry for transient throttling and server failures."""
+    """Bounded retry; Wikimedia 429 opens a shared cooldown for the rest of the chapter window."""
+    global _WIKIMEDIA_COOLDOWN_UNTIL
     headers = dict(kwargs.pop("headers", {}) or {})
     headers.setdefault("User-Agent", HEADERS["User-Agent"])
+    host = str(url).split("/", 3)[2].lower() if str(url).count("/") >= 2 else ""
+    is_wikimedia = host.endswith("wikimedia.org") or host.endswith("wikipedia.org")
+    if is_wikimedia and time.monotonic() < _WIKIMEDIA_COOLDOWN_UNTIL:
+        remaining = int(_WIKIMEDIA_COOLDOWN_UNTIL - time.monotonic())
+        print(f"[Archive Visual] Wikimedia cooldown active ({remaining}s remaining); skipping this chapter's requests.")
+        return None
     for attempt in range(3):
         try:
             response = requests.get(url, headers=headers, **kwargs)
             if response.status_code not in (429, 500, 502, 503, 504):
+                return response
+            if is_wikimedia and response.status_code == 429:
+                _WIKIMEDIA_COOLDOWN_UNTIL = time.monotonic() + WIKIMEDIA_COOLDOWN_SECONDS
+                print(f"[Archive Visual] Wikimedia HTTP 429; chapter cooldown opened for {WIKIMEDIA_COOLDOWN_SECONDS}s.")
                 return response
             retry_after = response.headers.get("Retry-After", "")
             try:
@@ -74,8 +90,21 @@ def _get_with_backoff(url, **kwargs):
 
 
 def _download_image(url):
+    """Download once per URL into the checkpoint cache; callers still run duplicate gates."""
     if not isinstance(url, str) or not url.startswith("https://"):
         return None
+    cache_key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    cache_path = os.path.join(ARCHIVE_CACHE_DIR, cache_key + ".img")
+    try:
+        if os.path.isfile(cache_path):
+            with open(cache_path, "rb") as cached:
+                cached_content = cached.read(MAX_DOWNLOAD_BYTES + 1)
+            if 12000 <= len(cached_content) <= MAX_DOWNLOAD_BYTES:
+                print("[Archive Visual] Reusing checkpoint-cached download bytes; duplicate/relevance gates still apply.")
+                return cached_content
+            os.remove(cache_path)
+    except OSError:
+        pass
     try:
         with _get_with_backoff(
             url, headers=HEADERS, timeout=DOWNLOAD_TIMEOUT, stream=True
@@ -93,7 +122,17 @@ def _download_image(url):
                     return None
                 chunks.append(chunk)
             content = b"".join(chunks)
-            return content if len(content) >= 12000 else None
+            if len(content) < 12000:
+                return None
+            try:
+                os.makedirs(ARCHIVE_CACHE_DIR, exist_ok=True)
+                temp_path = cache_path + ".tmp"
+                with open(temp_path, "wb") as cached:
+                    cached.write(content)
+                os.replace(temp_path, cache_path)
+            except OSError as cache_error:
+                print(f"[Archive Visual] Cache write skipped ({type(cache_error).__name__}); downloaded image remains usable.")
+            return content
     except requests.HTTPError as exc:
         status = getattr(getattr(exc, "response", None), "status_code", "unknown")
         host = url.split("/", 3)[2] if isinstance(url, str) and url.count("/") >= 2 else "unknown"
@@ -437,9 +476,10 @@ def fetch_free_historical_image(query, query_tokens=None, reject_candidate=None)
         print("[Archive Visual] No usable subject terms; skipping archive search.")
         return None
     print(f"[Archive Visual] Trying free image sources with {len(queries)} bounded subject queries.")
-    for source in (_openverse, _wikimedia, _internet_archive, _library_of_congress):
+    # Openverse is intentionally disabled until its anonymous/authenticated API path is verified.
+    for source in (_wikimedia, _internet_archive, _library_of_congress):
         result = source(queries, tokens) if reject_candidate is None else source(queries, tokens, reject_candidate=reject_candidate)
         if result:
             return result
-    print("[Archive Visual] Openverse, Wikimedia, Internet Archive and Library of Congress exhausted bounded relevant searches.")
+    print("[Archive Visual] Wikimedia, Internet Archive and Library of Congress exhausted bounded relevant searches (Openverse disabled pending auth verification).")
     return None
