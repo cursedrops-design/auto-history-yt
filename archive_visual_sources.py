@@ -15,8 +15,8 @@ import requests
 HEADERS = {
     "User-Agent": "GlobalHistoryDocBot/1.6 (free public-domain documentary media retrieval)"
 }
-SEARCH_TIMEOUT = (3, 5)
-DOWNLOAD_TIMEOUT = (4, 8)
+SEARCH_TIMEOUT = (6, 12)
+DOWNLOAD_TIMEOUT = (6, 15)
 MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
 STOP_WORDS = {
     "the", "and", "for", "from", "with", "into", "over", "under", "this",
@@ -114,11 +114,16 @@ def _query_variants(query, query_tokens):
         ordered.extend(w for w in sorted(query_tokens) if w.lower() not in {x.lower() for x in ordered})
         meaningful = ordered
     variants = []
-    for candidate in (" ".join(meaningful[:6]), " ".join(meaningful[:3])):
+    for candidate in (
+        " ".join(meaningful[:6]),
+        " ".join(meaningful[:3]),
+        " ".join(meaningful[:2]),
+        " ".join(meaningful[2:5]),
+    ):
         candidate = candidate.strip()
         if candidate and candidate.lower() not in [v.lower() for v in variants]:
             variants.append(candidate)
-    return variants[:2]
+    return variants[:4]
 
 
 def _ranked_overlap(query_tokens, title, description=""):
@@ -132,7 +137,7 @@ def _openverse(queries, query_tokens, reject_candidate=None):
         try:
             response = _get_with_backoff(
                 "https://api.openverse.org/v1/images/",
-                params={"q": query, "license": "cc0,pdm", "page_size": 20},
+                params={"q": query, "license": "cc0,pdm", "page_size": 40},
                 headers=HEADERS,
                 timeout=SEARCH_TIMEOUT,
             )
@@ -173,7 +178,7 @@ def _openverse(queries, query_tokens, reject_candidate=None):
             if image_urls:
                 ranked.append((overlap, title, image_urls, rights, item))
         ranked.sort(key=lambda row: row[0], reverse=True)
-        for overlap, title, image_urls, rights, item in ranked[:10]:
+        for overlap, title, image_urls, rights, item in ranked[:20]:
             content = None
             for image_url in image_urls:
                 content = _download_image(image_url)
@@ -203,7 +208,7 @@ def _wikimedia(queries, query_tokens, reject_candidate=None):
                 endpoint,
                 params={
                     "action": "query", "format": "json", "generator": "search",
-                    "gsrnamespace": 6, "gsrlimit": 20,
+                    "gsrnamespace": 6, "gsrlimit": 40,
                     "gsrsearch": f"{query} filetype:bitmap",
                     "prop": "imageinfo", "iiprop": "url|mime|extmetadata", "iiurlwidth": 1920,
                 },
@@ -239,7 +244,7 @@ def _wikimedia(queries, query_tokens, reject_candidate=None):
                     ranked.append((overlap, title, urls, rights))
             ranked.sort(key=lambda item: item[0], reverse=True)
             print(f"[Archive Visual] Wikimedia query '{query[:80]}' returned {len(ranked)} rights-verified records.")
-            for overlap, title, urls, rights in ranked[:12]:
+            for overlap, title, urls, rights in ranked[:20]:
                 content = None
                 used_url = None
                 for url in urls:
@@ -268,7 +273,7 @@ def _library_of_congress(queries, query_tokens, reject_candidate=None):
         try:
             response = _get_with_backoff(
                 "https://www.loc.gov/search/",
-                params={"fo": "json", "q": query, "c": 20, "at": "results"},
+                params={"fo": "json", "q": query, "c": 40, "at": "results"},
                 headers=HEADERS,
                 timeout=SEARCH_TIMEOUT,
             )
@@ -303,7 +308,7 @@ def _library_of_congress(queries, query_tokens, reject_candidate=None):
             for image_url in image_urls[:2]:
                 ranked.append((overlap, title, image_url, str(rights)))
         ranked.sort(key=lambda row: row[0], reverse=True)
-        for overlap, title, url, rights in ranked[:4]:
+        for overlap, title, url, rights in ranked[:8]:
             content = _download_image(url)
             if content and reject_candidate and reject_candidate(content):
                 print(f"[Visual Quality Gate] Library of Congress candidate is already used; trying next result: {title[:100]}")
@@ -327,7 +332,7 @@ def _internet_archive(queries, query_tokens, reject_candidate=None):
                 params={
                     "q": ia_query,
                     "fl[]": ["identifier", "title", "description"],
-                    "rows": 20,
+                    "rows": 40,
                     "page": 1,
                     "output": "json",
                 },
