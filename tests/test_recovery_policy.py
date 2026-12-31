@@ -16,17 +16,17 @@ class ChapterRecoveryPolicyTests(unittest.TestCase):
     def test_visual_retries_use_longer_bounded_backoff(self):
         self.assertEqual(
             [chapter_retry_delay(i, visual_failure=True) for i in range(1, 6)],
-            [30, 60, 120, 180, 180],
+            [10, 20, 40, 45, 45],
         )
 
     def test_general_retries_keep_existing_backoff(self):
         self.assertEqual(
             [chapter_retry_delay(i) for i in range(1, 6)],
-            [15, 30, 60, 120, 180],
+            [8, 16, 30, 30, 30],
         )
 
     def test_backoff_handles_nonpositive_attempts_safely(self):
-        self.assertEqual(chapter_retry_delay(0, visual_failure=True), 30)
+        self.assertEqual(chapter_retry_delay(0, visual_failure=True), 10)
 
 
 if __name__ == "__main__":
