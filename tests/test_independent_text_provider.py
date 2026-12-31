@@ -8,7 +8,7 @@ SOURCE = (ROOT / "main.py").read_text(encoding="utf-8")
 TREE = ast.parse(SOURCE)
 FUNCTIONS = {
     node.name: ast.get_source_segment(SOURCE, node)
-    for node in TREE.body if isinstance(node, ast.FunctionDef)
+    for node in TREE.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
 }
 
 
