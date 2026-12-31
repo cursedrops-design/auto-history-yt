@@ -5,6 +5,10 @@ import archive_visual_sources as sources
 
 
 class ArchiveVisualSourceTests(unittest.TestCase):
+    def setUp(self):
+        sources._SOURCE_CIRCUITS.clear()
+        sources._WIKIMEDIA_COOLDOWN_UNTIL = 0.0
+
     def test_query_variants_remove_generic_words(self):
         variants = sources._query_variants(
             "The Antikythera Mechanism Ancient Greek Computer documentary",
