@@ -41,7 +41,7 @@ def commons_get(url, **kwargs):
         print("[Visual] Wikimedia circuit breaker open; using the next source in the queue.")
         return blocked
 
-    for attempt in range(3):
+    for attempt in range(1):
         wait = _COMMONS_NEXT_REQUEST_AT - time.monotonic()
         if wait > 0:
             pass  # No cooldown sleep; move to the next free source immediately.
@@ -1083,7 +1083,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
         max_wait = 3
     max_wait = min(3, max(0, max_wait))
 
-    for attempt in range(max(1, int(max_attempts))):
+    for attempt in range(1):
         seed = random.randint(1, 2_000_000_000)
         image_width, image_height = normalize_horde_dimensions(768, 432)
         payload = {
@@ -1183,7 +1183,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             poll_errors = 0
             poll_429s = 0
             while time.monotonic() < deadline:
-                pass  # Poll again only within the 3s attempt budget.
+                time.sleep(0.25)  # Throttle queue polling; total queue budget remains <=3s.
                 check = requests.get(
                     f"{api_root}/generate/check/{request_id}",
                     headers=headers,
