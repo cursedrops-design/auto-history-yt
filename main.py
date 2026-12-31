@@ -340,6 +340,66 @@ def _validate_chapter_script(data):
     return data
 
 
+
+def _repair_short_narration_segments(block, block_num):
+    """Repair only under-length narration with a focused AI request; never pad with filler."""
+    for segment_index, segment in enumerate(block.get("segments", []), start=1):
+        narration = " ".join(str(segment.get("narration") or "").split())
+        word_count = len(narration.split())
+        if word_count >= 58:
+            continue
+
+        prompt = f"""
+Repair this one factual documentary narration segment. It currently has {word_count} words.
+Return exactly one JSON object: {{"narration":"..."}}
+Requirements:
+- Produce 58 to 60 whitespace-separated words, no more and no less.
+- Preserve every supported historical fact, name, date, qualification and uncertainty.
+- Do not add new facts, invented quotations, speculation, stage directions or filler.
+- Keep the same narrative meaning, tone and continuity.
+- Write natural spoken English for a serious history documentary.
+- Return the complete narration, not an explanation.
+
+Documentary block: {block_num}
+Segment: {segment_index}
+Visual context: {str(segment.get("visual_query") or "historical documentary scene")[:500]}
+Original narration:
+{narration}
+"""
+        last_error = None
+        for repair_attempt in range(1, 4):
+            try:
+                repaired = call_gemini_json_with_retry(prompt)
+                candidate = repaired.get("narration") if isinstance(repaired, dict) else None
+                candidate = " ".join(str(candidate or "").split())
+                count = len(candidate.split())
+                if 58 <= count <= 60:
+                    segment["narration"] = candidate
+                    print(
+                        f"[Narration Repair] Block {block_num}, segment {segment_index} "
+                        f"repaired and validated ({count} words)."
+                    )
+                    last_error = None
+                    break
+                last_error = ValueError(
+                    f"targeted repair returned {count} words; expected 58–60"
+                )
+            except Exception as exc:
+                last_error = exc
+            print(
+                f"[Narration Repair] Block {block_num}, segment {segment_index} "
+                f"attempt {repair_attempt}/3 failed: {last_error}"
+            )
+            if repair_attempt < 3:
+                time.sleep(min(12, 3 * repair_attempt))
+        if last_error is not None:
+            raise ValueError(
+                f"Block {block_num}, segment {segment_index} could not be repaired "
+                f"to 58–60 words after 3 targeted attempts: {last_error}"
+            ) from last_error
+    return block
+
+
 def _validate_chapter_block(data, expected_block_num):
     """Validate one independently generated three-segment block."""
     if not isinstance(data, dict):
@@ -367,6 +427,7 @@ def _validate_chapter_block(data, expected_block_num):
         )
 
     block["block_num"] = expected_block_num
+    block = _repair_short_narration_segments(block, expected_block_num)
     for segment_index, segment in enumerate(segments, start=1):
         if not isinstance(segment, dict) or not str(segment.get("narration", "")).strip():
             raise ValueError(
@@ -398,10 +459,22 @@ def generate_chapter_script(topic, chapter_info, prev_hook, learning_brief):
     """
     chapter_num = int(chapter_info["chapter_num"])
     lessons = (learning_brief or "")[:2500]
+    progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
     blocks = []
+    if os.path.exists(progress_path):
+        try:
+            with open(progress_path, "r", encoding="utf-8") as handle:
+                saved_progress = json.load(handle)
+            if saved_progress.get("topic") == topic and isinstance(saved_progress.get("blocks"), list):
+                for saved_block in saved_progress["blocks"]:
+                    blocks.append(_validate_chapter_block(saved_block, len(blocks) + 1))
+                print(f"[Checkpoint] Resuming {len(blocks)} validated narration blocks.")
+        except Exception as progress_error:
+            print(f"[Checkpoint] Script progress is invalid; regenerating untrusted progress: {progress_error}")
+            blocks = []
     errors = []
 
-    for block_num in range(1, TOTAL_BLOCKS + 1):
+    for block_num in range(len(blocks) + 1, TOTAL_BLOCKS + 1):
         continuity_hook = (
             str(blocks[-1]["segments"][-1]["narration"]).strip()
             if blocks else str(prev_hook or "")
@@ -447,6 +520,10 @@ Do not invent quotations, facts, dates or evidence. Do not write any other block
                 generated = call_gemini_json_with_retry(prompt)
                 block = _validate_chapter_block(generated, block_num)
                 blocks.append(block)
+                _atomic_json_write(
+                    progress_path,
+                    {"topic": topic, "blocks": blocks, "validated_blocks": len(blocks)}
+                )
                 print(
                     f"[Documentary] Block {block_num}/{TOTAL_BLOCKS} validated "
                     f"({len(block['segments'])} narration segments)."
@@ -475,6 +552,8 @@ Do not invent quotations, facts, dates or evidence. Do not write any other block
 
     # Final whole-chapter validation remains the gate before writing script cache.
     result = _validate_chapter_script({"blocks": blocks})
+    if os.path.exists(progress_path):
+        os.remove(progress_path)
     print(
         f"[Chapter {chapter_num}] Complete script validated: "
         f"{TOTAL_BLOCKS} blocks and {TOTAL_BLOCKS * 3} narration segments validated as one continuous documentary."
