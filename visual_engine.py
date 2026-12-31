@@ -280,6 +280,173 @@ def is_valid_video(path):
         return False
 
 
+
+def render_illustrated_2d_animation(prompt, duration_sec, out_mp4):
+    """Render a subject-aware, hand-drawn 2D historical animation as an offline fallback.
+
+    This is deliberately an illustrated reconstruction, not archival evidence or
+    a photorealistic claim. Scene composition and motion are selected from the
+    segment's historical subject; no generic radar/particle filler is used.
+    """
+    from PIL import Image, ImageDraw, ImageFilter
+    import hashlib
+
+    text = str(prompt or "").lower()
+    seed = int(hashlib.sha256(text.encode("utf-8")).hexdigest()[:8], 16)
+    rng = random.Random(seed)
+    width, height, fps = 1280, 720, 12
+    frames = max(24, int(math.ceil(max(0.1, float(duration_sec)) * fps)))
+    out_dir = out_mp4 + "_2d_frames"
+    os.makedirs(out_dir, exist_ok=True)
+
+    polar = any(k in text for k in ("arctic", "ice", "polar", "franklin", "northwest passage", "snow", "frozen"))
+    maritime = polar or any(k in text for k in ("ship", "naval", "ocean", "sea", "voyage", "fleet", "sail", "expedition"))
+    battle = any(k in text for k in ("battle", "war", "siege", "army", "soldier", "fortress", "invasion"))
+    ancient = any(k in text for k in ("ancient", "roman", "egypt", "temple", "pyramid", "mesopotamia", "city", "civilization", "empire"))
+    archive = any(k in text for k in ("manuscript", "letter", "document", "diary", "journal", "map", "record", "archive"))
+
+    # A painted sky gradient and distant landscape establish a consistent visual style.
+    top = (22, 39, 57) if polar or maritime else (39, 43, 57)
+    bottom = (190, 139, 91) if not polar else (104, 145, 164)
+    bg = Image.new("RGB", (width, height))
+    pix = bg.load()
+    for y in range(height):
+        t = y / max(1, height - 1)
+        c = tuple(int(top[i] * (1-t) + bottom[i] * t) for i in range(3))
+        for x in range(width):
+            pix[x, y] = c
+    stars = [(rng.randrange(width), rng.randrange(30, 390), rng.randrange(1, 3)) for _ in range(95)]
+    snow = [(rng.randrange(width), rng.randrange(height), rng.uniform(0.7, 2.0)) for _ in range(85)]
+    clouds = [(rng.randrange(-200, width), rng.randrange(70, 300), rng.randrange(65, 150)) for _ in range(5)]
+
+    def polygon(draw, pts, fill, outline=None, width_px=1):
+        draw.polygon(pts, fill=fill)
+        if outline:
+            draw.line(pts + [pts[0]], fill=outline, width=width_px, joint="curve")
+
+    def draw_ship(draw, t, x_offset=0):
+        bob = math.sin(t * 2.0) * 7
+        x = int(650 + x_offset + math.sin(t * 0.22) * 26)
+        y = int(465 + bob)
+        polygon(draw, [(x-250,y),(x+235,y),(x+175,y+72),(x-185,y+72)], "#342e2b", "#171f27", 5)
+        draw.line((x-25,y-8,x-25,y-265), fill="#302a27", width=13)
+        draw.line((x+95,y-5,x+95,y-210), fill="#302a27", width=10)
+        polygon(draw, [(x-18,y-250),(x-18,y-35),(x-205,y-35)], "#e7d9b8", "#574b3c", 3)
+        polygon(draw, [(x-5,y-220),(x-5,y-40),(x+155,y-40)], "#d8c7a2", "#574b3c", 3)
+        polygon(draw, [(x+105,y-195),(x+105,y-45),(x+220,y-45)], "#eee1c4", "#574b3c", 3)
+        draw.line((x-270,y+18,x+245,y+18), fill="#b88a5b", width=5)
+        for p in range(6):
+            draw.ellipse((x-165+p*62,y+18,x-150+p*62,y+33), fill="#e0bd86")
+
+    def draw_city(draw, t):
+        horizon = 520
+        polygon(draw, [(0,horizon),(170,370),(310,470),(470,315),(650,480),(840,350),(1040,470),(1180,365),(1280,450),(1280,720),(0,720)], "#51483e")
+        for i, x in enumerate((100, 340, 600, 860, 1080)):
+            h = 150 + (i % 3) * 35
+            draw.rectangle((x,horizon-h,x+125,horizon), fill="#b98755", outline="#503b2c", width=5)
+            polygon(draw, [(x-12,horizon-h),(x+62,horizon-h-65),(x+137,horizon-h)], "#d2a36d", "#503b2c", 4)
+            for wx in (x+30,x+80):
+                draw.rectangle((wx,horizon-h+45,wx+18,horizon-h+83), fill="#342f31")
+        draw.ellipse((970+int(math.sin(t)*15),95,1080+int(math.sin(t)*15),205), fill="#f0cf91")
+
+    def draw_battle(draw, t):
+        draw.rectangle((0,510,width,height), fill="#65503d")
+        for i in range(7):
+            x = 110 + i*175
+            y = 440 + int(math.sin(t*2+i)*7)
+            draw.ellipse((x-30,y-80,x+38,y-5), fill="#b56d45")
+            draw.line((x,y-5,x-12,y+90), fill="#282a31", width=18)
+            draw.line((x-4,y+18,x-55,y+60), fill="#282a31", width=12)
+            draw.line((x-4,y+18,x+42,y+56), fill="#282a31", width=12)
+            draw.line((x-5,y+90,x-35,y+155), fill="#282a31", width=13)
+            draw.line((x-5,y+90,x+25,y+155), fill="#282a31", width=13)
+            draw.line((x+12,y-25,x+65,y-125), fill="#c8b99d", width=5)
+        for i in range(4):
+            x = 210 + i*300
+            draw.ellipse((x-75,170+int(math.sin(t+i)*10),x+80,290+int(math.sin(t+i)*10)), fill="#55535a")
+
+    def draw_archive(draw, t):
+        draw.rectangle((0,0,width,height), fill="#49382b")
+        draw.rounded_rectangle((250,65,1030,655), radius=24, fill="#d5bd91", outline="#795b3c", width=12)
+        for i in range(10):
+            y = 150 + i*43
+            draw.line((340,y,900-rng.randrange(0,90),y), fill="#8b704f", width=4)
+        draw.ellipse((515,275,765,525), outline="#9b744b", width=9)
+        draw.line((640,285,640,515), fill="#9b744b", width=5)
+        draw.line((530,400,750,400), fill="#9b744b", width=5)
+
+    for frame_idx in range(frames):
+        t = frame_idx / fps
+        frame = bg.copy()
+        d = ImageDraw.Draw(frame)
+        # Slowly drifting clouds create parallax-like motion in the painted sky.
+        for cx, cy, size in clouds:
+            x = int((cx + t * (8 if not polar else 4)) % (width + 250) - 125)
+            d.ellipse((x,cy,x+size,cy+42), fill="#aab3b2" if polar else "#d4b08a")
+            d.ellipse((x+35,cy-20,x+size-5,cy+48), fill="#aab3b2" if polar else "#d4b08a")
+        if maritime:
+            # Layered animated water bands; the ship rocks gently on the surface.
+            for band in range(5):
+                y0 = 505 + band*43
+                pts = [(0,y0)]
+                for x in range(0,width+1,20):
+                    y = y0 + math.sin(x*0.018 + t*(1.8+band*0.15))*8
+                    pts.append((x,int(y)))
+                pts.extend([(width,height),(0,height)])
+                d.polygon(pts, fill=("#557f91" if polar else "#24566a") if band%2==0 else ("#6e9aaa" if polar else "#2e6877"))
+            if polar:
+                for i in range(7):
+                    x = (i*215 + int(t*9)) % (width+180)-90
+                    y = 500 + (i%3)*48
+                    polygon(d, [(x-75,y+45),(x-25,y-20),(x+25,y-35),(x+90,y+45)], "#d8e7e7", "#9bb8c2", 3)
+            draw_ship(d,t, x_offset=-int(t*10))
+        elif battle:
+            draw_battle(d,t)
+        elif ancient:
+            draw_city(d,t)
+        elif archive:
+            draw_archive(d,t)
+        else:
+            # Illustrated exploration landscape: layered hills, a moving traveler,
+            # and a slowly unfurling route line rather than an abstract screen saver.
+            polygon(d, [(0,490),(220,290),(440,490),(690,260),(930,500),(1120,320),(1280,450),(1280,720),(0,720)], "#5a594c")
+            polygon(d, [(0,560),(300,410),(560,590),(860,390),(1120,580),(1280,470),(1280,720),(0,720)], "#77634c")
+            route_y = 570 + int(math.sin(t*1.4)*12)
+            d.line((100,route_y,1120,route_y-90), fill="#e6c48b", width=5)
+            x = 150 + int((t*28) % 930)
+            d.ellipse((x-13,route_y-75,x+13,route_y-49), fill="#d6a36d")
+            d.line((x,route_y-50,x-3,route_y+10), fill="#292d31", width=12)
+            d.line((x-3,route_y-20,x-30,route_y+5), fill="#292d31", width=8)
+            d.line((x-3,route_y-20,x+24,route_y+2), fill="#292d31", width=8)
+        if polar:
+            for idx,(sx,sy,sp) in enumerate(snow):
+                x = int((sx + math.sin(t+idx)*8) % width)
+                y = int((sy + t*sp*22) % height)
+                d.ellipse((x,y,x+3,y+3), fill="#eff6f3")
+        # Subtle painted frame edge, no labels or invented captions.
+        d.rectangle((8,8,width-9,height-9), outline="#d5b98b", width=3)
+        frame_path = os.path.join(out_dir, f"frame_{frame_idx:05d}.jpg")
+        frame.save(frame_path, quality=88, optimize=True)
+
+    try:
+        run_cmd([
+            "ffmpeg","-y","-framerate",str(fps),"-i",os.path.join(out_dir,"frame_%05d.jpg"),
+            "-t",str(max(float(duration_sec),0.1)),"-vf","scale=1920:1080:flags=lanczos",
+            "-an","-c:v","libx264","-preset","veryfast","-crf","22",
+            "-pix_fmt","yuv420p","-r","24",out_mp4
+        ])
+        if is_valid_video(out_mp4):
+            print(f"[2D Animation] Rendered topic-matched illustrated fallback ({'polar maritime' if polar else 'maritime' if maritime else 'battle' if battle else 'ancient city' if ancient else 'archive' if archive else 'exploration'} scene).")
+            return out_mp4
+    finally:
+        for name in os.listdir(out_dir):
+            try: os.remove(os.path.join(out_dir,name))
+            except OSError: pass
+        try: os.rmdir(out_dir)
+        except OSError: pass
+    return None
+
+
 def render_guaranteed_procedural_scene(seed_text, duration_sec, out_mp4):
     """
     100% offline, zero-API-dependency dynamic historical radar/parchment motion scene.
