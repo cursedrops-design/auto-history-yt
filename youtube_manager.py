@@ -3,7 +3,9 @@ import time
 import hashlib
 import datetime
 from google.oauth2.credentials import Credentials
-from google.auth.transport.requests import Request\nfrom google_auth_httplib2 import AuthorizedHttp\nimport httplib2
+from google.auth.transport.requests import Request
+from google_auth_httplib2 import AuthorizedHttp
+import httplib2
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from googleapiclient.errors import HttpError
@@ -30,9 +32,10 @@ def get_youtube_services():
             "https://www.googleapis.com/auth/yt-analytics.readonly",
         ],
     )
-    creds.refresh(Request())
-    youtube = build("youtube", "v3", credentials=creds)
-    analytics = build("youtubeAnalytics", "v2", credentials=creds)
+    creds.refresh(Request(timeout=3))
+    authorized_http = AuthorizedHttp(creds, http=httplib2.Http(timeout=3))
+    youtube = build("youtube", "v3", http=authorized_http, cache_discovery=False)
+    analytics = build("youtubeAnalytics", "v2", http=authorized_http, cache_discovery=False)
     return youtube, analytics
 
 
@@ -369,14 +372,14 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
                 raise RuntimeError(f"YouTube resumable upload failed after 12 recovery attempts: {exc}") from exc
             wait_seconds = 5
             print(f"[Upload Retry {retries}/12] Transient upload error: {exc}. Retrying in {wait_seconds}s using the same resumable session.")
-            time.sleep(wait_seconds)
+            pass  # No retry sleep; each Google API request has a 3s socket timeout.
         except Exception as exc:
             retries += 1
             if retries > 12:
                 raise RuntimeError(f"YouTube resumable upload failed after 12 recovery attempts: {exc}") from exc
             wait_seconds = 5
             print(f"[Upload Retry {retries}/12] Transient upload error: {exc}. Retrying in {wait_seconds}s using the same resumable session.")
-            time.sleep(wait_seconds)
+            pass  # No retry sleep; each Google API request has a 3s socket timeout.
 
     video_id = response.get("id") if isinstance(response, dict) else None
     if not video_id:
