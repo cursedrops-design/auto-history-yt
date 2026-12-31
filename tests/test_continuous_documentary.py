@@ -24,6 +24,11 @@ class ContinuousDocumentaryArchitectureTests(unittest.TestCase):
         forbidden = {"generate_chapter_script", "_validate_chapter_script", "_validate_chapter_block", "build_chapter"}
         self.assertTrue(forbidden.isdisjoint(self.functions))
 
+    def test_runtime_and_narration_novelty_are_dynamic(self):
+        self.assertIn("_validate_narration_novelty", self.functions)
+        self.assertIn("_coverage_index", self.functions)
+        self.assertIn("Previously covered subjects and events", self.source)
+
     def test_cached_script_batch_order_is_validated(self):
         self.assertIn('block.get("block_num", 0)', self.source)
         self.assertIn('Documentary narration batch sequence is invalid', self.source)
