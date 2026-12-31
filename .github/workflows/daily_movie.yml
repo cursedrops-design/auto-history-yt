@@ -27,7 +27,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: daily-documentary-production
+  group: production-run-once-20261231
   cancel-in-progress: false
 
 jobs:
