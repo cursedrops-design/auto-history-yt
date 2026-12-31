@@ -201,7 +201,7 @@ def test_ai_horde_queue_wait_and_result():
     if result != image_bytes:
         raise SystemExit("AI Horde queue lifecycle regression: did not retrieve completed image.")
     params = captured.get("params") or {}
-    if (params.get("width"), params.get("height"), params.get("steps")) != (768, 432, 16):
+    if (params.get("width"), params.get("height"), params.get("steps")) != (768, 448, 16):
         raise SystemExit(f"AI Horde must use the faster 16:9 generation profile: {params!r}")
     print("[AI Horde Test] Long-but-possible queue is polled to completion and image is retrieved.")
 
