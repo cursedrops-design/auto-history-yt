@@ -28,6 +28,7 @@ from documentary_duration import (
 )
 from script_quality import normalize_narration_length, validate_narration_length
 from recovery_policy import documentary_retry_delay, is_transient_visual_failure
+from ai_retry_policy import is_daily_quota_exhausted
 from segment_cache import voice_cache_signature, segment_cache_signature, cache_metadata_matches
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
@@ -117,6 +118,7 @@ def parse_json_response(raw_text):
 
 
 _GROQ_NEXT_REQUEST_AT = 0.0
+_GEMINI_DAILY_QUOTA_EXHAUSTED = False
 
 def _is_retryable_ai_error(exc):
     message = str(exc).lower()
@@ -232,9 +234,13 @@ def call_groq_json(prompt):
 
 
 def call_gemini_json_with_retry(prompt, max_retries=4):
-    """Retry temporary Gemini overloads with backoff, then fail over to Groq."""
+    """Retry transient Gemini errors; open a run-level circuit for daily quota exhaustion."""
+    global _GEMINI_DAILY_QUOTA_EXHAUSTED
     if not GEMINI_API_KEY or client is None:
         print("[Gemini] No Gemini API key configured; skipping directly to the Groq free-tier fallback.")
+        return call_groq_json(prompt)
+    if _GEMINI_DAILY_QUOTA_EXHAUSTED:
+        print("[Gemini Circuit Breaker] Daily free-tier quota is exhausted for this run; skipping Gemini and using Groq.")
         return call_groq_json(prompt)
 
     last_error = None
@@ -254,6 +260,13 @@ def call_gemini_json_with_retry(prompt, max_retries=4):
             return parsed
         except Exception as exc:
             last_error = exc
+            if is_daily_quota_exhausted(exc):
+                _GEMINI_DAILY_QUOTA_EXHAUSTED = True
+                print(
+                    "[Gemini Circuit Breaker] Daily free-tier request quota is exhausted; "
+                    "disabling Gemini for the remainder of this run and failing over to Groq immediately."
+                )
+                break
             if attempt + 1 < max_retries and _is_retryable_ai_error(exc):
                 wait_sec = min(60, 8 * (2 ** attempt))
                 print(
