@@ -24,14 +24,20 @@ class ContinuousDocumentaryArchitectureTests(unittest.TestCase):
         forbidden = {"generate_chapter_script", "_validate_chapter_script", "_validate_chapter_block", "build_chapter"}
         self.assertTrue(forbidden.isdisjoint(self.functions))
 
+    def test_runtime_and_narration_novelty_are_dynamic(self):
+        self.assertIn("_validate_narration_novelty", self.functions)
+        self.assertIn("_coverage_index", self.functions)
+        self.assertIn("Previously covered subjects and events", self.source)
+
     def test_cached_script_batch_order_is_validated(self):
         self.assertIn('block.get("block_num", 0)', self.source)
         self.assertIn('Documentary narration batch sequence is invalid', self.source)
 
     def test_script_target_is_144_batches_and_432_segments(self):
         constants = {node.targets[0].id: node.value.value for node in self.tree.body if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Constant)}
-        self.assertEqual(constants.get("TOTAL_BLOCKS"), 144)
-        self.assertIn("TOTAL_BLOCKS * 3", self.source)
+        self.assertEqual(constants.get("TOTAL_BLOCKS"), 0)  # populated dynamically after scope selection
+        self.assertIn("calculate_batch_count", self.source)
+        self.assertIn("target_duration_minutes", self.source)
 
     def test_output_is_one_new_final_mp4(self):
         self.assertIn("continuous_documentary.mp4", self.source)
@@ -39,8 +45,8 @@ class ContinuousDocumentaryArchitectureTests(unittest.TestCase):
         self.assertNotIn("chapter_", self.source)
 
     def test_checkpoint_version_prevents_legacy_output_reuse(self):
-        self.assertIn('"pipeline_version":2', self.source)
-        self.assertIn('checkpoint.get("pipeline_version") != 2', self.source)
+        self.assertIn('"pipeline_version":3', self.source)
+        self.assertIn('checkpoint.get("pipeline_version") != 3', self.source)
 
     def test_blueprint_is_documentary_metadata_not_an_array(self):
         self.assertIn('"documentary":{{', self.source)

@@ -1,6 +1,6 @@
-name: Daily 3-Hour Global History Documentary
+name: Daily Global History Documentary (Automatic 90-Minute to 11-Hour Runtime)
 
-run-name: Documentary production (recovery attempt ${{ github.event.inputs.recovery_attempt || '0' }}, source run ${{ github.event.inputs.recovery_run_id || '0' }})
+run-name: Automatic-duration documentary production (recovery attempt ${{ github.event.inputs.recovery_attempt || '0' }}, source run ${{ github.event.inputs.recovery_run_id || '0' }})
 
 on:
   schedule:
@@ -240,7 +240,7 @@ jobs:
           import os
           from pathlib import Path
           checkpoint = json.loads(Path("build_cache/checkpoint.json").read_text(encoding="utf-8"))
-          if checkpoint.get("pipeline_version") != 2:
+          if checkpoint.get("pipeline_version") != 3:
               raise SystemExit("Checkpoint is not from the continuous documentary pipeline.")
           blueprint = checkpoint.get("blueprint") or {}
           if not isinstance(blueprint.get("documentary"), dict) or "chapters" in blueprint:

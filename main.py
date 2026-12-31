@@ -1,5 +1,7 @@
 import os
 import json
+import math
+import re
 import time
 import asyncio
 import subprocess
@@ -20,6 +22,10 @@ from youtube_manager import upload_and_schedule_movie
 from learning_engine import load_learning_history, build_learning_brief
 from media_paths import resolve_audio_path
 from final_quality_gate import validate_final_documentary
+from documentary_duration import (
+    MIN_DOCUMENTARY_SECONDS, MAX_DOCUMENTARY_SECONDS,
+    calculate_batch_count, validate_audio_duration,
+)
 from script_quality import normalize_narration_length, validate_narration_length
 from recovery_policy import documentary_retry_delay, is_transient_visual_failure
 from segment_cache import voice_cache_signature, segment_cache_signature, cache_metadata_matches
@@ -28,7 +34,7 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-TOTAL_BLOCKS = 144  # 432 narration segments target approximately three hours
+TOTAL_BLOCKS = 0  # Set from the AI-selected runtime before any script generation.
 WORK_DIR = "build_cache"
 VERIFIED_MAPS_PATH = "verified_historical_maps.json"
 os.makedirs(WORK_DIR, exist_ok=True)
@@ -277,7 +283,7 @@ def call_gemini_json_with_retry(prompt, max_retries=4):
 
 def generate_movie_blueprint(used_topics, learning_brief):
     prompt = f"""
-You are an elite documentary director creating one continuous 2.5-to-3-hour global English history documentary.
+You are an elite documentary director planning one continuous global English history documentary. First assess the topic's genuine historical scope, then choose its natural runtime between 90 minutes and 11 hours. Do not default to a fixed duration.
 Never repeat or overlap with these already covered topics: {json.dumps(used_topics[-50:])}
 Measured channel performance:
 {learning_brief[:12000]}
@@ -291,10 +297,11 @@ Return strict JSON with exactly these fields:
  "tags":["history documentary","unsolved mysteries","sleep documentary","ancient history"],
  "documentary":{{
    "documentary_title":"Full documentary title",
-   "narrative_focus":"Complete continuous historical arc from origins through events, evidence, interpretations, consequences and unresolved questions"
+   "narrative_focus":"Complete continuous historical arc from origins through events, evidence, interpretations, consequences and unresolved questions",
+   "target_duration_minutes":null
  }}
 }}
-Do not return headings, titled divisions, episode splits, or multi-part structure. This is one uninterrupted narrative.
+Replace target_duration_minutes with an integer from 90 through 660. Choose it from the topic's real historical depth, number of independently meaningful events, surviving evidence and consequences; broad subjects may justify many hours, focused subjects may justify 90–150 minutes. Never choose less than 90 or more than 660. Do not stretch the story with repetition or filler. Do not return headings, titled divisions, episode splits, or multi-part structure. This is one uninterrupted narrative.
 """
     return call_gemini_json_with_retry(prompt)
 
@@ -443,8 +450,58 @@ def _validate_documentary_block(data, expected_block_num):
     return block
 
 
+def _coverage_index(blocks, max_items=100):
+    """Build a compact, spread-out index of previously covered subjects for later prompts."""
+    entries = []
+    for block_index, block in enumerate(blocks, start=1):
+        for segment in block.get("segments", []):
+            subject = " ".join(str(segment.get("visual_query") or "").split())
+            if subject:
+                entries.append(f"B{block_index}: {subject[:130]}")
+    if len(entries) <= max_items:
+        selected = entries
+    else:
+        indexes = sorted({round(i * (len(entries) - 1) / (max_items - 1)) for i in range(max_items)})
+        selected = [entries[index] for index in indexes]
+    return " | ".join(selected)
+
+
+def _narration_ngrams(text, size=3):
+    words = re.findall(r"[a-z0-9']+", str(text or "").lower())
+    return set(tuple(words[index:index + size]) for index in range(max(0, len(words) - size + 1)))
+
+
+def _validate_narration_novelty(existing_blocks, candidate_block, block_num):
+    """Reject exact or strongly overlapping narration before a batch is checkpointed."""
+    previous = []
+    for block in existing_blocks:
+        previous.extend(
+            " ".join(str(segment.get("narration") or "").lower().split())
+            for segment in block.get("segments", [])
+        )
+    previous_exact = set(previous)
+    previous_ngrams = [_narration_ngrams(text) for text in previous]
+    for segment_index, segment in enumerate(candidate_block.get("segments", []), start=1):
+        narration = " ".join(str(segment.get("narration") or "").lower().split())
+        if narration in previous_exact:
+            raise ValueError(
+                f"Documentary batch {block_num}, segment {segment_index} duplicates an earlier narration segment."
+            )
+        grams = _narration_ngrams(narration)
+        for prior_grams in previous_ngrams:
+            if not grams or not prior_grams:
+                continue
+            overlap = len(grams & prior_grams) / max(1, min(len(grams), len(prior_grams)))
+            if overlap >= 0.78:
+                raise ValueError(
+                    f"Documentary batch {block_num}, segment {segment_index} substantially repeats earlier narration."
+                )
+        previous_exact.add(narration)
+        previous_ngrams.append(grams)
+
+
 def generate_documentary_script(topic, documentary_info, prev_hook, learning_brief):
-    """Generate and checkpoint 144 sequential narration batches for one continuous film."""
+    """Generate and checkpoint the dynamically sized narration batches for one continuous film."""
     lessons = (learning_brief or "")[:2500]
     progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
     blocks = []
@@ -452,7 +509,9 @@ def generate_documentary_script(topic, documentary_info, prev_hook, learning_bri
         try:
             with open(progress_path, "r", encoding="utf-8") as handle:
                 saved = json.load(handle)
-            if saved.get("topic") == topic and isinstance(saved.get("blocks"), list):
+            if (saved.get("topic") == topic
+                    and saved.get("target_duration_minutes") == documentary_info["target_duration_minutes"]
+                    and isinstance(saved.get("blocks"), list)):
                 for item in saved["blocks"]:
                     blocks.append(_validate_documentary_block(item, len(blocks) + 1))
                 print(f"[Checkpoint] Resuming {len(blocks)} validated narration batches.")
@@ -461,12 +520,15 @@ def generate_documentary_script(topic, documentary_info, prev_hook, learning_bri
             blocks = []
     for block_num in range(len(blocks) + 1, TOTAL_BLOCKS + 1):
         continuity = str(blocks[-1]["segments"][-1]["narration"]).strip() if blocks else str(prev_hook or "")
+        coverage_index = _coverage_index(blocks)
         prompt = f"""
-Create only narration batch {block_num} of {TOTAL_BLOCKS} for one continuous factual cinematic English history documentary.
+Create only internal narration batch {block_num} of {TOTAL_BLOCKS} for one continuous factual cinematic English history documentary.
+The AI-selected target runtime is {documentary_info['target_duration_minutes']} minutes. These are invisible production batches, not titled sections.
 Film: "{topic}"
 Full documentary title: "{documentary_info['documentary_title']}"
 Continuous narrative focus: "{documentary_info['narrative_focus']}"
 Previous narration ending to continue naturally from: "{continuity}"
+Previously covered subjects and events (do not repeat): {coverage_index}
 Measured performance lessons: {lessons}
 Return one JSON object only:
 {{"block":{{"block_num":{block_num},"segments":[
@@ -474,14 +536,15 @@ Return one JSON object only:
 {{"narration":"...","emotion":"dramatic","visual_type":"VFX_SCENE","visual_query":"...","route_points":[]}},
 {{"narration":"...","emotion":"solemn","visual_type":"MAP","visual_query":"...","route_points":[]}}
 ]}}}}
-Exactly three complete segments. Every narration must contain 58–60 spoken words. Write natural spoken English with varied sentence lengths and meaningful pauses. Each visual_query must describe a specific historically grounded shot: period-accurate subject, setting, clothing/objects, action, framing and lighting. Vary compositions. Use route coordinates only when verified; otherwise []. Segment three ends with a curiosity hook that flows directly into the next batch. No headings, invented facts, quotations or dates. Do not write other batches.
+Exactly three complete segments. Every narration must contain 58–60 spoken words. Write natural spoken English with varied sentence lengths and meaningful pauses. Each visual_query must describe a specific historically grounded shot: period-accurate subject, setting, clothing/objects, action, framing and lighting. Vary compositions. Use route coordinates only when verified; otherwise []. Segment three ends with a curiosity hook that flows directly into the next batch. Across the entire film, do not repeat historical events, claims, anecdotes or explanations already covered in earlier batches. Add only distinct, relevant, fact-grounded material needed for the selected runtime. No headings, invented facts, quotations or dates. Do not write other batches.
 """
         last_error = None
         for attempt in range(1, 4):
             try:
                 block = _validate_documentary_block(call_gemini_json_with_retry(prompt), block_num)
+                _validate_narration_novelty(blocks, block, block_num)
                 blocks.append(block)
-                _atomic_json_write(progress_path, {"topic": topic, "blocks": blocks, "validated_blocks": len(blocks)})
+                _atomic_json_write(progress_path, {"topic": topic, "target_duration_minutes": documentary_info["target_duration_minutes"], "blocks": blocks, "validated_blocks": len(blocks)})
                 print(f"[Documentary] Narration batch {block_num}/{TOTAL_BLOCKS} validated.")
                 last_error = None
                 break
@@ -568,41 +631,114 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
         script_data = generate_documentary_script(topic, documentary_info, prev_hook, learning_brief)
     _atomic_json_write(script_cache, script_data)
 
+    global TOTAL_BLOCKS
     completed_segments = set()
     voice_semaphore = asyncio.Semaphore(3)
+
     async def prepare_voice_track(narration_text, emotion, voice_path):
         async with voice_semaphore:
             await synthesize_emotional_voice(narration_text, emotion, voice_path)
             _atomic_json_write(f"{voice_path}.meta.json", {"signature": voice_cache_signature(narration_text, emotion)})
 
-    voice_tasks = []
-    preflight_counter = 0
-    for block in script_data["blocks"]:
-        for segment in block["segments"]:
-            preflight_counter += 1
-            prefix = os.path.join(WORK_DIR, f"segment_{preflight_counter:03d}")
-            voice_path = resolve_audio_path(f"{prefix}_voice.mp3", allow_missing=True)
-            voice_meta = f"{voice_path}.meta.json"
-            merged = f"{prefix}_merged.mp4"
-            merged_meta = f"{merged}.meta.json"
-            signature = segment_cache_signature(segment, topic, documentary_info["documentary_title"])
-            if os.path.exists(merged) and is_valid_video(merged) and cache_metadata_matches(merged_meta, signature):
-                completed_segments.add(preflight_counter)
-                continue
-            for stale in (merged, merged_meta):
-                if os.path.exists(stale):
-                    os.remove(stale)
-            voice_signature = voice_cache_signature(segment["narration"], segment.get("emotion", "solemn"))
-            voice_exists = os.path.isfile(resolve_audio_path(voice_path, allow_missing=True)) and os.path.getsize(resolve_audio_path(voice_path, allow_missing=True)) > 1000
-            if not voice_exists or not cache_metadata_matches(voice_meta, voice_signature):
-                root, _ = os.path.splitext(voice_path)
-                for stale in (root + ".mp3", root + ".wav", voice_meta):
+    min_blocks = calculate_batch_count(90)
+    max_blocks = calculate_batch_count(660)
+
+    # Preflight TTS duration, extending or trimming internal batches from measured speech speed.
+    # This prevents an unexpectedly fast/slow voice from violating the hard 90-minute/11-hour limits.
+    while True:
+        completed_segments = set()
+        voice_tasks = []
+        preflight_counter = 0
+        for block in script_data["blocks"]:
+            for segment in block["segments"]:
+                preflight_counter += 1
+                prefix = os.path.join(WORK_DIR, f"segment_{preflight_counter:03d}")
+                voice_path = resolve_audio_path(f"{prefix}_voice.mp3", allow_missing=True)
+                voice_meta = f"{voice_path}.meta.json"
+                merged = f"{prefix}_merged.mp4"
+                merged_meta = f"{merged}.meta.json"
+                signature = segment_cache_signature(segment, topic, documentary_info["documentary_title"])
+                if os.path.exists(merged) and is_valid_video(merged) and cache_metadata_matches(merged_meta, signature):
+                    completed_segments.add(preflight_counter)
+                    continue
+                for stale in (merged, merged_meta):
                     if os.path.exists(stale):
                         os.remove(stale)
-                voice_tasks.append(prepare_voice_track(segment["narration"], segment.get("emotion", "solemn"), voice_path))
-    if voice_tasks:
-        print(f"[Narration] Preparing {len(voice_tasks)} missing voice tracks (concurrency=3).")
-        await asyncio.gather(*voice_tasks)
+                voice_signature = voice_cache_signature(segment["narration"], segment.get("emotion", "solemn"))
+                voice_exists = os.path.isfile(voice_path) and os.path.getsize(voice_path) > 1000
+                if not voice_exists or not cache_metadata_matches(voice_meta, voice_signature):
+                    root, _ = os.path.splitext(voice_path)
+                    for stale in (root + ".mp3", root + ".wav", voice_meta):
+                        if os.path.exists(stale):
+                            os.remove(stale)
+                    voice_tasks.append(prepare_voice_track(segment["narration"], segment.get("emotion", "solemn"), voice_path))
+        if voice_tasks:
+            print(f"[Narration] Preparing {len(voice_tasks)} missing voice tracks (concurrency=3).")
+            await asyncio.gather(*voice_tasks)
+
+        pre_render_audio_seconds = 0.0
+        measured_segment_count = 0
+        for block in script_data["blocks"]:
+            for segment in block["segments"]:
+                measured_segment_count += 1
+                prefix = os.path.join(WORK_DIR, f"segment_{measured_segment_count:03d}")
+                voice_path = resolve_audio_path(f"{prefix}_voice.mp3", allow_missing=True)
+                merged_path = f"{prefix}_merged.mp4"
+                if measured_segment_count in completed_segments:
+                    pre_render_audio_seconds += get_audio_duration(merged_path)
+                else:
+                    if not os.path.isfile(voice_path) or os.path.getsize(voice_path) <= 1000:
+                        raise RuntimeError(f"[Duration Preflight] Missing synthesized narration for segment {measured_segment_count}.")
+                    pre_render_audio_seconds += get_audio_duration(voice_path)
+
+        if pre_render_audio_seconds < MIN_DOCUMENTARY_SECONDS:
+            if TOTAL_BLOCKS >= max_blocks:
+                raise RuntimeError("[Duration Preflight] Cannot reach the 90-minute minimum without exceeding the 11-hour batch ceiling.")
+            average_segment_seconds = pre_render_audio_seconds / max(1, measured_segment_count)
+            needed_segments = math.ceil((MIN_DOCUMENTARY_SECONDS * 1.03) / max(1.0, average_segment_seconds))
+            expanded_blocks = min(max_blocks, max(TOTAL_BLOCKS + 1, math.ceil(needed_segments / 3)))
+            if expanded_blocks <= TOTAL_BLOCKS:
+                raise RuntimeError("[Duration Preflight] Unable to expand narration batches safely.")
+            print(f"[Duration Auto-Expansion] Actual narration is {pre_render_audio_seconds / 60:.1f} minutes; expanding {TOTAL_BLOCKS} to {expanded_blocks} batches.")
+            TOTAL_BLOCKS = expanded_blocks
+            _atomic_json_write(os.path.join(WORK_DIR, "duration_plan.json"), {
+                "target_duration_minutes": documentary_info["target_duration_minutes"],
+                "batch_count": TOTAL_BLOCKS,
+            })
+            script_data = generate_documentary_script(topic, documentary_info, prev_hook, learning_brief)
+            _atomic_json_write(script_cache, script_data)
+            continue
+
+        if pre_render_audio_seconds > MAX_DOCUMENTARY_SECONDS:
+            average_segment_seconds = pre_render_audio_seconds / max(1, measured_segment_count)
+            safe_segments = math.floor((MAX_DOCUMENTARY_SECONDS * 0.99) / max(1.0, average_segment_seconds))
+            reduced_blocks = max(min_blocks, min(TOTAL_BLOCKS - 1, math.floor(safe_segments / 3)))
+            if reduced_blocks >= TOTAL_BLOCKS or reduced_blocks < min_blocks:
+                raise RuntimeError("[Duration Preflight] Cannot reduce narration below the 11-hour ceiling while preserving the 90-minute minimum.")
+            print(f"[Duration Auto-Trim] Actual narration is {pre_render_audio_seconds / 3600:.2f} hours; reducing {TOTAL_BLOCKS} to {reduced_blocks} batches.")
+            TOTAL_BLOCKS = reduced_blocks
+            _atomic_json_write(os.path.join(WORK_DIR, "duration_plan.json"), {
+                "target_duration_minutes": documentary_info["target_duration_minutes"],
+                "batch_count": TOTAL_BLOCKS,
+            })
+            script_data["blocks"] = script_data["blocks"][:TOTAL_BLOCKS]
+            _atomic_json_write(script_cache, script_data)
+            progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
+            _atomic_json_write(progress_path, {
+                "topic": topic,
+                "target_duration_minutes": documentary_info["target_duration_minutes"],
+                "blocks": script_data["blocks"],
+                "validated_blocks": len(script_data["blocks"]),
+            })
+            continue
+
+        validate_audio_duration(pre_render_audio_seconds)
+        print(f"[Duration Preflight] Measured {pre_render_audio_seconds / 60.0:.1f} minutes of real narration audio across {measured_segment_count} segments.")
+        break
+
+    progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
+    if os.path.exists(progress_path):
+        os.remove(progress_path)
 
     segment_files = []
     last_narration = prev_hook
@@ -732,10 +868,17 @@ def _validate_blueprint(blueprint):
     if not str(blueprint["topic"]).strip() or not str(blueprint["youtube_title"]).strip() or not str(blueprint["youtube_description"]).strip():
         raise ValueError("Documentary topic, YouTube title and description cannot be empty.")
     info = blueprint["documentary"]
-    if not isinstance(info, dict) or set(info) != {"documentary_title", "narrative_focus"}:
-        raise ValueError("Documentary metadata must contain one title and one continuous narrative focus.")
+    if not isinstance(info, dict) or set(info) != {"documentary_title", "narrative_focus", "target_duration_minutes"}:
+        raise ValueError("Documentary metadata must contain title, narrative focus and target duration.")
     if not str(info["documentary_title"]).strip() or not str(info["narrative_focus"]).strip():
         raise ValueError("Documentary title and narrative focus cannot be empty.")
+    try:
+        target_minutes = int(info["target_duration_minutes"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("AI-selected target_duration_minutes must be an integer from 90 to 660.") from exc
+    if not 90 <= target_minutes <= 660:
+        raise ValueError("AI-selected documentary runtime must be between 90 minutes and 11 hours.")
+    info["target_duration_minutes"] = target_minutes
     if not isinstance(blueprint["tags"], list):
         raise ValueError("Documentary tags must be a list.")
     return blueprint
@@ -752,7 +895,7 @@ async def main():
     if recovery_source_id in {"", "0"} and checkpoint_run_id and checkpoint_run_id != current_run_id:
         raise RuntimeError(f"[Checkpoint] Refusing checkpoint from another workflow run: {checkpoint_run_id!r}.")
     if checkpoint_state == "complete":
-        if checkpoint.get("pipeline_version") != 2:
+        if checkpoint.get("pipeline_version") != 3:
             raise RuntimeError("[Recovery] Completed checkpoint was created by the legacy segmented pipeline; it cannot verify this continuous documentary build.")
         if not checkpoint.get("video_id"):
             raise RuntimeError("[Recovery] Completed checkpoint has no verified YouTube video ID.")
@@ -765,17 +908,35 @@ async def main():
     print("[Learning] Previous-video performance analysis prepared.")
     blueprint = checkpoint.get("blueprint")
     if blueprint:
-        if checkpoint.get("pipeline_version") != 2:
+        if checkpoint.get("pipeline_version") != 3:
             raise RuntimeError("[Recovery] Saved checkpoint belongs to the legacy segmented architecture; start a fresh continuous-documentary run instead of mixing caches.")
         blueprint = _validate_blueprint(blueprint)
         print(f"[Checkpoint] Resuming continuous documentary: {blueprint['topic']}")
     else:
         blueprint = _validate_blueprint(generate_movie_blueprint(load_used_topics(), learning_brief))
-        checkpoint = {"pipeline_version":2,"state":"building","checkpoint_saved":True,"run_succeeded":False,"run_marker":run_marker,"blueprint":blueprint}
+        checkpoint = {"pipeline_version":3,"state":"building","checkpoint_saved":True,"run_succeeded":False,"run_marker":run_marker,"blueprint":blueprint}
         _save_pipeline_checkpoint(checkpoint)
         print("[Checkpoint] Saved continuous documentary blueprint.")
 
     topic = blueprint["topic"]
+    global TOTAL_BLOCKS
+    TOTAL_BLOCKS = calculate_batch_count(blueprint["documentary"]["target_duration_minutes"])
+    duration_plan_path = os.path.join(WORK_DIR, "duration_plan.json")
+    if os.path.exists(duration_plan_path):
+        try:
+            saved_plan = json.loads(open(duration_plan_path, "r", encoding="utf-8").read())
+            if saved_plan.get("target_duration_minutes") == blueprint["documentary"]["target_duration_minutes"]:
+                saved_count = int(saved_plan.get("batch_count", 0))
+                if calculate_batch_count(90) <= saved_count <= calculate_batch_count(660):
+                    TOTAL_BLOCKS = saved_count
+                    print(f"[Duration Plan] Resuming measured runtime plan with {TOTAL_BLOCKS} internal batches.")
+        except (OSError, ValueError, TypeError):
+            print("[Duration Plan] Ignoring invalid saved duration plan.")
+    _atomic_json_write(duration_plan_path, {
+        "target_duration_minutes": blueprint["documentary"]["target_duration_minutes"],
+        "batch_count": TOTAL_BLOCKS,
+    })
+    print(f"[Duration Plan] AI selected {blueprint['documentary']['target_duration_minutes']} minutes; planning {TOTAL_BLOCKS} internal narration batches ({TOTAL_BLOCKS * 3} segments).")
     final_movie = "continuous_documentary.mp4"
     if not (os.path.exists(final_movie) and is_valid_video(final_movie)):
         last_error = None
@@ -805,7 +966,7 @@ async def main():
     validate_final_documentary(final_movie)
     checkpoint["state"] = "assembled"
     _save_pipeline_checkpoint(checkpoint)
-    print("[Checkpoint] One continuous final MP4 passed the 150–180 minute audio/video quality gate.")
+    print("[Checkpoint] One continuous final MP4 passed the 90-minute to 11-hour audio/video quality gate.")
     video_id = upload_and_schedule_movie(
         video_path=final_movie,
         title=blueprint["youtube_title"],
