@@ -17,7 +17,8 @@ class GroqRateLimitFailoverTests(unittest.TestCase):
         source = ast.get_source_segment(SOURCE, FUNCTION)
         self.assertIn("GROQ_FALLBACK_MODELS", source)
         self.assertIn("openai/gpt-oss-20b", source)
-        self.assertIn("llama-3.3-70b-versatile", source)
+        self.assertIn("qwen/qwen3.8-27b", source)
+        self.assertNotIn("llama-3.3-70b-versatile", source)
 
     def test_http_429_switches_model_without_json_mode_retries(self):
         source = ast.get_source_segment(SOURCE, FUNCTION)
@@ -26,6 +27,12 @@ class GroqRateLimitFailoverTests(unittest.TestCase):
         self.assertIn("if model_rate_limited:", source)
         self.assertIn("continue", source)
         self.assertNotIn("for attempt in range(3)", source)
+
+    def test_unavailable_model_is_not_retried_with_plain_json(self):
+        source = ast.get_source_segment(SOURCE, FUNCTION)
+        self.assertIn("model_unavailable = False", source)
+        self.assertIn("model_not_found", source)
+        self.assertIn("if model_unavailable:", source)
 
     def test_rate_limit_failure_is_reported_explicitly(self):
         source = ast.get_source_segment(SOURCE, FUNCTION)
