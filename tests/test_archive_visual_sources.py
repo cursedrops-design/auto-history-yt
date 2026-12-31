@@ -119,7 +119,7 @@ class ArchiveVisualSourceTests(unittest.TestCase):
 
     def test_openverse_is_first_in_production_source_queue(self):
         calls = []
-        with patch.object(sources, "_openverse", side_effect=AssertionError("Openverse must stay disabled")):
+        with patch.object(sources, "_openverse", side_effect=lambda *a, **k: calls.append("Openverse")):
             with patch.object(sources, "_wikimedia", side_effect=lambda *a, **k: calls.append("Wikimedia")):
                 with patch.object(sources, "_internet_archive", side_effect=lambda *a, **k: calls.append("Internet Archive")):
                     with patch.object(sources, "_library_of_congress", side_effect=lambda *a, **k: calls.append("LOC")):
