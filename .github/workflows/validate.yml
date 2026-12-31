@@ -22,7 +22,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install requests
       - name: Compile every project Python module
-        run: python -m py_compile main.py visual_engine.py ai_horde_models.py archive_visual_sources.py youtube_manager.py learning_engine.py generate_assets.py post_upload_learning.py smoke_test.py media_paths.py final_quality_gate.py script_quality.py recovery_policy.py segment_cache.py
+        run: python -m py_compile main.py visual_engine.py ai_horde_models.py archive_visual_sources.py youtube_manager.py learning_engine.py generate_assets.py post_upload_learning.py smoke_test.py media_paths.py final_quality_gate.py script_quality.py recovery_policy.py segment_cache.py ai_retry_policy.py
       - name: Run reliability regression tests
         run: python -m unittest discover -v
 
