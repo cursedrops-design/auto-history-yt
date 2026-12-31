@@ -38,7 +38,7 @@ def generate_horde_text(prompt, timeout_seconds=3):
             "rep_pen": 1.05,
         },
         "trusted_workers": False,
-        "slow_workers": False,
+        "slow_workers": True,
         "dry_run": False,
     }
 
