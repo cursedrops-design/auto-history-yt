@@ -801,15 +801,37 @@ def _select_ai_horde_models(model_rows):
 
 
 _AI_HORDE_CONSECUTIVE_400S = 0
+_AI_HORDE_CONSECUTIVE_FAILURES = 0
 _AI_HORDE_DISABLED_FOR_RUN = False
 _AI_HORDE_400_LIMIT = 3
+_AI_HORDE_FAILURE_LIMIT = 2
+_AI_HORDE_COOLDOWN_UNTIL = 0.0
+
+
+def _record_ai_horde_failure(reason):
+    global _AI_HORDE_CONSECUTIVE_FAILURES, _AI_HORDE_DISABLED_FOR_RUN
+    _AI_HORDE_CONSECUTIVE_FAILURES += 1
+    print(f"[AI Horde] Consecutive provider failure {_AI_HORDE_CONSECUTIVE_FAILURES}/{_AI_HORDE_FAILURE_LIMIT}: {reason}.")
+    if _AI_HORDE_CONSECUTIVE_FAILURES >= _AI_HORDE_FAILURE_LIMIT:
+        _AI_HORDE_DISABLED_FOR_RUN = True
+        print("[AI Horde] Run-level circuit breaker OPEN; skipping further AI Horde requests for this production run.")
+
+
+def _record_ai_horde_success():
+    global _AI_HORDE_CONSECUTIVE_FAILURES, _AI_HORDE_CONSECUTIVE_400S
+    _AI_HORDE_CONSECUTIVE_FAILURES = 0
+    _AI_HORDE_CONSECUTIVE_400S = 0
 
 
 def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
     """Generate a fresh scene image; three consecutive HTTP 400s open a run-level circuit breaker."""
-    global _AI_HORDE_CONSECUTIVE_400S, _AI_HORDE_DISABLED_FOR_RUN
+    global _AI_HORDE_CONSECUTIVE_400S, _AI_HORDE_DISABLED_FOR_RUN, _AI_HORDE_COOLDOWN_UNTIL
     if _AI_HORDE_DISABLED_FOR_RUN:
-        print("[AI Horde] Run-level circuit breaker is open after repeated HTTP 400 responses; skipping provider.")
+        print("[AI Horde] Run-level circuit breaker is open; skipping provider.")
+        return None
+    if time.monotonic() < _AI_HORDE_COOLDOWN_UNTIL:
+        remaining = max(1, int(_AI_HORDE_COOLDOWN_UNTIL - time.monotonic()))
+        print(f"[AI Horde] Provider cooldown active ({remaining}s); moving to archives.")
         return None
     api_root = "https://aihorde.net/api/v2"
     headers = {
@@ -837,10 +859,12 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             f"{api_root}/status/models", headers=headers, timeout=(8, 20)
         )
         if not model_response.ok:
-            print(
-                f"[AI Horde] Model discovery failed (HTTP {model_response.status_code}); "
-                "archive failover follows."
-            )
+            if getattr(model_response, "status_code", None) == 429:
+                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                print("[AI Horde] Model discovery rate-limited; 90s cooldown opened.")
+            else:
+                _record_ai_horde_failure(f"model discovery HTTP {getattr(model_response, 'status_code', 'unknown')}")
+            print("[AI Horde] Archive failover follows.")
             return None
         model_rows = model_response.json()
         model_names = _select_ai_horde_models(model_rows)
@@ -853,22 +877,21 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             f"[AI Horde] Model discovery: {len(model_names)} approved active model(s); "
             f"{row_count} model records received."
         )
-    except (requests.RequestException, ValueError, TypeError) as exc:
+    except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+        _record_ai_horde_failure(f"model discovery {type(exc).__name__}")
         print(f"[AI Horde] Model discovery error ({type(exc).__name__}); archive failover follows.")
         return None
 
     if not model_names:
-        print(
-            "[AI Horde] No online worker for approved free-license models "
-            "(Flux.1-Schnell / Z-Image-Turbo); archive failover follows."
-        )
+        _record_ai_horde_failure("no active approved free-license workers")
+        print("[AI Horde] No active approved free-license workers; archive failover follows.")
         return None
 
     try:
-        max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "240"))
+        max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "90"))
     except (TypeError, ValueError):
-        max_wait = 180
-    max_wait = min(300, max(45, max_wait))
+        max_wait = 90
+    max_wait = min(120, max(30, max_wait))
 
     for attempt in range(max(1, int(max_attempts))):
         seed = random.randint(1, 2_000_000_000)
@@ -904,28 +927,16 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
         request_id = None
         completed = False
         try:
-            submitted = None
-            for submit_attempt in range(3):
-                submitted = requests.post(
-                    f"{api_root}/generate/async",
-                    headers=headers,
-                    json=payload,
-                    timeout=(8, 25),
-                )
-                if submitted.status_code != 429:
-                    break
-                retry_after = submitted.headers.get("Retry-After", "")
-                try:
-                    delay = float(retry_after) if retry_after else 5 * (submit_attempt + 1)
-                except (TypeError, ValueError):
-                    delay = 5 * (submit_attempt + 1)
-                if submit_attempt < 2:
-                    delay = min(20.0, max(3.0, delay))
-                    print(
-                        f"[AI Horde] Submit rate-limited (HTTP 429); "
-                        f"retrying after {delay:.1f}s ({submit_attempt + 1}/3)."
-                    )
-                    time.sleep(delay)
+            submitted = requests.post(
+                f"{api_root}/generate/async",
+                headers=headers,
+                json=payload,
+                timeout=(8, 25),
+            )
+            if getattr(submitted, "status_code", None) == 429:
+                _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                print("[AI Horde] Submit HTTP 429; opening a 90s provider cooldown without retrying.")
+                return None
 
             if submitted is not None and submitted.status_code == 400:
                 _AI_HORDE_CONSECUTIVE_400S += 1
@@ -960,14 +971,21 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 )
                 continue
 
-            request_id = submitted.json().get("id")
+            submit_data = submitted.json()
+            if not isinstance(submit_data, dict):
+                _record_ai_horde_failure("malformed submit JSON")
+                continue
+            request_id = submit_data.get("id")
             if not request_id:
+                _record_ai_horde_failure("submit response missing request ID")
                 print("[AI Horde] Submit response had no request ID; trying the next AI attempt.")
                 continue
 
             deadline = time.monotonic() + max_wait
             wait_seconds = 3
             poll_count = 0
+            poll_errors = 0
+            poll_429s = 0
             while time.monotonic() < deadline:
                 time.sleep(wait_seconds)
                 check = requests.get(
@@ -975,8 +993,23 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     headers=headers,
                     timeout=(5, 15),
                 )
+                if check is None:
+                    poll_errors += 1
+                    if poll_errors >= 3:
+                        break
+                    continue
                 if not check.ok:
+                    if check.status_code == 429:
+                        poll_429s += 1
+                        if poll_429s >= 2:
+                            _AI_HORDE_COOLDOWN_UNTIL = time.monotonic() + 90
+                            print("[AI Horde] Repeated queue-check HTTP 429; opening a 90s cooldown.")
+                            break
                     if check.status_code in (404, 429, 500, 502, 503, 504):
+                        poll_errors += 1
+                        if poll_errors >= 3:
+                            print("[AI Horde] Queue-check error budget exhausted; abandoning this request.")
+                            break
                         retry_after = check.headers.get("Retry-After", "")
                         try:
                             wait_seconds = min(12, max(3, int(float(retry_after)))) if retry_after else min(10, wait_seconds + 1)
@@ -987,6 +1020,11 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     break
 
                 state = check.json()
+                if not isinstance(state, dict):
+                    print("[AI Horde] Queue-check returned malformed JSON; abandoning this request.")
+                    break
+                poll_errors = 0
+                poll_429s = 0
                 poll_count += 1
                 if poll_count == 1 or poll_count % 6 == 0:
                     print(
@@ -1011,6 +1049,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 wait_seconds = min(10, wait_seconds + 1)
 
             if not completed:
+                _record_ai_horde_failure("bounded worker queue wait exhausted")
                 # Do not leave abandoned jobs consuming community worker capacity.
                 try:
                     requests.delete(
@@ -1030,8 +1069,16 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             )
             status.raise_for_status()
             status_data = status.json()
+            if not isinstance(status_data, dict):
+                _record_ai_horde_failure("malformed generation status JSON")
+                continue
             generations = status_data.get("generations") or []
+            if not isinstance(generations, list):
+                _record_ai_horde_failure("generation status has invalid generations collection")
+                continue
             for generation in generations:
+                if not isinstance(generation, dict):
+                    continue
                 image_ref = generation.get("img")
                 if not isinstance(image_ref, str) or not image_ref:
                     continue
@@ -1057,12 +1104,16 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     f"{generation.get('worker_name', 'community worker')} "
                     f"using {generation.get('model', 'an approved model')}."
                 )
+                _record_ai_horde_success()
                 return content
 
+            _record_ai_horde_failure("completed request contained no usable image")
             print(f"[AI Horde] Request {request_id} completed without a usable image; trying another seed.")
-        except (requests.RequestException, ValueError, TypeError) as exc:
+        except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+            _record_ai_horde_failure(type(exc).__name__)
             print(f"[AI Horde] Request failed ({type(exc).__name__}); trying another seed.")
         except Exception as exc:
+            _record_ai_horde_failure(type(exc).__name__)
             print(f"[AI Horde] Unexpected provider error ({type(exc).__name__}); trying another seed.")
 
     print("[AI Horde] All bounded generation attempts exhausted; archive providers are next.")
