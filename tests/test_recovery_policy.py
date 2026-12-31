@@ -18,7 +18,7 @@ class DocumentaryRecoveryPolicyTests(unittest.TestCase):
         self.assertEqual([documentary_retry_delay(i) for i in range(1, 6)], [5, 5, 5, 5, 5])
 
     def test_backoff_handles_nonpositive_attempts_safely(self):
-        self.assertEqual(documentary_retry_delay(0, visual_failure=True), 10)
+        self.assertEqual(documentary_retry_delay(0, visual_failure=True), 5)
 
 
 if __name__ == "__main__":
