@@ -6,9 +6,6 @@ import subprocess
 MIN_DOCUMENTARY_SECONDS = 150 * 60
 MAX_DOCUMENTARY_SECONDS = 180 * 60
 
-MIN_DOCUMENTARY_SECONDS = 150 * 60
-MAX_DOCUMENTARY_SECONDS = 180 * 60
-
 
 def validate_final_documentary(path):
     """Fail closed unless the assembled movie is 2.5–3 hours and contains an audio stream."""
