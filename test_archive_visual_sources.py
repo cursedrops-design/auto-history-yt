@@ -104,11 +104,11 @@ class ArchiveVisualRecoveryTests(unittest.TestCase):
 
 
 
-    def test_chapter_retry_backoff_is_strictly_bounded(self):
-        from recovery_policy import chapter_retry_delay
-        self.assertEqual(chapter_retry_delay(1, visual_failure=True), 10)
-        self.assertEqual(chapter_retry_delay(50, visual_failure=True), 45)
-        self.assertEqual(chapter_retry_delay(50, visual_failure=False), 30)
+    def test_documentary_retry_backoff_is_strictly_bounded(self):
+        from recovery_policy import documentary_retry_delay
+        self.assertEqual(documentary_retry_delay(1, visual_failure=True), 10)
+        self.assertEqual(documentary_retry_delay(50, visual_failure=True), 45)
+        self.assertEqual(documentary_retry_delay(50, visual_failure=False), 30)
 
     def test_visual_failure_classifier_walks_wrapped_exceptions(self):
         from recovery_policy import is_transient_visual_failure
@@ -116,7 +116,7 @@ class ArchiveVisualRecoveryTests(unittest.TestCase):
             try:
                 raise ValueError("archive visual timed out")
             except ValueError as inner:
-                raise RuntimeError("chapter build failed") from inner
+                raise RuntimeError("documentary build failed") from inner
         except RuntimeError as error:
             self.assertTrue(is_transient_visual_failure(error))
         self.assertFalse(is_transient_visual_failure(ValueError("unrelated programming bug")))
