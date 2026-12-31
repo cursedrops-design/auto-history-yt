@@ -30,6 +30,17 @@ class IndependentTextProviderTests(unittest.TestCase):
         self.assertIn("_compact_provider_prompt(prompt)", groq)
         self.assertIn('"max_completion_tokens": 2048', groq)
 
+    def test_provider_exhaustion_stops_nested_retries_and_preserves_checkpoint(self):
+        batch_source = FUNCTIONS["generate_documentary_script"]
+        self.assertIn("NON_RETRYABLE_PROVIDER_FAILURE", batch_source)
+        self.assertIn("validated checkpoint", batch_source)
+        main_source = FUNCTIONS["main"]
+        self.assertIn("NON_RETRYABLE_PROVIDER_FAILURE", main_source)
+
+    def test_workflow_stops_repeating_full_pipeline_on_provider_exhaustion(self):
+        workflow = (ROOT / ".github/workflows/daily_movie.yml").read_text(encoding="utf-8")
+        self.assertIn("NON_RETRYABLE_PROVIDER_FAILURE", workflow)
+
     def test_provider_chain_attempts_pollinations_after_groq(self):
         source = FUNCTIONS["call_free_text_json"]
         self.assertLess(source.index("call_groq_json"), source.index("call_pollinations_json"))
