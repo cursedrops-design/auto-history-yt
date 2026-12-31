@@ -143,9 +143,11 @@ def call_groq_json(prompt):
     global _GROQ_NEXT_REQUEST_AT
     primary_model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip()
     configured_fallbacks = os.environ.get("GROQ_FALLBACK_MODELS", "").split(",")
+    # Qwen 3.8 is the current Groq free-tier text fallback after GPT-OSS.
+    # Llama 3.3 70B is not a dependable Free-tier model.
     default_fallbacks = (
         "openai/gpt-oss-20b",
-        "llama-3.3-70b-versatile",
+        "qwen/qwen3.8-27b",
     )
     models = []
     for candidate in (primary_model, *configured_fallbacks, *default_fallbacks):
@@ -161,6 +163,7 @@ def call_groq_json(prompt):
         # A 429 is model/provider capacity feedback, not a JSON-format problem.
         # Do not waste further requests trying alternate JSON formats on that model.
         model_rate_limited = False
+        model_unavailable = False
         for mode_name, use_json_mode, request_prompt in (
             ("json_mode", True, prompt),
             ("plain_json", False, prompt + "\n\nReturn exactly one complete valid JSON object. No markdown or explanation."),
@@ -201,6 +204,13 @@ def call_groq_json(prompt):
             if not response.ok:
                 detail = (response.text or response.reason or "")[:500]
                 errors.append(f"{model}/{mode_name}: HTTP {response.status_code}: {detail}")
+                # Retired or inaccessible models cannot be repaired by changing JSON mode.
+                if response.status_code in (400, 404) and any(
+                    marker in detail.lower()
+                    for marker in ("model_not_found", "does not exist", "do not have access")
+                ):
+                    model_unavailable = True
+                    break
                 # JSON-mode incompatibility is the one case where plain JSON is useful.
                 continue
 
@@ -221,6 +231,9 @@ def call_groq_json(prompt):
 
         if model_rate_limited:
             print(f"[Groq Rate Limit] {model} returned HTTP 429; immediately trying the next configured model.")
+            continue
+        if model_unavailable:
+            print(f"[Groq Model] {model} is unavailable to this account; skipping its remaining request formats.")
             continue
 
     if rate_limited_models:
