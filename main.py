@@ -198,7 +198,8 @@ def call_groq_json(prompt):
                 errors.append(f"{model}/{mode_name}: {type(exc).__name__}: {exc}")
                 continue
 
-            if response.status_code == 429:                errors.append(f"{model}/{mode_name}: HTTP 429; switching model without waiting")
+            if response.status_code == 429:
+                errors.append(f"{model}/{mode_name}: HTTP 429; switching model without waiting")
                 rate_limited_models.append(model)
                 model_rate_limited = True
                 break
