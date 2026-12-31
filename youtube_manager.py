@@ -3,7 +3,7 @@ import time
 import hashlib
 import datetime
 from google.oauth2.credentials import Credentials
-from google.auth.transport.requests import Request
+from google.auth.transport.requests import Request\nfrom google_auth_httplib2 import AuthorizedHttp\nimport httplib2
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from googleapiclient.errors import HttpError
@@ -187,9 +187,9 @@ def _verify_scheduled_video(youtube, video_id, publish_at=None):
         except Exception as exc:
             last_error = exc
             if attempt < 5:
-                wait_seconds = min(5, 3 * attempt)
-                print(f"[Verification Retry {attempt}/5] {exc}; retrying in {wait_seconds}s.")
-                time.sleep(wait_seconds)
+                wait_seconds = 0
+                print(f"[Verification Retry {attempt}/5] {exc}; retrying immediately.")
+                pass  # No retry sleep; each Google API request has a 3s socket timeout.
     raise RuntimeError(f"YouTube upload could not be verified as scheduled: {last_error}") from last_error
 
 
