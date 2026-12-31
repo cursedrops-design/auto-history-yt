@@ -133,8 +133,20 @@ def _is_retryable_ai_error(exc):
 _GROQ_NEXT_REQUEST_AT = 0.0
 
 
+def _compact_provider_prompt(prompt, max_chars=14500):
+    """Bound free-tier request size before sending it to providers with strict TPM limits."""
+    value = str(prompt or "")
+    if len(value) <= max_chars:
+        return value
+    head = value[:max_chars - 900]
+    tail = value[-700:]
+    print(f"[AI Prompt Budget] Reduced provider prompt from {len(value)} to {len(head) + len(tail)} characters.")
+    return head + "\n\n[Earlier context compacted to fit free-tier token limits.]\n\n" + tail
+
+
 def call_groq_json(prompt):
-    """Generate strict JSON and rotate models immediately when Groq rate-limits one."""
+    """Generate strict JSON with a bounded prompt and rotate models immediately on 429."""
+    prompt = _compact_provider_prompt(prompt)
     global _GROQ_RATE_LIMITED_FOR_RUN
     if _GROQ_RATE_LIMITED_FOR_RUN:
         raise RuntimeError("Groq run-level circuit breaker is open after every configured model was rate-limited.")
@@ -180,7 +192,7 @@ def call_groq_json(prompt):
                     {"role": "user", "content": request_prompt},
                 ],
                 "temperature": 0.1,
-                "max_completion_tokens": 8192,
+                "max_completion_tokens": 2048,
             }
             if use_json_mode:
                 payload["response_format"] = {"type": "json_object"}
@@ -255,10 +267,10 @@ def call_groq_json(prompt):
 
 
 def call_pollinations_json(prompt):
-    """Use up to four catalog-confirmed zero-price text models with provider-side failover."""
+    """Use Pollinations only when its optional credential is present."""
     api_key = os.environ.get("POLLINATIONS_API_KEY", "").strip()
     if not api_key:
-        raise RuntimeError("POLLINATIONS_API_KEY is not configured; Pollinations fallback is unavailable.")
+        raise RuntimeError("Pollinations skipped: optional POLLINATIONS_API_KEY is not configured.")
     import requests
 
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
@@ -330,7 +342,8 @@ def call_pollinations_json(prompt):
 
 
 def call_free_text_json(prompt):
-    """Try Groq model rotation, then Pollinations; always preserve both provider errors."""
+    """Try available free providers; absent optional services are reported but never required."""
+    prompt = _compact_provider_prompt(prompt)
     groq_error = None
     try:
         return call_groq_json(prompt)
@@ -629,7 +642,7 @@ def _validate_narration_novelty(existing_blocks, candidate_block, block_num):
 
 def generate_documentary_script(topic, documentary_info, prev_hook, learning_brief):
     """Generate and checkpoint the dynamically sized narration batches for one continuous film."""
-    lessons = (learning_brief or "")[:2500]
+    lessons = (learning_brief or "")[:1200]
     progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
     blocks = []
     if os.path.exists(progress_path):
@@ -646,8 +659,8 @@ def generate_documentary_script(topic, documentary_info, prev_hook, learning_bri
             print(f"[Checkpoint] Discarding invalid script progress: {exc}")
             blocks = []
     for block_num in range(len(blocks) + 1, TOTAL_BLOCKS + 1):
-        continuity = str(blocks[-1]["segments"][-1]["narration"]).strip() if blocks else str(prev_hook or "")
-        coverage_index = _coverage_index(blocks)
+        continuity = str(blocks[-1]["segments"][-1]["narration"]).strip()[-900:] if blocks else str(prev_hook or "")[:900]
+        coverage_index = _coverage_index(blocks, max_items=40)
         prompt = f"""
 Create only internal narration batch {block_num} of {TOTAL_BLOCKS} for one continuous factual cinematic English history documentary.
 The AI-selected target runtime is {documentary_info['target_duration_minutes']} minutes. These are invisible production batches, not titled sections.
