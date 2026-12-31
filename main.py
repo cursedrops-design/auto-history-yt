@@ -24,7 +24,7 @@ from media_paths import resolve_audio_path
 from final_quality_gate import validate_final_documentary
 from documentary_duration import (
     MIN_DOCUMENTARY_SECONDS, MAX_DOCUMENTARY_SECONDS,
-    calculate_batch_count, validate_audio_duration,
+    calculate_batch_count, normalize_target_minutes, validate_audio_duration,
 )
 from script_quality import normalize_narration_length, validate_narration_length
 from recovery_policy import documentary_retry_delay, is_transient_visual_failure
@@ -411,7 +411,7 @@ def call_gemini_json_with_retry(prompt, max_retries=1):
 
 def generate_movie_blueprint(used_topics, learning_brief):
     prompt = f"""
-You are an elite documentary director planning one continuous global English history documentary. First assess the topic's genuine historical scope, then choose its natural runtime between 90 minutes and 11 hours. Do not default to a fixed duration.
+You are an elite documentary director planning one continuous global English history documentary. First assess the topic's genuine historical scope, then choose its natural runtime between 5 minutes and 11 hours. Do not default to a fixed duration.
 Never repeat or overlap with these already covered topics: {json.dumps(used_topics[-50:])}
 Measured channel performance:
 {learning_brief[:12000]}
@@ -429,7 +429,7 @@ Return strict JSON with exactly these fields:
    "target_duration_minutes":null
  }}
 }}
-Replace target_duration_minutes with an integer from 90 through 660. Choose it from the topic's real historical depth, number of independently meaningful events, surviving evidence and consequences; broad subjects may justify many hours, focused subjects may justify 90–150 minutes. Never choose less than 90 or more than 660. Do not stretch the story with repetition or filler. Do not return headings, titled divisions, episode splits, or multi-part structure. This is one uninterrupted narrative.
+Replace target_duration_minutes with an integer from 5 through 660. Choose it from the topic's real historical depth, number of independently meaningful events, surviving evidence and consequences; broad subjects may justify many hours, focused subjects may justify 5–150 minutes. Never choose less than 5 or more than 660. Do not stretch the story with repetition or filler. Do not return headings, titled divisions, episode splits, or multi-part structure. This is one uninterrupted narrative.
 """
     return call_gemini_json_with_retry(prompt)
 
@@ -767,11 +767,11 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
             await synthesize_emotional_voice(narration_text, emotion, voice_path)
             _atomic_json_write(f"{voice_path}.meta.json", {"signature": voice_cache_signature(narration_text, emotion)})
 
-    min_blocks = calculate_batch_count(90)
+    min_blocks = calculate_batch_count(5)
     max_blocks = calculate_batch_count(660)
 
     # Preflight TTS duration, extending or trimming internal batches from measured speech speed.
-    # This prevents an unexpectedly fast/slow voice from violating the hard 90-minute/11-hour limits.
+    # This prevents an unexpectedly fast/slow voice from violating the hard 5-minute/11-hour limits.
     while True:
         completed_segments = set()
         voice_tasks = []
@@ -819,7 +819,7 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
 
         if pre_render_audio_seconds < MIN_DOCUMENTARY_SECONDS:
             if TOTAL_BLOCKS >= max_blocks:
-                raise RuntimeError("[Duration Preflight] Cannot reach the 90-minute minimum without exceeding the 11-hour batch ceiling.")
+                raise RuntimeError("[Duration Preflight] Cannot reach the 5-minute minimum without exceeding the 11-hour batch ceiling.")
             average_segment_seconds = pre_render_audio_seconds / max(1, measured_segment_count)
             needed_segments = math.ceil((MIN_DOCUMENTARY_SECONDS * 1.03) / max(1.0, average_segment_seconds))
             expanded_blocks = min(max_blocks, max(TOTAL_BLOCKS + 1, math.ceil(needed_segments / 3)))
@@ -840,7 +840,7 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
             safe_segments = math.floor((MAX_DOCUMENTARY_SECONDS * 0.99) / max(1.0, average_segment_seconds))
             reduced_blocks = max(min_blocks, min(TOTAL_BLOCKS - 1, math.floor(safe_segments / 3)))
             if reduced_blocks >= TOTAL_BLOCKS or reduced_blocks < min_blocks:
-                raise RuntimeError("[Duration Preflight] Cannot reduce narration below the 11-hour ceiling while preserving the 90-minute minimum.")
+                raise RuntimeError("[Duration Preflight] Cannot reduce narration below the 11-hour ceiling while preserving the 5-minute minimum.")
             print(f"[Duration Auto-Trim] Actual narration is {pre_render_audio_seconds / 3600:.2f} hours; reducing {TOTAL_BLOCKS} to {reduced_blocks} batches.")
             TOTAL_BLOCKS = reduced_blocks
             _atomic_json_write(os.path.join(WORK_DIR, "duration_plan.json"), {
@@ -1000,9 +1000,8 @@ def _validate_blueprint(blueprint):
         raise ValueError("Documentary title and narrative focus cannot be empty.")
     try:
         target_minutes = int(info["target_duration_minutes"])
-    except (TypeError, ValueError) as exc:        raise ValueError("AI-selected target_duration_minutes must be an integer from 90 to 660.") from exc
-    if not 90 <= target_minutes <= 660:
-        raise ValueError("AI-selected documentary runtime must be between 90 minutes and 11 hours.")
+    except (TypeError, ValueError) as exc:        raise ValueError("AI-selected target_duration_minutes must be a numeric minute value from 5 to 660.") from exc
+    target_minutes = normalize_target_minutes(target_minutes)
     info["target_duration_minutes"] = target_minutes
     if not isinstance(blueprint["tags"], list):
         raise ValueError("Documentary tags must be a list.")
