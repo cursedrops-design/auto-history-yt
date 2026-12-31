@@ -807,7 +807,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
         return None
 
     try:
-        max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "180"))
+        max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "240"))
     except (TypeError, ValueError):
         max_wait = 180
     max_wait = min(300, max(45, max_wait))
@@ -819,9 +819,9 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             "params": {
                 "sampler_name": "k_euler",
                 "cfg_scale": 7.0,
-                "height": 576,
-                "width": 1024,
-                "steps": 24,
+                "height": 432,
+                "width": 768,
+                "steps": 16,
                 "n": 1,
                 "seed": str(seed),
                 "karras": True,
@@ -898,6 +898,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
 
             deadline = time.monotonic() + max_wait
             wait_seconds = 3
+            poll_count = 0
             while time.monotonic() < deadline:
                 time.sleep(wait_seconds)
                 check = requests.get(
@@ -917,6 +918,15 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                     break
 
                 state = check.json()
+                poll_count += 1
+                if poll_count == 1 or poll_count % 6 == 0:
+                    print(
+                        f"[AI Horde Queue] request={request_id} "
+                        f"waiting={state.get('waiting')} processing={state.get('processing')} "
+                        f"queue_position={state.get('queue_position')} "
+                        f"estimated_wait={state.get('wait_time')}s "
+                        f"possible={state.get('is_possible')}."
+                    )
                 if state.get("faulted"):
                     print(f"[AI Horde] Worker faulted request {request_id}; trying another seed.")
                     break
@@ -1076,25 +1086,8 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
             except OSError:
                 pass
 
-    # Secondary free AI provider. This endpoint is deliberately attempted once:
-    # its public no-key tier is rate-limited, so 429 must not trigger a retry storm.
-    if not os.path.isfile(img_path):
-        pollinations_content = _generate_pollinations_classic_image(prompt)
-        if pollinations_content:
-            with open(img_path, "wb") as image_file:
-                image_file.write(pollinations_content)
-            if is_valid_image(img_path) and not _is_near_duplicate_image(pollinations_content, used_assets):
-                _remember_commons_asset(
-                    out_mp4, f"pollinations:{hashlib.sha256(pollinations_content).hexdigest()}",
-                    pollinations_content, source="Pollinations free AI-generated visual",
-                )
-                source_kind = "ai_generated"
-                print("[Visual] Using a fresh Pollinations AI-generated scene image.")
-            else:
-                try:
-                    os.remove(img_path)
-                except OSError:
-                    pass
+    # Pollinations classic endpoint returned HTTP 402 in the latest production run;
+    # do not spend a request on this unavailable route. Continue to verified archives.
 
     if not os.path.isfile(img_path):
         # Source queue: Openverse -> Wikimedia Commons -> Internet Archive -> LOC.
