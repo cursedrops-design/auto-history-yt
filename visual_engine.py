@@ -46,7 +46,7 @@ def commons_get(url, **kwargs):
         if wait > 0:
             pass  # No cooldown sleep; move to the next free source immediately.
         response = requests.get(url, **kwargs)
-        _COMMONS_NEXT_REQUEST_AT = time.monotonic() + 1.5
+        _COMMONS_NEXT_REQUEST_AT = time.monotonic()
         if response.status_code not in (429, 500, 502, 503, 504):
             return response
         retry_after = response.headers.get("Retry-After", "")
@@ -55,11 +55,11 @@ def commons_get(url, **kwargs):
         except (TypeError, ValueError):
             delay = 3 * (2 ** attempt)
         if attempt < 2:
-            delay = min(5.0, max(2.0, delay))
-            print(f"[Visual] Wikimedia HTTP {response.status_code}; retrying after {delay:.1f}s (attempt {attempt + 1}/3).")
+            delay = 0
+            print(f"[Visual] Wikimedia HTTP {response.status_code}; skipping immediately (attempt {attempt + 1}/3).")
             pass  # Immediate provider failover; no retry sleep.
             continue
-        _COMMONS_BLOCKED_UNTIL = time.monotonic() + min(5.0, max(3.0, delay))
+        _COMMONS_BLOCKED_UNTIL = time.monotonic()
         print(f"[Visual] Wikimedia HTTP {response.status_code}; circuit breaker opened for {int(_COMMONS_BLOCKED_UNTIL - time.monotonic())}s.")
         return response
     return response
@@ -1051,7 +1051,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
             if getattr(model_response, "status_code", None) == 429:
                 _AI_HORDE_COOLDOWN_UNTIL = time.monotonic()
                 _record_ai_horde_failure("model discovery HTTP 429")
-                print("[AI Horde] Model discovery rate-limited; 5s cooldown opened.")
+                print("[AI Horde] Model discovery rate-limited; skipping immediately to free archives.")
             else:
                 _record_ai_horde_failure(f"model discovery HTTP {getattr(model_response, 'status_code', 'unknown')}")
             print("[AI Horde] Archive failover follows.")
@@ -1080,7 +1080,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
     try:
         max_wait = int(os.environ.get("AI_HORDE_MAX_WAIT_SECONDS", "3"))
     except (TypeError, ValueError):
-        max_wait = 5
+        max_wait = 3
     max_wait = min(3, max(0, max_wait))
 
     for attempt in range(max(1, int(max_attempts))):
@@ -1178,7 +1178,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 continue
 
             deadline = time.monotonic() + max_wait
-            wait_seconds = 3
+            wait_seconds = 0
             poll_count = 0
             poll_errors = 0
             poll_429s = 0
@@ -1199,7 +1199,7 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                         poll_429s += 1
                         if poll_429s >= 2:
                             _AI_HORDE_COOLDOWN_UNTIL = time.monotonic()
-                            print("[AI Horde] Repeated queue-check HTTP 429; opening a 5s cooldown.")
+                            print("[AI Horde] Repeated queue-check HTTP 429; skipping immediately to free archives.")
                             break
                     if check.status_code in (404, 429, 500, 502, 503, 504):
                         poll_errors += 1
@@ -1208,9 +1208,9 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                             break
                         retry_after = check.headers.get("Retry-After", "")
                         try:
-                            wait_seconds = min(5, max(3, int(float(retry_after)))) if retry_after else min(5, wait_seconds + 1)
+                            wait_seconds = 0
                         except (TypeError, ValueError):
-                            wait_seconds = min(5, wait_seconds + 1)
+                            wait_seconds = 0
                         continue
                     print(f"[AI Horde] Queue check failed (HTTP {check.status_code}); abandoning this request.")
                     break
