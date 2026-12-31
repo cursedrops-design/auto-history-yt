@@ -1,6 +1,5 @@
 """Narration-length checks and deterministic normalization for generated scripts."""
 
-import re
 
 MIN_SEGMENT_WORDS = 58
 MAX_SEGMENT_WORDS = 60
