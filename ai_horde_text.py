@@ -1,0 +1,103 @@
+"""Bounded free AI Horde text-generation fallback.
+
+AI Horde is volunteer-worker infrastructure: requests may remain queued. This
+client submits one JSON-generation job, waits only for the configured short
+budget, and cancels unfinished work rather than stalling the documentary.
+"""
+import os
+import time
+
+BASE_URL = "https://aihorde.net/api"
+
+
+def generate_horde_text(prompt, timeout_seconds=3):
+    """Return a Horde generation string or raise a concise availability error."""
+    api_key = os.environ.get("AI_HORDE_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("AI Horde skipped: optional AI_HORDE_API_KEY is not configured.")
+
+    import requests
+
+    budget = max(1.0, min(float(timeout_seconds), 3.0))
+    deadline = time.monotonic() + budget
+    headers = {
+        "apikey": api_key,
+        "Client-Agent": "auto-history-yt:1.0:github-actions",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "prompt": (
+            "Return exactly one complete valid JSON object. No markdown or commentary.\n\n"
+            + str(prompt or "")
+        ),
+        "params": {
+            "max_context_length": 4096,
+            "max_length": 2048,
+            "temperature": 0.15,
+            "top_p": 0.9,
+            "rep_pen": 1.05,
+        },
+        "trusted_workers": False,
+        "slow_workers": False,
+        "dry_run": False,
+    }
+
+    def request_timeout():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("AI Horde exceeded the 3-second generation budget.")
+        return (min(1.0, remaining), min(2.0, remaining))
+
+    request_id = None
+    try:
+        response = requests.post(
+            f"{BASE_URL}/v2/generate/text/async",
+            headers=headers,
+            json=payload,
+            timeout=request_timeout(),
+        )
+        if response.status_code not in (200, 202):
+            raise RuntimeError(
+                f"AI Horde submit failed (HTTP {response.status_code}): "
+                f"{(response.text or '')[:300]}"
+            )
+        request_id = response.json().get("id")
+        if not request_id:
+            raise RuntimeError("AI Horde accepted no request ID.")
+
+        while time.monotonic() < deadline:
+            status = requests.get(
+                f"{BASE_URL}/v2/generate/text/status/{request_id}",
+                headers={"Client-Agent": headers["Client-Agent"]},
+                timeout=request_timeout(),
+            )
+            if not status.ok:
+                raise RuntimeError(f"AI Horde status failed (HTTP {status.status_code}).")
+            result = status.json()
+            if result.get("faulted"):
+                raise RuntimeError("AI Horde worker faulted the text-generation request.")
+            if result.get("done"):
+                generations = result.get("generations") or []
+                for generation in generations:
+                    if not isinstance(generation, dict):
+                        continue
+                    text = str(generation.get("text") or "").strip()
+                    if text and generation.get("state", "ok") == "ok":
+                        print(
+                            "[AI Fallback] AI Horde text generation succeeded via "
+                            f"{generation.get('model', 'volunteer worker')}."
+                        )
+                        return text
+                raise RuntimeError("AI Horde completed without a usable text generation.")
+            time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+        raise TimeoutError("AI Horde worker queue exceeded the 3-second generation budget.")
+    finally:
+        if request_id:
+            try:
+                requests.delete(
+                    f"{BASE_URL}/v2/generate/text/status/{request_id}",
+                    headers={"Client-Agent": headers["Client-Agent"]},
+                    timeout=(1, 1),
+                )
+            except Exception:
+                pass
