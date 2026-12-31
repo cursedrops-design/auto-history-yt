@@ -30,7 +30,7 @@ class ContinuousDocumentaryArchitectureTests(unittest.TestCase):
 
     def test_script_target_is_144_batches_and_432_segments(self):
         constants = {node.targets[0].id: node.value.value for node in self.tree.body if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Constant)}
-        self.assertEqual(constants.get("TOTAL_BLOCKS"), 144)  # import-time fallback only
+        self.assertEqual(constants.get("TOTAL_BLOCKS"), 0)  # populated dynamically after scope selection
         self.assertIn("calculate_batch_count", self.source)
         self.assertIn("target_duration_minutes", self.source)
 
