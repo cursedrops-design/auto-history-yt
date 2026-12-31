@@ -297,7 +297,7 @@ def generate_movie_blueprint(used_topics, learning_brief):
       "chapters": [
         {{
           "chapter_num": 1,
-          "chapter_title": "Chapter Title",
+          "chapter_title": "Full Documentary Title",
           "summary_focus": "Detailed historical arc to cover in this chapter"
         }}
       ]
@@ -447,7 +447,7 @@ Do not invent quotations, facts, dates or evidence. Do not write any other block
                 block = _validate_chapter_block(generated, block_num)
                 blocks.append(block)
                 print(
-                    f"[Chapter {chapter_num}] Block {block_num}/6 validated "
+                    f"[Documentary] Block {block_num}/{TOTAL_BLOCKS} validated "
                     f"({len(block['segments'])} narration segments)."
                 )
                 block_error = None
@@ -459,7 +459,7 @@ Do not invent quotations, facts, dates or evidence. Do not write any other block
                     f"{type(exc).__name__}: {exc}"
                 )
                 print(
-                    f"[Chapter {chapter_num}] Block {block_num}/6 attempt "
+                    f"[Documentary] Block {block_num}/{TOTAL_BLOCKS} attempt "
                     f"{attempt}/3 failed: {type(exc).__name__}: {exc}"
                 )
                 if attempt < 3:
