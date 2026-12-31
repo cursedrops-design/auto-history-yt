@@ -142,6 +142,42 @@ class ArchiveVisualSourceTests(unittest.TestCase):
                     self.assertEqual(sources._download_image("https://example.test/a.jpg"), payload)
                     self.assertEqual(get.call_count, 1)
 
+
+    def test_wikimedia_download_429_stops_remaining_candidate_downloads(self):
+        pages = {}
+        for index in (1, 2):
+            pages[str(index)] = {
+                "title": f"File:Franklin expedition ship {index}.jpg",
+                "imageinfo": [{
+                    "mime": "image/jpeg",
+                    "url": f"https://upload.wikimedia.org/example-{index}.jpg",
+                    "extmetadata": {
+                        "LicenseShortName": {"value": "Public domain"},
+                        "ImageDescription": {"value": "Franklin expedition ship"},
+                    },
+                }],
+            }
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {"query": {"pages": pages}}
+        calls = []
+
+        def rate_limited_download(url):
+            calls.append(url)
+            sources._WIKIMEDIA_COOLDOWN_UNTIL = 100
+            return None
+
+        with patch.object(sources, "_WIKIMEDIA_COOLDOWN_UNTIL", 0), \
+             patch.object(sources.time, "monotonic", return_value=1), \
+             patch.object(sources, "_get_with_backoff", return_value=response), \
+             patch.object(sources, "_download_image", side_effect=rate_limited_download):
+            found = sources._wikimedia(
+                ["Franklin expedition"], {"franklin", "expedition"}
+            )
+
+        self.assertIsNone(found)
+        self.assertEqual(len(calls), 1)
+
     def test_wikimedia_429_opens_cooldown(self):
         response = Mock(status_code=429, headers={"Retry-After": "1"})
         with patch.object(sources, "_WIKIMEDIA_COOLDOWN_UNTIL", 0), patch.object(sources.requests, "get", return_value=response) as get:
