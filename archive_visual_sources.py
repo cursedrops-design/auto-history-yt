@@ -157,7 +157,7 @@ def _query_variants(query, query_tokens):
     # is already present in the global duplicate registry.
     variants = []
     candidates = (
-        " ".join(meaningful[:6]),
+        " ".join(meaningful[:4]),
         " ".join(meaningful[:4]),
         " ".join(meaningful[:3]),
         " ".join(meaningful[:2]),
