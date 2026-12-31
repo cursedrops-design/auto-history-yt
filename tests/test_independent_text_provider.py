@@ -18,6 +18,8 @@ class IndependentTextProviderTests(unittest.TestCase):
         self.assertIn("POLLINATIONS_API_KEY", source)
         self.assertIn("https://gen.pollinations.ai/v1/chat/completions", source)
         self.assertIn("response_format", source)
+        self.assertIn("text/models?free=true&limit=4", source)
+        self.assertIn("model_names) == 4", source)
 
     def test_provider_chain_attempts_pollinations_after_groq(self):
         source = FUNCTIONS["call_free_text_json"]
