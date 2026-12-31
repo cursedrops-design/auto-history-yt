@@ -8,13 +8,17 @@ import os
 import time
 
 BASE_URL = "https://aihorde.net/api"
+ANONYMOUS_API_KEY = "0000000000"
 
 
 def generate_horde_text(prompt, timeout_seconds=3):
-    """Return a Horde generation string or raise a concise availability error."""
-    api_key = os.environ.get("AI_HORDE_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("AI Horde skipped: optional AI_HORDE_API_KEY is not configured.")
+    """Return a Horde generation string or raise a concise availability error.
+
+    A registered AI_HORDE_API_KEY gets better queue priority. Without one, use
+    the service's documented anonymous key so the free fallback is not silently
+    disabled by an unset GitHub secret.
+    """
+    api_key = os.environ.get("AI_HORDE_API_KEY", "").strip() or ANONYMOUS_API_KEY
 
     import requests
 
@@ -92,13 +96,13 @@ def generate_horde_text(prompt, timeout_seconds=3):
                 for generation in generations:
                     if not isinstance(generation, dict):
                         continue
-                    text = str(generation.get("text") or "").strip()
-                    if text and generation.get("state", "ok") == "ok":
+                    generated_text = str(generation.get("text") or "").strip()
+                    if generated_text and generation.get("state", "ok") == "ok":
                         print(
                             "[AI Fallback] AI Horde text generation succeeded via "
                             f"{generation.get('model', 'volunteer worker')}."
                         )
-                        return text
+                        return generated_text
                 raise RuntimeError("AI Horde completed without a usable text generation.")
             time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
         raise TimeoutError("AI Horde worker queue exceeded the 3-second generation budget.")
