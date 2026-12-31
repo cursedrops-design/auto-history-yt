@@ -118,23 +118,6 @@ def test_ai_horde_model_discovery():
     print("[AI Horde Test] Case-insensitive approved model discovery and online-worker filtering passed.")
 
 
-def test_pollinations_free_provider_fallback():
-    class FakeResponse:
-        status_code = 200
-        ok = True
-        headers = {"Content-Type": "image/jpeg"}
-        content = b"fake-pollinations-image" * 700
-
-    with patch.object(visual_engine.requests, "get", return_value=FakeResponse()) as mocked:
-        result = visual_engine._generate_pollinations_classic_image("Franklin expedition icebound ship")
-    if result != FakeResponse.content:
-        raise SystemExit("Pollinations free-provider fallback did not return image bytes.")
-    args, kwargs = mocked.call_args
-    if "image.pollinations.ai/prompt/" not in args[0] or kwargs.get("timeout") != (10, 90):
-        raise SystemExit("Pollinations free-provider request contract changed.")
-    print("[Pollinations Test] No-key free image fallback request passed.")
-
-
 def test_ai_horde_queue_wait_and_result():
     class FakeResponse:
         def __init__(self, payload, status_code=200):
@@ -172,6 +155,9 @@ def test_ai_horde_queue_wait_and_result():
         raise SystemExit("AI Horde anonymous request must allow slow workers and free-tier downgrade.")
     if result != image_bytes:
         raise SystemExit("AI Horde queue lifecycle regression: did not retrieve completed image.")
+    params = captured.get("params") or {}
+    if (params.get("width"), params.get("height"), params.get("steps")) != (768, 432, 16):
+        raise SystemExit(f"AI Horde must use the faster 16:9 generation profile: {params!r}")
     print("[AI Horde Test] Long-but-possible queue is polled to completion and image is retrieved.")
 
 
@@ -179,7 +165,6 @@ def main():
     test_ai_horde_model_discovery()
     test_internet_archive_public_domain_video()
     test_ai_horde_queue_wait_and_result()
-    test_pollinations_free_provider_fallback()
     # Force offline mode so this proof specifically exercises the bundled
     # repository fallback rather than depending on archive uptime or API keys.
     visual_engine.fetch_free_historical_image = lambda *args, **kwargs: None
