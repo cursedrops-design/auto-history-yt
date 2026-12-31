@@ -294,14 +294,14 @@ Return strict JSON with exactly these fields:
    "narrative_focus":"Complete continuous historical arc from origins through events, evidence, interpretations, consequences and unresolved questions"
  }}
 }}
-Do not return section divisions, episodes, parts, or internal section headings. This is one uninterrupted narrative.
+Do not return headings, titled divisions, episode splits, or multi-part structure. This is one uninterrupted narrative.
 """
     return call_gemini_json_with_retry(prompt)
 
 def _validate_documentary_script(data):
-    """Reject incomplete model output instead of silently building a broken section."""
+    """Reject incomplete model output instead of silently building a broken documentary script."""
     if not isinstance(data, dict) or not isinstance(data.get("blocks"), list):
-        raise ValueError("Section response must contain a blocks array.")
+        raise ValueError("Documentary script response must contain a blocks array.")
     if len(data["blocks"]) != TOTAL_BLOCKS:
         raise ValueError(f"Expected {TOTAL_BLOCKS} script blocks, received {len(data['blocks'])}.")
     total_segments = 0
@@ -727,8 +727,8 @@ def _validate_blueprint(blueprint):
     required = ("topic", "youtube_title", "youtube_description", "tags", "documentary")
     if set(blueprint) != set(required):
         raise ValueError("Blueprint must contain only topic, YouTube metadata, tags and documentary metadata.")
-    if not str(blueprint["topic"]).strip() or not str(blueprint["youtube_title"]).strip():
-        raise ValueError("Documentary topic/title cannot be empty.")
+    if not str(blueprint["topic"]).strip() or not str(blueprint["youtube_title"]).strip() or not str(blueprint["youtube_description"]).strip():
+        raise ValueError("Documentary topic, YouTube title and description cannot be empty.")
     info = blueprint["documentary"]
     if not isinstance(info, dict) or set(info) != {"documentary_title", "narrative_focus"}:
         raise ValueError("Documentary metadata must contain one title and one continuous narrative focus.")
