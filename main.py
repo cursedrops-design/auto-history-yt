@@ -337,6 +337,45 @@ def _validate_chapter_script(data):
     return data
 
 
+def _repair_short_narration_segments(block, block_num):
+    """Repair only under-length narration with a focused AI rewrite; never pad with filler."""
+    for segment_index, segment in enumerate(block.get("segments", []), start=1):
+        narration = " ".join(str(segment.get("narration", "")).split())
+        count = len(narration.split())
+        if count >= 58:
+            continue
+        last_error = None
+        for repair_attempt in range(1, 4):
+            prompt = f"""
+Repair this one documentary narration segment. Preserve every historical claim,
+date, name, and uncertainty; do not add unsupported facts. Keep its meaning and
+spoken style, but make it exactly 60 whitespace-separated words. Count the words
+yourself before returning. Return JSON only in this shape:
+{{"narration":"..."}}
+Current word count: {count}
+Narration: {json.dumps(narration, ensure_ascii=False)}
+"""
+            try:
+                repaired = call_gemini_json_with_retry(prompt)
+                candidate = " ".join(str(repaired.get("narration", "")).split()) if isinstance(repaired, dict) else ""
+                candidate_count = len(candidate.split())
+                if 58 <= candidate_count <= 60:
+                    segment["narration"] = candidate
+                    print(f"[Narration Repair] Block {block_num}, segment {segment_index}: {count} -> {candidate_count} words.")
+                    break
+                last_error = f"repair returned {candidate_count} words"
+                count = candidate_count
+                narration = candidate or narration
+            except Exception as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+            if repair_attempt == 3:
+                raise ValueError(
+                    f"Block {block_num}, segment {segment_index} could not be repaired "
+                    f"to 58-60 words after 3 focused attempts ({last_error})."
+                )
+    return block
+
+
 def _validate_chapter_block(data, expected_block_num):
     """Validate one independently generated three-segment block."""
     if not isinstance(data, dict):
@@ -420,13 +459,13 @@ Return one JSON object only, with this exact shape:
 ]}}}}
 
 The block MUST have block_num={block_num} and exactly 3 complete segments.
-Each narration MUST contain 58-60 spoken words (about 174-180 words total).
+Each narration MUST contain EXACTLY 60 spoken words (about 180 words total). Count whitespace-separated words before returning; do not estimate.
 Write for compelling spoken performance, not an encyclopedia: vary sentence lengths,
 use natural contractions where appropriate, deliberate punctuation and meaningful
 pauses. Build a clear emotional beat for the selected emotion; vary intensity naturally,
 avoid repetitive dramatic clichés, and never include stage directions or markdown.
 Each segment must include:
-- narration: original, factual spoken narration, 58-60 words
+- narration: original, factual spoken narration, EXACTLY 60 words
 - emotion: suspense, dramatic, or solemn; fit this exact moment
 - visual_type: MAP, BROLL, AI_MOTION, or VFX_SCENE
 - visual_query: a specific, historically grounded shot brief with subject, period-accurate
@@ -442,6 +481,10 @@ Do not invent quotations, facts, dates or evidence. Do not write any other block
         for attempt in range(1, 4):
             try:
                 generated = call_gemini_json_with_retry(prompt)
+                if isinstance(generated, dict):
+                    candidate_block = generated.get("block") if isinstance(generated.get("block"), dict) else generated
+                    if isinstance(candidate_block, dict):
+                        _repair_short_narration_segments(candidate_block, block_num)
                 block = _validate_chapter_block(generated, block_num)
                 blocks.append(block)
                 print(
