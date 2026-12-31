@@ -33,7 +33,7 @@ from segment_cache import voice_cache_signature, segment_cache_signature, cache_
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-client = genai.Client(api_key=GEMINI_API_KEY, http_options=types.HttpOptions(timeout=3000)) if GEMINI_API_KEY else None
+client = True if GEMINI_API_KEY else None  # Gemini is called through REST to enforce the same short HTTP timeout.
 
 TOTAL_BLOCKS = 0  # Set from the AI-selected runtime before any script generation.
 WORK_DIR = "build_cache"
@@ -118,6 +118,7 @@ def parse_json_response(raw_text):
 
 
 _GROQ_NEXT_REQUEST_AT = 0.0
+_GROQ_RATE_LIMITED_FOR_RUN = False
 _GEMINI_DAILY_QUOTA_EXHAUSTED = False
 
 def _is_retryable_ai_error(exc):
@@ -197,8 +198,7 @@ def call_groq_json(prompt):
                 errors.append(f"{model}/{mode_name}: {type(exc).__name__}: {exc}")
                 continue
 
-            if response.status_code == 429:
-                errors.append(f"{model}/{mode_name}: HTTP 429; switching model without waiting")
+            if response.status_code == 429:                errors.append(f"{model}/{mode_name}: HTTP 429; switching model without waiting")
                 rate_limited_models.append(model)
                 model_rate_limited = True
                 break
@@ -329,10 +329,12 @@ def call_pollinations_json(prompt):
 
 
 def call_free_text_json(prompt):
-    """Try Groq model rotation, then the independent Pollinations text API."""
+    """Try Groq model rotation, then Pollinations; always preserve both provider errors."""
+    groq_error = None
     try:
         return call_groq_json(prompt)
-    except Exception as groq_error:
+    except Exception as exc:
+        groq_error = exc
         print(f"[AI Fallback] Groq unavailable; switching to Pollinations: {groq_error}")
     try:
         return call_pollinations_json(prompt)
@@ -343,57 +345,59 @@ def call_free_text_json(prompt):
         ) from pollinations_error
 
 
-def call_gemini_json_with_retry(prompt, max_retries=4):
-    """Retry transient Gemini errors; open a run-level circuit for daily quota exhaustion."""
+def call_gemini_json_with_retry(prompt, max_retries=1):
+    """Call Gemini REST directly with a 1s connect / 2s read timeout."""
     global _GEMINI_DAILY_QUOTA_EXHAUSTED
     if not GEMINI_API_KEY or client is None:
         print("[Gemini] No Gemini API key configured; skipping to Groq and Pollinations fallbacks.")
         return call_free_text_json(prompt)
     if _GEMINI_DAILY_QUOTA_EXHAUSTED:
-        print("[Gemini Circuit Breaker] Daily free-tier quota is exhausted for this run; skipping Gemini and using Groq/Pollinations.")
+        print("[Gemini Circuit Breaker] Daily free-tier quota is exhausted; skipping Gemini.")
         return call_free_text_json(prompt)
 
     last_error = None
-    for attempt in range(min(1, max_retries)):
-        try:
-            res = client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.2,
-                ),
+    try:
+        import requests
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{GEMINI_MODEL}:generateContent"
+        )
+        response = requests.post(
+            endpoint,
+            params={"key": GEMINI_API_KEY},
+            json={
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "temperature": 0.2,
+                },
+            },
+            timeout=(1, 2),
+        )
+        if response.status_code == 429 or (
+            response.status_code == 403 and "quota" in (response.text or "").lower()
+        ):
+            _GEMINI_DAILY_QUOTA_EXHAUSTED = True
+            raise RuntimeError(f"Gemini daily/free quota exhausted: HTTP {response.status_code}")
+        if not response.ok:
+            raise RuntimeError(
+                f"Gemini REST request failed: HTTP {response.status_code}: "
+                f"{(response.text or response.reason or '')[:500]}"
             )
-            parsed = parse_json_response(res.text)
-            if not isinstance(parsed, dict):
-                raise ValueError("Gemini JSON response must be an object.")
-            return parsed
-        except Exception as exc:
-            last_error = exc
-            if is_daily_quota_exhausted(exc):
-                _GEMINI_DAILY_QUOTA_EXHAUSTED = True
-                print(
-                    "[Gemini Circuit Breaker] Daily free-tier request quota is exhausted; "
-                    "disabling Gemini for the remainder of this run and failing over to Groq immediately."
-                )
-                break
-            if attempt + 1 < max_retries and _is_retryable_ai_error(exc):
-                wait_sec = 0
-                print(
-                    f"[Gemini Retry {attempt + 1}/{max_retries}] Temporary provider failure: {exc}. "
-                    "Retrying immediately within the 3s provider-attempt policy."
-                )
-                pass  # Retry immediately; provider attempt is bounded to 3s.
-                continue
-            if attempt + 1 < max_retries:
-                wait_sec = 5
-                print(
-                    f"[Gemini Retry {attempt + 1}/{max_retries}] Invalid/failed response: {exc}. "
-                    "Retrying immediately."
-                )
-                pass  # Immediate failover; no retry sleep.
-                continue
-            print(f"[Gemini] Failed after {max_retries} attempts: {exc}")
+        payload = response.json()
+        candidates = payload.get("candidates") or []
+        parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+        response_text = "".join(
+            str(part.get("text", "")) for part in parts if isinstance(part, dict)
+        )
+        parsed = parse_json_response(response_text)
+        if not isinstance(parsed, dict):
+            raise ValueError("Gemini JSON response must be an object.")
+        print("[Gemini] REST JSON generation succeeded within the 3-second request budget.")
+        return parsed
+    except Exception as exc:
+        last_error = exc
+        print(f"[Gemini] One bounded attempt failed; immediately failing over: {exc}")
 
     print("[AI Fallback] Switching from Gemini to Groq, then Pollinations JSON recovery.")
     try:
@@ -597,8 +601,7 @@ def _narration_ngrams(text, size=3):
 def _validate_narration_novelty(existing_blocks, candidate_block, block_num):
     """Reject exact or strongly overlapping narration before a batch is checkpointed."""
     previous = []
-    for block in existing_blocks:
-        previous.extend(
+    for block in existing_blocks:        previous.extend(
             " ".join(str(segment.get("narration") or "").lower().split())
             for segment in block.get("segments", [])
         )
@@ -798,7 +801,6 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
         if voice_tasks:
             print(f"[Narration] Preparing {len(voice_tasks)} missing voice tracks (concurrency=3).")
             await asyncio.gather(*voice_tasks)
-
         pre_render_audio_seconds = 0.0
         measured_segment_count = 0
         for block in script_data["blocks"]:
@@ -997,8 +999,7 @@ def _validate_blueprint(blueprint):
         raise ValueError("Documentary title and narrative focus cannot be empty.")
     try:
         target_minutes = int(info["target_duration_minutes"])
-    except (TypeError, ValueError) as exc:
-        raise ValueError("AI-selected target_duration_minutes must be an integer from 90 to 660.") from exc
+    except (TypeError, ValueError) as exc:        raise ValueError("AI-selected target_duration_minutes must be an integer from 90 to 660.") from exc
     if not 90 <= target_minutes <= 660:
         raise ValueError("AI-selected documentary runtime must be between 90 minutes and 11 hours.")
     info["target_duration_minutes"] = target_minutes
