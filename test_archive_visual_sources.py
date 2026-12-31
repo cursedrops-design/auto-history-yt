@@ -6,6 +6,10 @@ import archive_visual_sources as sources
 
 
 class ArchiveVisualRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        sources._SOURCE_CIRCUITS.clear()
+        sources._WIKIMEDIA_COOLDOWN_UNTIL = 0.0
+
     def test_openverse_tries_thumbnail_when_original_download_fails(self):
         payload = b"verified-image-bytes" * 1000
         response = Mock()
