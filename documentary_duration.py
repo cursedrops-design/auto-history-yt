@@ -1,7 +1,7 @@
-"""Automatic 90-minute to 11-hour runtime planning and fail-closed audio checks."""
+"""Automatic 5-minute to 11-hour runtime planning and fail-closed audio checks."""
 import math
 
-MIN_DOCUMENTARY_SECONDS = 90 * 60
+MIN_DOCUMENTARY_SECONDS = 5 * 60
 MAX_DOCUMENTARY_SECONDS = 11 * 60 * 60
 WORDS_PER_MINUTE_PLANNING_RATE = 145
 WORDS_PER_SEGMENT = 59
@@ -14,7 +14,7 @@ def normalize_target_minutes(value):
         minutes = int(round(float(value)))
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("AI target runtime must be a numeric minute value.") from exc
-    return max(90, min(660, minutes))
+    return max(5, min(660, minutes))
 
 
 def calculate_batch_count(target_duration_minutes):
@@ -36,7 +36,7 @@ def validate_audio_duration(actual_seconds):
     if duration < MIN_DOCUMENTARY_SECONDS:
         raise RuntimeError(
             f"[Duration Preflight] Only {duration / 60:.1f} minutes of actual narration audio; "
-            "minimum is 90 minutes. Refusing to render/upload an undersized documentary."
+            "minimum is 5 minutes. Refusing to render/upload an undersized documentary."
         )
     if duration > MAX_DOCUMENTARY_SECONDS:
         raise RuntimeError(
