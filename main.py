@@ -675,7 +675,7 @@ Exactly three complete segments. Every narration must contain 58–60 spoken wor
                 last_error = exc
                 print(f"[Documentary] Batch {block_num}/{TOTAL_BLOCKS} attempt {attempt}/3 failed: {type(exc).__name__}: {exc}")
                 if attempt < 3:
-                    time.sleep(5)
+                    pass  # Immediate failover; no retry sleep.
         if last_error is not None:
             raise RuntimeError(f"Documentary narration batch {block_num} failed after three attempts: {last_error}") from last_error
     result = _validate_documentary_script({"blocks": blocks})
