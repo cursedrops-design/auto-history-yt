@@ -768,6 +768,8 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
         + ". Strict period accuracy, realistic human anatomy, natural cinematic lighting, "
           "rich environmental detail, coherent composition, no text, no captions, no logos, "
           "no watermark, no modern objects unless historically appropriate."
+        + " ### text, letters, subtitles, watermark, logo, modern clothing, modern vehicles, "
+          "extra limbs, malformed hands, duplicate people, collage, split screen, low resolution"
     )
     negative = (
         "text, letters, subtitles, watermark, logo, modern clothing, modern vehicles, "
@@ -829,7 +831,6 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
                 "hires_fix": False,
                 "clip_skip": 1,
                 "post_processing": [],
-                "negative_prompt": negative,
             },
             "nsfw": False,
             "censor_nsfw": True,

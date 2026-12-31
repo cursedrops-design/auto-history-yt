@@ -153,6 +153,10 @@ def test_ai_horde_queue_wait_and_result():
         result = visual_engine._generate_ai_horde_image("test historical scene", "unused.mp4", {})
     if captured.get("slow_workers") is not True or captured.get("allow_downgrade") is not True:
         raise SystemExit("AI Horde anonymous request must allow slow workers and free-tier downgrade.")
+    if "###" not in str(captured.get("prompt") or ""):
+        raise SystemExit("AI Horde negative prompt must use the documented prompt separator.")
+    if "negative_prompt" in (captured.get("params") or {}):
+        raise SystemExit("AI Horde must not receive an unsupported negative_prompt params field.")
     if result != image_bytes:
         raise SystemExit("AI Horde queue lifecycle regression: did not retrieve completed image.")
     params = captured.get("params") or {}
