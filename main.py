@@ -33,7 +33,7 @@ from segment_cache import voice_cache_signature, segment_cache_signature, cache_
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+client = genai.Client(api_key=GEMINI_API_KEY, http_options=types.HttpOptions(timeout=(1, 2)00)) if GEMINI_API_KEY else None
 
 TOTAL_BLOCKS = 0  # Set from the AI-selected runtime before any script generation.
 WORK_DIR = "build_cache"
@@ -186,13 +186,13 @@ def call_groq_json(prompt):
 
             wait_for_slot = _GROQ_NEXT_REQUEST_AT - time.monotonic()
             if wait_for_slot > 0:
-                time.sleep(min(5.0, wait_for_slot))
+                pass  # No provider pacing sleep: immediately fail over within the 3s attempt budget.
             try:
                 response = requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
-                    headers=headers, json=payload, timeout=150,
+                    headers=headers, json=payload, timeout=(1, 2),
                 )
-                _GROQ_NEXT_REQUEST_AT = time.monotonic() + 2.0
+                _GROQ_NEXT_REQUEST_AT = time.monotonic()
             except Exception as exc:
                 errors.append(f"{model}/{mode_name}: {type(exc).__name__}: {exc}")
                 continue
@@ -292,11 +292,11 @@ def call_pollinations_json(prompt):
     errors = []
     for attempt in range(2):
         try:
-            response = requests.post("https://gen.pollinations.ai/v1/chat/completions", headers=headers, json=payload, timeout=180)
+            response = requests.post("https://gen.pollinations.ai/v1/chat/completions", headers=headers, json=payload, timeout=(1, 2))
         except Exception as exc:
             errors.append(f"{type(exc).__name__}: {exc}")
             if attempt == 0:
-                time.sleep(5)
+                pass  # Immediate failover; no retry sleep.
                 continue
             break
         if response.status_code in (429, 500, 502, 503, 504):
@@ -307,8 +307,8 @@ def call_pollinations_json(prompt):
             except (TypeError, ValueError):
                 wait_seconds = 5
             if attempt == 0:
-                print(f"[Pollinations Recovery] HTTP {response.status_code}; waiting {wait_seconds}s before one retry.")
-                time.sleep(wait_seconds)
+                print(f"[Pollinations Recovery] HTTP {response.status_code}; retrying immediately.")
+                pass  # Retry immediately; provider attempt is bounded to 3s.
                 continue
             break
         if not response.ok:
@@ -381,9 +381,9 @@ def call_gemini_json_with_retry(prompt, max_retries=4):
                 wait_sec = 5
                 print(
                     f"[Gemini Retry {attempt + 1}/{max_retries}] Temporary provider failure: {exc}. "
-                    f"Retrying in {wait_sec}s..."
+                    "Retrying immediately within the 3s provider-attempt policy."
                 )
-                time.sleep(wait_sec)
+                pass  # Retry immediately; provider attempt is bounded to 3s.
                 continue
             if attempt + 1 < max_retries:
                 wait_sec = 5
@@ -706,7 +706,7 @@ async def synthesize_emotional_voice(text, emotion, out_mp3):
             communicate = edge_tts.Communicate(
                 clean_text, voice, rate=rate, pitch=pitch, volume="+0%"
             )
-            await communicate.save(out_mp3)
+            await asyncio.wait_for(communicate.save(out_mp3), timeout=3.0)
             if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 1000:
                 print(
                     f"[Narration] Emotion profile={emotion}; voice={voice}; "
@@ -715,7 +715,7 @@ async def synthesize_emotional_voice(text, emotion, out_mp3):
                 return
         except Exception as e:
             print(f"[TTS Retry {attempt + 1}/3] {e}")
-            await asyncio.sleep(3)
+            await asyncio.sleep(0)
 
     raise RuntimeError(
         f"Edge TTS failed for the {emotion} narration profile; refusing flat/placeholder audio."
@@ -1081,8 +1081,8 @@ async def main():
                 print(f"[Documentary Recovery] Full production attempt {attempt}/5 failed: {type(exc).__name__}: {exc}")
                 if attempt < 5:
                     delay = documentary_retry_delay(attempt, visual_failure=is_transient_visual_failure(exc))
-                    print(f"[Documentary Recovery] Retrying in {delay}s; completed segment cache is retained.")
-                    await asyncio.sleep(delay)
+                    print("[Documentary Recovery] Retrying immediately; completed segment cache is retained.")
+                    await asyncio.sleep(0)
         if last_error is not None:
             raise RuntimeError("Continuous documentary production failed after five attempts.") from last_error
 
