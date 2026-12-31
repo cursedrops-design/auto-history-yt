@@ -32,7 +32,7 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-TOTAL_BLOCKS = 144  # Recalculated from the AI-selected documentary runtime before generation.
+TOTAL_BLOCKS = 0  # Set from the AI-selected runtime before any script generation.
 WORK_DIR = "build_cache"
 VERIFIED_MAPS_PATH = "verified_historical_maps.json"
 os.makedirs(WORK_DIR, exist_ok=True)
@@ -576,59 +576,106 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
         script_data = generate_documentary_script(topic, documentary_info, prev_hook, learning_brief)
     _atomic_json_write(script_cache, script_data)
 
+    global TOTAL_BLOCKS
     completed_segments = set()
     voice_semaphore = asyncio.Semaphore(3)
+
     async def prepare_voice_track(narration_text, emotion, voice_path):
         async with voice_semaphore:
             await synthesize_emotional_voice(narration_text, emotion, voice_path)
             _atomic_json_write(f"{voice_path}.meta.json", {"signature": voice_cache_signature(narration_text, emotion)})
 
-    voice_tasks = []
-    preflight_counter = 0
-    for block in script_data["blocks"]:
-        for segment in block["segments"]:
-            preflight_counter += 1
-            prefix = os.path.join(WORK_DIR, f"segment_{preflight_counter:03d}")
-            voice_path = resolve_audio_path(f"{prefix}_voice.mp3", allow_missing=True)
-            voice_meta = f"{voice_path}.meta.json"
-            merged = f"{prefix}_merged.mp4"
-            merged_meta = f"{merged}.meta.json"
-            signature = segment_cache_signature(segment, topic, documentary_info["documentary_title"])
-            if os.path.exists(merged) and is_valid_video(merged) and cache_metadata_matches(merged_meta, signature):
-                completed_segments.add(preflight_counter)
-                continue
-            for stale in (merged, merged_meta):
-                if os.path.exists(stale):
-                    os.remove(stale)
-            voice_signature = voice_cache_signature(segment["narration"], segment.get("emotion", "solemn"))
-            voice_exists = os.path.isfile(resolve_audio_path(voice_path, allow_missing=True)) and os.path.getsize(resolve_audio_path(voice_path, allow_missing=True)) > 1000
-            if not voice_exists or not cache_metadata_matches(voice_meta, voice_signature):
-                root, _ = os.path.splitext(voice_path)
-                for stale in (root + ".mp3", root + ".wav", voice_meta):
+    min_blocks = calculate_batch_count(90)
+    max_blocks = calculate_batch_count(660)
+
+    # Preflight TTS duration, extending or trimming internal batches from measured speech speed.
+    # This prevents an unexpectedly fast/slow voice from violating the hard 90-minute/11-hour limits.
+    while True:
+        completed_segments = set()
+        voice_tasks = []
+        preflight_counter = 0
+        for block in script_data["blocks"]:
+            for segment in block["segments"]:
+                preflight_counter += 1
+                prefix = os.path.join(WORK_DIR, f"segment_{preflight_counter:03d}")
+                voice_path = resolve_audio_path(f"{prefix}_voice.mp3", allow_missing=True)
+                voice_meta = f"{voice_path}.meta.json"
+                merged = f"{prefix}_merged.mp4"
+                merged_meta = f"{merged}.meta.json"
+                signature = segment_cache_signature(segment, topic, documentary_info["documentary_title"])
+                if os.path.exists(merged) and is_valid_video(merged) and cache_metadata_matches(merged_meta, signature):
+                    completed_segments.add(preflight_counter)
+                    continue
+                for stale in (merged, merged_meta):
                     if os.path.exists(stale):
                         os.remove(stale)
-                voice_tasks.append(prepare_voice_track(segment["narration"], segment.get("emotion", "solemn"), voice_path))
-    if voice_tasks:
-        print(f"[Narration] Preparing {len(voice_tasks)} missing voice tracks (concurrency=3).")
-        await asyncio.gather(*voice_tasks)
+                voice_signature = voice_cache_signature(segment["narration"], segment.get("emotion", "solemn"))
+                voice_exists = os.path.isfile(voice_path) and os.path.getsize(voice_path) > 1000
+                if not voice_exists or not cache_metadata_matches(voice_meta, voice_signature):
+                    root, _ = os.path.splitext(voice_path)
+                    for stale in (root + ".mp3", root + ".wav", voice_meta):
+                        if os.path.exists(stale):
+                            os.remove(stale)
+                    voice_tasks.append(prepare_voice_track(segment["narration"], segment.get("emotion", "solemn"), voice_path))
+        if voice_tasks:
+            print(f"[Narration] Preparing {len(voice_tasks)} missing voice tracks (concurrency=3).")
+            await asyncio.gather(*voice_tasks)
 
-    # Measure the actual synthesized narration before spending time on visual rendering.
-    pre_render_audio_seconds = 0.0
-    measured_segment_count = 0
-    for block in script_data["blocks"]:
-        for segment in block["segments"]:
-            measured_segment_count += 1
-            prefix = os.path.join(WORK_DIR, f"segment_{measured_segment_count:03d}")
-            voice_path = resolve_audio_path(f"{prefix}_voice.mp3", allow_missing=True)
-            merged_path = f"{prefix}_merged.mp4"
-            if measured_segment_count in completed_segments:
-                pre_render_audio_seconds += get_audio_duration(merged_path)
-            else:
-                if not os.path.isfile(voice_path) or os.path.getsize(voice_path) <= 1000:
-                    raise RuntimeError(f"[Duration Preflight] Missing synthesized narration for segment {measured_segment_count}.")
-                pre_render_audio_seconds += get_audio_duration(voice_path)
-    validate_audio_duration(pre_render_audio_seconds)
-    print(f"[Duration Preflight] Measured {pre_render_audio_seconds / 60.0:.1f} minutes of real narration audio across {measured_segment_count} segments.")
+        pre_render_audio_seconds = 0.0
+        measured_segment_count = 0
+        for block in script_data["blocks"]:
+            for segment in block["segments"]:
+                measured_segment_count += 1
+                prefix = os.path.join(WORK_DIR, f"segment_{measured_segment_count:03d}")
+                voice_path = resolve_audio_path(f"{prefix}_voice.mp3", allow_missing=True)
+                merged_path = f"{prefix}_merged.mp4"
+                if measured_segment_count in completed_segments:
+                    pre_render_audio_seconds += get_audio_duration(merged_path)
+                else:
+                    if not os.path.isfile(voice_path) or os.path.getsize(voice_path) <= 1000:
+                        raise RuntimeError(f"[Duration Preflight] Missing synthesized narration for segment {measured_segment_count}.")
+                    pre_render_audio_seconds += get_audio_duration(voice_path)
+
+        if pre_render_audio_seconds < MIN_DOCUMENTARY_SECONDS:
+            if TOTAL_BLOCKS >= max_blocks:
+                raise RuntimeError("[Duration Preflight] Cannot reach the 90-minute minimum without exceeding the 11-hour batch ceiling.")
+            average_segment_seconds = pre_render_audio_seconds / max(1, measured_segment_count)
+            needed_segments = math.ceil((MIN_DOCUMENTARY_SECONDS * 1.03) / max(1.0, average_segment_seconds))
+            expanded_blocks = min(max_blocks, max(TOTAL_BLOCKS + 1, math.ceil(needed_segments / 3)))
+            if expanded_blocks <= TOTAL_BLOCKS:
+                raise RuntimeError("[Duration Preflight] Unable to expand narration batches safely.")
+            print(f"[Duration Auto-Expansion] Actual narration is {pre_render_audio_seconds / 60:.1f} minutes; expanding {TOTAL_BLOCKS} to {expanded_blocks} batches.")
+            TOTAL_BLOCKS = expanded_blocks
+            script_data = generate_documentary_script(topic, documentary_info, prev_hook, learning_brief)
+            _atomic_json_write(script_cache, script_data)
+            continue
+
+        if pre_render_audio_seconds > MAX_DOCUMENTARY_SECONDS:
+            average_segment_seconds = pre_render_audio_seconds / max(1, measured_segment_count)
+            safe_segments = math.floor((MAX_DOCUMENTARY_SECONDS * 0.99) / max(1.0, average_segment_seconds))
+            reduced_blocks = max(min_blocks, min(TOTAL_BLOCKS - 1, math.floor(safe_segments / 3)))
+            if reduced_blocks >= TOTAL_BLOCKS or reduced_blocks < min_blocks:
+                raise RuntimeError("[Duration Preflight] Cannot reduce narration below the 11-hour ceiling while preserving the 90-minute minimum.")
+            print(f"[Duration Auto-Trim] Actual narration is {pre_render_audio_seconds / 3600:.2f} hours; reducing {TOTAL_BLOCKS} to {reduced_blocks} batches.")
+            TOTAL_BLOCKS = reduced_blocks
+            script_data["blocks"] = script_data["blocks"][:TOTAL_BLOCKS]
+            _atomic_json_write(script_cache, script_data)
+            progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
+            _atomic_json_write(progress_path, {
+                "topic": topic,
+                "target_duration_minutes": documentary_info["target_duration_minutes"],
+                "blocks": script_data["blocks"],
+                "validated_blocks": len(script_data["blocks"]),
+            })
+            continue
+
+        validate_audio_duration(pre_render_audio_seconds)
+        print(f"[Duration Preflight] Measured {pre_render_audio_seconds / 60.0:.1f} minutes of real narration audio across {measured_segment_count} segments.")
+        break
+
+    progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
+    if os.path.exists(progress_path):
+        os.remove(progress_path)
 
     segment_files = []
     last_narration = prev_hook
