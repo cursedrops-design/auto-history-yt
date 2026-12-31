@@ -193,8 +193,11 @@ def test_ai_horde_queue_wait_and_result():
         captured.update(json or {})
         return FakeResponse({"id": "test-request"}, 202)
 
-    with patch.object(visual_engine.requests, "get", side_effect=responses), patch.object(visual_engine.requests, "post", side_effect=fake_submit), patch.object(visual_engine.time, "sleep", return_value=None), patch.object(visual_engine, "_is_near_duplicate_image", return_value=False):
-        result = visual_engine._generate_ai_horde_image("test historical scene", "unused.mp4", {})
+    # Use a fake credential so the test exercises the mocked provider lifecycle;
+    # production still skips Horde when no real key is configured.
+    with patch.dict(os.environ, {"AI_HORDE_API_KEY": "test-key"}):
+        with patch.object(visual_engine.requests, "get", side_effect=responses), patch.object(visual_engine.requests, "post", side_effect=fake_submit), patch.object(visual_engine.time, "sleep", return_value=None), patch.object(visual_engine, "_is_near_duplicate_image", return_value=False):
+            result = visual_engine._generate_ai_horde_image("test historical scene", "unused.mp4", {})
     if captured.get("slow_workers") is not True or captured.get("allow_downgrade") is not True:
         raise SystemExit("AI Horde anonymous request must allow slow workers and free-tier downgrade.")
     if "###" not in str(captured.get("prompt") or ""):
