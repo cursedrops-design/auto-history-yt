@@ -22,6 +22,10 @@ MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
 ARCHIVE_CACHE_DIR = os.path.join("build_cache", "archive_image_cache")
 _WIKIMEDIA_COOLDOWN_UNTIL = 0.0
 WIKIMEDIA_COOLDOWN_SECONDS = 90
+_SOURCE_CIRCUITS = {}
+_SOURCE_FAILURE_LIMIT = 2
+_SOURCE_COOLDOWN_SECONDS = 90
+_SOURCE_REQUEST_ATTEMPTS = 2
 STOP_WORDS = {
     "the", "and", "for", "from", "with", "into", "over", "under", "this",
     "that", "lost", "history", "historical", "documentary", "scene",
@@ -48,45 +52,118 @@ def _public_domain(text):
     ))
 
 
+def _source_host(url):
+    try:
+        return str(url).split("/", 3)[2].lower()
+    except (AttributeError, IndexError, TypeError):
+        return ""
+
+
+def _source_circuit_open(host):
+    state = _SOURCE_CIRCUITS.get(host) or {}
+    try:
+        return time.monotonic() < float(state.get("until", 0.0))
+    except (TypeError, ValueError):
+        return False
+
+
+def _record_source_failure(host, cooldown=False):
+    if not host:
+        return
+    state = _SOURCE_CIRCUITS.setdefault(host, {"failures": 0, "until": 0.0})
+    state["failures"] = int(state.get("failures", 0) or 0) + 1
+    if cooldown or state["failures"] >= _SOURCE_FAILURE_LIMIT:
+        state["until"] = time.monotonic() + _SOURCE_COOLDOWN_SECONDS
+        print(f"[Archive Visual] Circuit breaker opened for {host} ({_SOURCE_COOLDOWN_SECONDS}s).")
+
+
+def _record_source_success(host):
+    if host in _SOURCE_CIRCUITS:
+        _SOURCE_CIRCUITS[host] = {"failures": 0, "until": 0.0}
+
+
+def _safe_json_dict(response, source_name):
+    if response is None:
+        print(f"[Archive Visual] {source_name} returned no response object.")
+        return None
+    try:
+        payload = response.json()
+    except (AttributeError, TypeError, ValueError) as exc:
+        print(f"[Archive Visual] {source_name} returned invalid JSON ({type(exc).__name__}).")
+        return None
+    if not isinstance(payload, dict):
+        print(f"[Archive Visual] {source_name} returned {type(payload).__name__}, expected an object.")
+        return None
+    return payload
+
+
 def _get_with_backoff(url, **kwargs):
-    """Bounded retry; Wikimedia 429 opens a shared cooldown for the rest of the chapter window."""
+    """Bounded provider request with host-level cooldowns and no retry storms."""
     global _WIKIMEDIA_COOLDOWN_UNTIL
-    headers = dict(kwargs.pop("headers", {}) or {})
-    headers.setdefault("User-Agent", HEADERS["User-Agent"])
-    host = str(url).split("/", 3)[2].lower() if str(url).count("/") >= 2 else ""
+    host = _source_host(url)
     is_wikimedia = host.endswith("wikimedia.org") or host.endswith("wikipedia.org")
     if is_wikimedia and time.monotonic() < _WIKIMEDIA_COOLDOWN_UNTIL:
-        remaining = int(_WIKIMEDIA_COOLDOWN_UNTIL - time.monotonic())
-        print(f"[Archive Visual] Wikimedia cooldown active ({remaining}s remaining); skipping this chapter's requests.")
+        remaining = max(1, int(_WIKIMEDIA_COOLDOWN_UNTIL - time.monotonic()))
+        print(f"[Archive Visual] Wikimedia cooldown active ({remaining}s); skipping request.")
         return None
-    for attempt in range(3):
+    if _source_circuit_open(host):
+        print(f"[Archive Visual] Provider circuit open for {host}; skipping request.")
+        return None
+
+    headers = dict(kwargs.pop("headers", {}) or {})
+    headers.setdefault("User-Agent", HEADERS["User-Agent"])
+    for attempt in range(_SOURCE_REQUEST_ATTEMPTS):
         try:
             response = requests.get(url, headers=headers, **kwargs)
-            if response.status_code not in (429, 500, 502, 503, 504):
+            if response is None:
+                _record_source_failure(host)
+                return None
+            status = getattr(response, "status_code", None)
+            if not isinstance(status, int):
+                _record_source_failure(host)
+                print(f"[Archive Visual] {host} returned an invalid response status.")
+                return None
+            if status == 429:
+                if is_wikimedia:
+                    _WIKIMEDIA_COOLDOWN_UNTIL = time.monotonic() + WIKIMEDIA_COOLDOWN_SECONDS
+                    print(f"[Archive Visual] Wikimedia HTTP 429; cooldown opened for {WIKIMEDIA_COOLDOWN_SECONDS}s.")
+                else:
+                    _record_source_failure(host, cooldown=True)
                 return response
-            if is_wikimedia and response.status_code == 429:
-                _WIKIMEDIA_COOLDOWN_UNTIL = time.monotonic() + WIKIMEDIA_COOLDOWN_SECONDS
-                print(f"[Archive Visual] Wikimedia HTTP 429; chapter cooldown opened for {WIKIMEDIA_COOLDOWN_SECONDS}s.")
+            if status not in (500, 502, 503, 504):
+                if status < 400:
+                    _record_source_success(host)
                 return response
-            retry_after = response.headers.get("Retry-After", "")
+            if attempt + 1 >= _SOURCE_REQUEST_ATTEMPTS:
+                _record_source_failure(host)
+                return response
+            retry_after = getattr(response, "headers", {}).get("Retry-After", "")
             try:
-                delay = float(retry_after) if retry_after else min(20, 2 ** attempt * 3)
+                delay = float(retry_after) if retry_after else min(8, 2 ** attempt * 2)
             except (TypeError, ValueError):
-                delay = min(20, 2 ** attempt * 3)
-            if attempt == 2:
-                return response
-            delay = min(12, max(2, delay))
-            print(f"[Archive Visual] HTTP {response.status_code}; retrying in {delay:.1f}s.")
+                delay = min(8, 2 ** attempt * 2)
+            delay = min(8, max(1, delay))
+            print(f"[Archive Visual] {host} HTTP {status}; one bounded retry in {delay:.1f}s.")
+            time.sleep(delay)
+        except requests.Timeout as exc:
+            _record_source_failure(host)
+            if attempt + 1 >= _SOURCE_REQUEST_ATTEMPTS:
+                print(f"[Archive Visual] {host} timed out; bounded retries exhausted.")
+                return None
+            delay = min(4, 2 ** attempt)
+            print(f"[Archive Visual] {host} timeout ({type(exc).__name__}); retrying once in {delay}s.")
             time.sleep(delay)
         except requests.RequestException as exc:
-            if attempt >= 2:
-                print(f"[Archive Visual] Request failed after bounded retries: {type(exc).__name__}.")
+            _record_source_failure(host)
+            if attempt + 1 >= _SOURCE_REQUEST_ATTEMPTS:
+                print(f"[Archive Visual] {host} request failed: {type(exc).__name__}.")
                 return None
-            delay = min(12, 2 ** attempt * 3)
-            print(f"[Archive Visual] Network error ({type(exc).__name__}); retrying in {delay}s.")
-            time.sleep(delay)
+            time.sleep(1)
+        except (AttributeError, TypeError, ValueError) as exc:
+            _record_source_failure(host)
+            print(f"[Archive Visual] {host} malformed response ({type(exc).__name__}); skipping provider.")
+            return None
     return None
-
 
 def _download_image(url):
     """Download once per URL into the checkpoint cache; callers still run duplicate gates."""
@@ -104,22 +181,28 @@ def _download_image(url):
             os.remove(cache_path)
     except OSError:
         pass
+
+    response = _get_with_backoff(
+        url, headers=HEADERS, timeout=DOWNLOAD_TIMEOUT, stream=True
+    )
+    if response is None:
+        return None
     try:
-        with _get_with_backoff(
-            url, headers=HEADERS, timeout=DOWNLOAD_TIMEOUT, stream=True
-        ) as response:
-            response.raise_for_status()
-            if not response.headers.get("Content-Type", "").lower().startswith("image/"):
+        with response as opened:
+            opened.raise_for_status()
+            headers = getattr(opened, "headers", {})
+            content_type = headers.get("Content-Type", "") if isinstance(headers, dict) else ""
+            if not str(content_type).lower().startswith("image/"):
                 return None
             chunks, total = [], 0
-            for chunk in response.iter_content(64 * 1024):
-                if not chunk:
+            for chunk in opened.iter_content(64 * 1024):
+                if not isinstance(chunk, (bytes, bytearray)) or not chunk:
                     continue
                 total += len(chunk)
                 if total > MAX_DOWNLOAD_BYTES:
                     print("[Archive Visual] Candidate image exceeded 15 MB; skipped.")
                     return None
-                chunks.append(chunk)
+                chunks.append(bytes(chunk))
             content = b"".join(chunks)
             if len(content) < 12000:
                 return None
@@ -134,13 +217,11 @@ def _download_image(url):
             return content
     except requests.HTTPError as exc:
         status = getattr(getattr(exc, "response", None), "status_code", "unknown")
-        host = url.split("/", 3)[2] if isinstance(url, str) and url.count("/") >= 2 else "unknown"
-        print(f"[Archive Visual] Image download rejected: HTTP {status} from {host}; trying next candidate.")
+        print(f"[Archive Visual] Image download rejected: HTTP {status}; trying next provider candidate.")
         return None
-    except requests.RequestException as exc:
-        print(f"[Archive Visual] Image download skipped: {type(exc).__name__}; trying next candidate.")
+    except (requests.RequestException, AttributeError, TypeError, ValueError) as exc:
+        print(f"[Archive Visual] Image download skipped: {type(exc).__name__}; trying next provider candidate.")
         return None
-
 
 def _query_variants(query, query_tokens):
     # Prefer the meaningful subject tokens already extracted from the full
