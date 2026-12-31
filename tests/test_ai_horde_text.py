@@ -30,7 +30,7 @@ class AIHordeTextTests(unittest.TestCase):
         self.assertIn("/v2/generate/text/async", post.call_args.args[0])
         self.assertTrue(post.call_args.kwargs["json"]["slow_workers"])
         self.assertIn("/v2/generate/text/status/request-123", get.call_args.args[0])
-        delete.assert_called_once()
+        delete.assert_not_called()
 
 
 if __name__ == "__main__":
