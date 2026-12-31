@@ -145,10 +145,11 @@ jobs:
           PUBLISH_HOUR_LOCAL: '19'
         shell: bash
         run: |
+          : > pipeline_attempt.log
           for attempt in 1 2 3; do
-            echo "[Pipeline Recovery] Full pipeline attempt $attempt/3"
+            echo "[Pipeline Recovery] Full pipeline attempt $attempt/3" | tee -a pipeline_attempt.log
             set +e
-            python main.py 2>&1 | tee pipeline_attempt.log
+            python -u main.py 2>&1 | tee -a pipeline_attempt.log
             pipeline_status=${PIPESTATUS[0]}
             set -e
             if [ "$pipeline_status" -eq 0 ]; then
@@ -165,6 +166,31 @@ jobs:
           echo "Documentary pipeline failed after 3 checkpoint-aware attempts." >&2
           exit 1
 
+      - name: Publish Production Diagnostics
+        if: always()
+        shell: bash
+        run: |
+          if [ -s pipeline_attempt.log ]; then
+            {
+              echo "## Production engine diagnostics"
+              echo "```text"
+              tail -n 160 pipeline_attempt.log
+              echo "```"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Production engine log was not created." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Production Diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-diagnostics-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            pipeline_attempt.log
+            build_cache/checkpoint.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Ensure Global Used-Visual Registry Exists
         if: always()
         shell: bash
