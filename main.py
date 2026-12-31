@@ -20,6 +20,7 @@ from learning_engine import load_learning_history, build_learning_brief
 from media_paths import resolve_audio_path
 from final_quality_gate import validate_final_documentary
 from script_quality import validate_narration_length
+from recovery_policy import chapter_retry_delay, is_transient_visual_failure
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -898,14 +899,15 @@ async def main():
                             f"[Chapter Recovery] Chapter {chapter_num} attempt {attempt}/5 failed: "
                             f"{type(exc).__name__}: {exc}"
                         )
-                        if "VISUAL_RENDERERS_FAILED" in str(exc):
-                            raise RuntimeError(
-                                f"NON_RETRYABLE_VISUAL_FAILURE: Chapter {chapter_num} has no "
-                                "available subject-matched visual source; repeated chapter retries "
-                                "cannot repair this deterministic failure."
-                            ) from exc
+                        visual_failure = is_transient_visual_failure(exc)
+                        if visual_failure:
+                            print(
+                                "[Chapter Recovery] Visual-source exhaustion can be temporary "
+                                "(free AI workers, archive rate limits or network availability); "
+                                "keeping the bounded retry active. Completed segments remain checkpointed."
+                            )
                         if attempt < 5:
-                            wait_seconds = min(180, 15 * (2 ** (attempt - 1)))
+                            wait_seconds = chapter_retry_delay(attempt, visual_failure=visual_failure)
                             print(f"[Chapter Recovery] Retrying this chapter in {wait_seconds}s.")
                             await asyncio.sleep(wait_seconds)
                 if last_error is not None:
