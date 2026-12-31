@@ -187,7 +187,7 @@ def _verify_scheduled_video(youtube, video_id, publish_at=None):
         except Exception as exc:
             last_error = exc
             if attempt < 5:
-                wait_seconds = min(60, 5 * attempt)
+                wait_seconds = min(5, 3 * attempt)
                 print(f"[Verification Retry {attempt}/5] {exc}; retrying in {wait_seconds}s.")
                 time.sleep(wait_seconds)
     raise RuntimeError(f"YouTube upload could not be verified as scheduled: {last_error}") from last_error
@@ -367,7 +367,7 @@ def upload_and_schedule_movie(video_path, title, description, tags, run_marker=N
             retries += 1
             if retries > 12:
                 raise RuntimeError(f"YouTube resumable upload failed after 12 recovery attempts: {exc}") from exc
-            wait_seconds = min(180, 10 * (2 ** min(retries - 1, 4)))
+            wait_seconds = 5
             print(f"[Upload Retry {retries}/12] Transient upload error: {exc}. Retrying in {wait_seconds}s using the same resumable session.")
             time.sleep(wait_seconds)
         except Exception as exc:
