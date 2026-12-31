@@ -42,7 +42,7 @@ class FinalDocumentaryQualityGateTests(unittest.TestCase):
             with patch.object(final_quality_gate.subprocess, "run", return_value=self._probe(
                 11 * 60 * 60 + 1, [{"codec_type": "video"}, {"codec_type": "audio"}]
             )):
-                with self.assertRaisesRegex(RuntimeError, "outside the required 90–660 minute range"):
+                with self.assertRaisesRegex(RuntimeError, "outside the required 5–660 minute range"):
                     final_quality_gate.validate_final_documentary(movie.name)
 
     def test_rejects_silent_video(self):
