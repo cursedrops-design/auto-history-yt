@@ -552,7 +552,7 @@ def format_timestamp(seconds):
 
 async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
     """Render all sequential narration segments into one continuous documentary MP4."""
-    final_path = "final_documentary_movie.mp4"
+    final_path = "continuous_documentary.mp4"
     script_cache = os.path.join(WORK_DIR, "documentary_script.json")
     if os.path.exists(script_cache):
         try:
@@ -770,7 +770,7 @@ async def main():
         print("[Checkpoint] Saved continuous documentary blueprint.")
 
     topic = blueprint["topic"]
-    final_movie = "final_documentary_movie.mp4"
+    final_movie = "continuous_documentary.mp4"
     if not (os.path.exists(final_movie) and is_valid_video(final_movie)):
         last_error = None
         for attempt in range(1, 6):
