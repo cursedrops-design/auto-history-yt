@@ -14,6 +14,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from archive_visual_sources import fetch_free_historical_image
+from ai_horde_payload import normalize_horde_dimensions
 def run_cmd(cmd):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -818,13 +819,14 @@ def _generate_ai_horde_image(prompt, out_mp4, used_assets, max_attempts=2):
 
     for attempt in range(max(1, int(max_attempts))):
         seed = random.randint(1, 2_000_000_000)
+        image_width, image_height = normalize_horde_dimensions(768, 432)
         payload = {
             "prompt": scene_prompt,
             "params": {
                 "sampler_name": "k_euler",
                 "cfg_scale": 7.0,
-                "height": 432,
-                "width": 768,
+                "height": image_height,
+                "width": image_width,
                 "steps": 16,
                 "n": 1,
                 "seed": str(seed),
