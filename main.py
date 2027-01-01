@@ -270,6 +270,8 @@ def call_huggingface_json(prompt):
     """Try Hugging Face inference router as a bounded fallback."""
     prompt = _compact_provider_prompt(prompt)
     api_key = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACEHUB_API_TOKEN")
+    if os.environ.get("HF_FREE_CREDITS_CONFIRMED", "false").strip().lower() != "true":
+        raise RuntimeError("Hugging Face router skipped: free inference credits are not confirmed; paid inference is disabled by default.")
     if not api_key:
         raise RuntimeError("HF_TOKEN is not configured; cannot use Hugging Face fallback.")
     import requests
