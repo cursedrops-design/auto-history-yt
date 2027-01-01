@@ -747,7 +747,7 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
             print(f"[Checkpoint] Saved script invalid; regenerating: {exc}")
             script_data = generate_documentary_script(topic, documentary_info, prev_hook, learning_brief)
     else:
-        script_data = generate_documentary_script(topic, documentary_info, prev_hook, learning_brief)
+        script_data = _validate_documentary_script(generate_documentary_script(topic, documentary_info, prev_hook, learning_brief))
     _atomic_json_write(script_cache, script_data)
 
     global TOTAL_BLOCKS
@@ -819,7 +819,11 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
                 "target_duration_minutes": documentary_info["target_duration_minutes"],
                 "batch_count": TOTAL_BLOCKS,
             })
+            previous_block_count = len(script_data["blocks"])
             script_data = generate_documentary_script(topic, documentary_info, prev_hook, learning_brief)
+            if script_data.get("partial") and len(script_data["blocks"]) <= previous_block_count:
+                raise RuntimeError("[Duration Preflight] Provider fallback could not add enough narration to reach the five-minute minimum; refusing an undersized upload.")
+            script_data = _validate_documentary_script(script_data)
             _atomic_json_write(script_cache, script_data)
             continue
 
