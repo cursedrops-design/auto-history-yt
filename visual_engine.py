@@ -965,47 +965,6 @@ def _render_local_fallback_asset(prompt, out_mp4, recent_visuals=None, exclude_f
 
 
 
-def _generate_pollinations_classic_image(prompt):
-    """Try Pollinations' documented no-key classic image endpoint as a secondary free AI provider.
-
-    The public classic endpoint is rate-limited (currently one image per 45 seconds
-    per IP), so this is a single bounded attempt and never loops on 429s.
-    """
-    from urllib.parse import quote
-
-    clean_prompt = (
-        "Historically accurate cinematic documentary reconstruction, photorealistic, "
-        + str(prompt or "")
-        + ", strict period accuracy, no text, no captions, no logos, no watermark"
-    )
-    url = "https://image.pollinations.ai/prompt/" + quote(clean_prompt, safe="")
-    try:
-        response = requests.get(
-            url,
-            params={"width": 768, "height": 432, "nologo": "true", "enhance": "true"},
-            headers={"User-Agent": "AutoHistoryYT/2.2 (free documentary image generation)"},
-            timeout=(1, 2),
-        )
-        if response.status_code == 429:
-            print("[Pollinations] Free classic endpoint rate-limited this runner; moving to archive sources.")
-            return None
-        if not response.ok:
-            print(f"[Pollinations] Free image request failed (HTTP {response.status_code}); moving to archive sources.")
-            return None
-        if not response.headers.get("Content-Type", "").lower().startswith("image/"):
-            print("[Pollinations] Response was not an image; moving to archive sources.")
-            return None
-        content = response.content
-        if len(content) < 12000:
-            print("[Pollinations] Generated image was too small or invalid; moving to archive sources.")
-            return None
-        print("[Pollinations] Received a fresh image from the no-key free classic endpoint.")
-        return content
-    except requests.RequestException as exc:
-        print(f"[Pollinations] Free image provider unavailable ({type(exc).__name__}); moving to archive sources.")
-        return None
-
-
 def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     """Render a verified still as a static hold; never simulate video motion on an image."""
     img_path = f"{out_mp4}_base.png"
@@ -1029,9 +988,6 @@ def generate_25d_parallax_vfx(prompt, duration_sec, out_mp4):
     source_kind = "none"
 
     # Use verified archive sources for scene imagery.
-
-    # Pollinations classic endpoint returned HTTP 402 in the latest production run;
-    # do not spend a request on this unavailable route. Continue to verified archives.
 
     if not os.path.isfile(img_path):
         # Source queue: Openverse -> Wikimedia Commons -> Internet Archive -> LOC.

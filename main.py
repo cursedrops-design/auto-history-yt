@@ -23,7 +23,7 @@ from learning_engine import load_learning_history, build_learning_brief
 from media_paths import resolve_audio_path
 from final_quality_gate import validate_final_documentary
 from documentary_duration import (
-    MIN_DOCUMENTARY_SECONDS, MAX_DOCUMENTARY_SECONDS,
+    MIN_DOCUMENTARY_SECONDS,
     calculate_batch_count, normalize_target_minutes, validate_audio_duration,
 )
 from script_quality import normalize_narration_length, validate_narration_length
@@ -266,102 +266,56 @@ def call_groq_json(prompt):
 
 
 
-def call_pollinations_json(prompt):
-    """Use Pollinations only when its optional credential is present."""
-    api_key = os.environ.get("POLLINATIONS_API_KEY", "").strip()
+def call_huggingface_json(prompt):
+    """Try Hugging Face inference router as a bounded fallback."""
+    prompt = _compact_provider_prompt(prompt)
+    api_key = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACEHUB_API_TOKEN")
+    if os.environ.get("HF_FREE_CREDITS_CONFIRMED", "false").strip().lower() != "true":
+        raise RuntimeError("Hugging Face router skipped: free inference credits are not confirmed; paid inference is disabled by default.")
     if not api_key:
-        raise RuntimeError("Pollinations skipped: optional POLLINATIONS_API_KEY is not configured.")
+        raise RuntimeError("HF_TOKEN is not configured; cannot use Hugging Face fallback.")
     import requests
-
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    catalog_response = requests.get("https://gen.pollinations.ai/text/models?free=true&limit=4", timeout=(1, 2))
-    if not catalog_response.ok:
-        raise RuntimeError(f"Pollinations free-model catalog failed (HTTP {catalog_response.status_code}).")
-    catalog = catalog_response.json()
-    if isinstance(catalog, dict):
-        catalog = catalog.get("data") or catalog.get("models") or []
-    model_names = []
-    for item in catalog if isinstance(catalog, list) else []:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name") or item.get("id") or "").strip()
-        if name and name not in model_names:
-            model_names.append(name)
-        if len(model_names) == 4:
-            break
-    if not model_names:
-        raise RuntimeError("Pollinations returned no zero-price text models eligible for this account.")
-    model = ",".join(model_names)
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": "Return one complete valid JSON object only. No markdown or commentary."},
-            {"role": "user", "content": prompt + "\n\nReturn exactly one complete valid JSON object. No markdown or explanation."},
-        ],
-        "temperature": 0.1,
-        "max_completion_tokens": 8192,
-        "response_format": {"type": "json_object"},
-    }
+    models = [x.strip() for x in os.environ.get("HF_FALLBACK_MODELS", "Qwen/Qwen2.5-7B-Instruct;meta-llama/Llama-3.1-8B-Instruct").replace(",", ";").split(";") if x.strip()]
     errors = []
-    for attempt in range(2):
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    for model in models:
         try:
-            response = requests.post("https://gen.pollinations.ai/v1/chat/completions", headers=headers, json=payload, timeout=(1, 2))
+            response = requests.post("https://router.huggingface.co/v1/chat/completions", headers=headers, json={"model": model, "messages": [{"role": "system", "content": "Return one complete valid JSON object only."}, {"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 2048}, timeout=(1, 2))
+            if response.status_code == 429 or response.status_code in (500, 502, 503, 504):
+                errors.append(f"{model}: HTTP {response.status_code}")
+                continue
+            if not response.ok:
+                errors.append(f"{model}: HTTP {response.status_code}")
+                continue
+            payload = response.json()
+            choices = payload.get("choices") or []
+            content = (choices[0].get("message") or {}).get("content") if choices else None
+            parsed = parse_json_response(content)
+            if not isinstance(parsed, dict):
+                raise ValueError("Hugging Face JSON response must be an object.")
+            print(f"[AI Fallback] Hugging Face model {model} returned valid JSON.")
+            return parsed
         except Exception as exc:
-            errors.append(f"{type(exc).__name__}: {exc}")
-            if attempt == 0:
-                pass  # Immediate failover; no retry sleep.
-                continue
-            break
-        if response.status_code in (429, 500, 502, 503, 504):
-            errors.append(f"HTTP {response.status_code}")
-            retry_after = response.headers.get("Retry-After", "5")
-            try:
-                wait_seconds = min(3, max(1, int(float(retry_after))))
-            except (TypeError, ValueError):
-                wait_seconds = 3
-            if attempt == 0:
-                print(f"[Pollinations Recovery] HTTP {response.status_code}; retrying immediately.")
-                pass  # Retry immediately; provider attempt is bounded to 3s.
-                continue
-            break
-        if not response.ok:
-            detail = (response.text or response.reason or "")[:400]
-            raise RuntimeError(f"Pollinations rejected the request (HTTP {response.status_code}): {detail}")
-        result = response.json()
-        choices = result.get("choices") or []
-        content = (choices[0].get("message") or {}).get("content") if choices else None
-        if isinstance(content, list):
-            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-        parsed = parse_json_response(content)
-        if not isinstance(parsed, dict):
-            raise ValueError("Pollinations JSON response must be an object.")
-        used_model = response.headers.get("x-model-used", model)
-        print(f"[AI Fallback] Pollinations returned valid JSON via {used_model}.")
-        return parsed
-    raise RuntimeError("Pollinations text generation failed: " + " | ".join(errors))
-
+            errors.append(f"{model}: {type(exc).__name__}: {exc}")
+    raise RuntimeError("Hugging Face inference failed. " + " | ".join(errors[-6:]))
 
 def call_free_text_json(prompt):
-    """Try the configured free text providers."""
+    """Use Groq then Hugging Face as configured fallbacks after Gemini."""
     prompt = _compact_provider_prompt(prompt)
     errors = []
-    try:
-        return call_groq_json(prompt)
-    except Exception as exc:
-        errors.append(f"Groq: {exc}")
-        print(f"[AI Fallback] Groq unavailable; switching to Pollinations: {exc}")
-    try:
-        return call_pollinations_json(prompt)
-    except Exception as exc:
-        errors.append(f"Pollinations: {exc}")
-        print(f"[AI Fallback] Pollinations unavailable: {exc}")
-    raise RuntimeError("All configured free text providers failed. " + " | ".join(errors))
+    for provider_name, provider in (("Groq", call_groq_json), ("Hugging Face", call_huggingface_json)):
+        try:
+            return provider(prompt)
+        except Exception as exc:
+            errors.append(f"{provider_name}: {exc}")
+            print(f"[AI Fallback] {provider_name} unavailable: {exc}")
+    raise RuntimeError("Groq and Hugging Face text generation failed. " + " | ".join(errors))
 
 def call_gemini_json_with_retry(prompt, max_retries=1):
     """Call Gemini REST directly with a 1s connect / 2s read timeout."""
     global _GEMINI_DAILY_QUOTA_EXHAUSTED
     if not GEMINI_API_KEY or client is None:
-        print("[Gemini] No Gemini API key configured; skipping to Groq and Pollinations fallbacks.")
+        print("[Gemini] No Gemini API key configured; skipping to Groq and Hugging Face fallbacks.")
         return call_free_text_json(prompt)
     if _GEMINI_DAILY_QUOTA_EXHAUSTED:
         print("[Gemini Circuit Breaker] Daily free-tier quota is exhausted; skipping Gemini.")
@@ -411,18 +365,18 @@ def call_gemini_json_with_retry(prompt, max_retries=1):
         last_error = exc
         print(f"[Gemini] One bounded attempt failed; immediately failing over: {exc}")
 
-    print("[AI Fallback] Switching from Gemini to Groq, then Pollinations JSON recovery.")
+    print("[AI Fallback] Switching from Gemini to Groq, then Hugging Face fallback.")
     try:
         return call_free_text_json(prompt)
     except Exception as fallback_error:
         raise RuntimeError(
-            "Gemini, Groq and Pollinations text generation failed. "
+            "Gemini, Groq and Hugging Face text generation failed. "
             f"Gemini error: {last_error}; fallback error: {fallback_error}"
         ) from fallback_error
 
 def generate_movie_blueprint(used_topics, learning_brief):
     prompt = f"""
-You are an elite documentary director planning one continuous global English history documentary. First assess the topic's genuine historical scope, then choose its natural runtime between 5 minutes and 11 hours. Do not default to a fixed duration.
+You are an elite documentary director planning one continuous global English history documentary. First assess the topic's genuine historical scope, then choose its natural runtime of at least 5 minutes; there is no configured upper duration cap. Do not default to a fixed duration.
 Never repeat or overlap with these already covered topics: {json.dumps(used_topics[-50:])}
 Measured channel performance:
 {learning_brief[:12000]}
@@ -440,15 +394,28 @@ Return strict JSON with exactly these fields:
    "target_duration_minutes":null
  }}
 }}
-Replace target_duration_minutes with an integer from 5 through 660. Choose it from the topic's real historical depth, number of independently meaningful events, surviving evidence and consequences; broad subjects may justify many hours, focused subjects may justify 5–150 minutes. Never choose less than 5 or more than 660. Do not stretch the story with repetition or filler. Do not return headings, titled divisions, episode splits, or multi-part structure. This is one uninterrupted narrative.
+Replace target_duration_minutes with an integer of at least 5. Choose it from the topic's real historical depth, number of independently meaningful events, surviving evidence and consequences. There is no configured maximum runtime. Do not stretch the story with repetition or filler. Do not return headings, titled divisions, episode splits, or multi-part structure. This is one uninterrupted narrative.
 """
     return call_gemini_json_with_retry(prompt)
 
 def _validate_documentary_script(data):
-    """Reject incomplete model output instead of silently building a broken documentary script."""
+    """Validate complete or explicitly checkpointed partial documentary scripts."""
+    global TOTAL_BLOCKS
     if not isinstance(data, dict) or not isinstance(data.get("blocks"), list):
         raise ValueError("Documentary script response must contain a blocks array.")
-    if len(data["blocks"]) != TOTAL_BLOCKS:
+    is_partial = bool(data.get("partial"))
+    closing = "The surviving evidence does not answer every question. It does, however, show how these events shaped the world that followed. This is where the documented story ends, with the evidence we have and the questions history still leaves open."
+    if is_partial and data.get("ending_appended") and data["blocks"]:
+        final_narration = str(data["blocks"][-1]["segments"][-1].get("narration") or "")
+        if final_narration.endswith(closing):
+            data["blocks"][-1]["segments"][-1]["narration"] = final_narration[:-len(closing)].rstrip()
+    if is_partial:
+        minimum_blocks = calculate_batch_count(5)
+        if len(data["blocks"]) < minimum_blocks:
+            raise ValueError(f"Partial script has {len(data['blocks'])} blocks; at least {minimum_blocks} are required for a five-minute documentary.")
+        TOTAL_BLOCKS = len(data["blocks"])
+        print(f"[Recovery] Accepting {TOTAL_BLOCKS} validated narration batches as a partial documentary.")
+    elif len(data["blocks"]) != TOTAL_BLOCKS:
         raise ValueError(f"Expected {TOTAL_BLOCKS} script blocks, received {len(data['blocks'])}.")
     total_segments = 0
     for block_index, block in enumerate(data["blocks"], start=1):
@@ -475,6 +442,10 @@ def _validate_documentary_script(data):
     expected_segments = TOTAL_BLOCKS * 3
     if total_segments != expected_segments:
         raise ValueError(f"Expected {expected_segments} narration segments, received {total_segments}.")
+    if is_partial and not data.get("ending_appended"):
+        data["blocks"][-1]["segments"][-1]["narration"] = str(data["blocks"][-1]["segments"][-1]["narration"]).rstrip() + " " + closing
+        data["ending_appended"] = True
+        print("[Recovery] Added a neutral, fact-safe closing narration to the partial documentary.")
     return data
 
 
@@ -640,6 +611,7 @@ def _validate_narration_novelty(existing_blocks, candidate_block, block_num):
 
 def generate_documentary_script(topic, documentary_info, prev_hook, learning_brief):
     """Generate and checkpoint the dynamically sized narration batches for one continuous film."""
+    global TOTAL_BLOCKS
     lessons = (learning_brief or "")[:1200]
     progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
     blocks = []
@@ -689,14 +661,20 @@ Exactly three complete segments. Every narration must contain 58–60 spoken wor
             except Exception as exc:
                 last_error = exc
                 print(f"[Documentary] Batch {block_num}/{TOTAL_BLOCKS} attempt {attempt}/3 failed: {type(exc).__name__}: {exc}")
-                if "All configured free text providers failed" in str(exc):
-                    print("[Provider Recovery] No free text provider is available; keeping the validated checkpoint and stopping immediately.")
+                if any(marker in str(exc) for marker in ("All configured free text providers failed", "Gemini, Groq and Hugging Face text generation failed")):
+                    print("[Provider Recovery] No free text provider is available; keeping the validated checkpoint.")
                     break
                 if attempt < 3:
                     pass  # Immediate failover; no retry sleep.
         if last_error is not None:
-            if "All configured free text providers failed" in str(last_error):
-                raise RuntimeError(f"NON_RETRYABLE_PROVIDER_FAILURE: documentary batch {block_num} paused because all configured free text providers are unavailable. Earlier validated batches remain checkpointed.") from last_error
+            if any(marker in str(last_error) for marker in ("All configured free text providers failed", "Gemini, Groq and Hugging Face text generation failed")):
+                if len(blocks) >= calculate_batch_count(5):
+                    TOTAL_BLOCKS = len(blocks)
+                    partial = {"topic": topic, "target_duration_minutes": documentary_info["target_duration_minutes"], "blocks": blocks, "validated_blocks": len(blocks), "partial": True}
+                    _atomic_json_write(progress_path, partial)
+                    print(f"[Partial Recovery] Provider quota failed at batch {block_num}; preserving {len(blocks)} complete batches for a coherent minimum-length film.")
+                    return partial
+                raise RuntimeError(f"NON_RETRYABLE_PROVIDER_FAILURE: documentary batch {block_num} paused before the five-minute minimum; {len(blocks)} validated batches remain checkpointed.") from last_error
             raise RuntimeError(f"Documentary narration batch {block_num} failed after three attempts: {last_error}") from last_error
     result = _validate_documentary_script({"blocks": blocks})
     if os.path.exists(progress_path):
@@ -771,7 +749,7 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
             print(f"[Checkpoint] Saved script invalid; regenerating: {exc}")
             script_data = generate_documentary_script(topic, documentary_info, prev_hook, learning_brief)
     else:
-        script_data = generate_documentary_script(topic, documentary_info, prev_hook, learning_brief)
+        script_data = _validate_documentary_script(generate_documentary_script(topic, documentary_info, prev_hook, learning_brief))
     _atomic_json_write(script_cache, script_data)
 
     global TOTAL_BLOCKS
@@ -784,10 +762,8 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
             _atomic_json_write(f"{voice_path}.meta.json", {"signature": voice_cache_signature(narration_text, emotion)})
 
     min_blocks = calculate_batch_count(5)
-    max_blocks = calculate_batch_count(660)
 
-    # Preflight TTS duration, extending or trimming internal batches from measured speech speed.
-    # This prevents an unexpectedly fast/slow voice from violating the hard 5-minute/11-hour limits.
+    # Preflight TTS duration and extend only when needed to reach the five-minute minimum.
     while True:
         completed_segments = set()
         voice_tasks = []
@@ -834,11 +810,9 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
                     pre_render_audio_seconds += get_audio_duration(voice_path)
 
         if pre_render_audio_seconds < MIN_DOCUMENTARY_SECONDS:
-            if TOTAL_BLOCKS >= max_blocks:
-                raise RuntimeError("[Duration Preflight] Cannot reach the 5-minute minimum without exceeding the 11-hour batch ceiling.")
             average_segment_seconds = pre_render_audio_seconds / max(1, measured_segment_count)
             needed_segments = math.ceil((MIN_DOCUMENTARY_SECONDS * 1.03) / max(1.0, average_segment_seconds))
-            expanded_blocks = min(max_blocks, max(TOTAL_BLOCKS + 1, math.ceil(needed_segments / 3)))
+            expanded_blocks = max(TOTAL_BLOCKS + 1, math.ceil(needed_segments / 3))
             if expanded_blocks <= TOTAL_BLOCKS:
                 raise RuntimeError("[Duration Preflight] Unable to expand narration batches safely.")
             print(f"[Duration Auto-Expansion] Actual narration is {pre_render_audio_seconds / 60:.1f} minutes; expanding {TOTAL_BLOCKS} to {expanded_blocks} batches.")
@@ -847,31 +821,12 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
                 "target_duration_minutes": documentary_info["target_duration_minutes"],
                 "batch_count": TOTAL_BLOCKS,
             })
+            previous_block_count = len(script_data["blocks"])
             script_data = generate_documentary_script(topic, documentary_info, prev_hook, learning_brief)
+            if script_data.get("partial") and len(script_data["blocks"]) <= previous_block_count:
+                raise RuntimeError("[Duration Preflight] Provider fallback could not add enough narration to reach the five-minute minimum; refusing an undersized upload.")
+            script_data = _validate_documentary_script(script_data)
             _atomic_json_write(script_cache, script_data)
-            continue
-
-        if pre_render_audio_seconds > MAX_DOCUMENTARY_SECONDS:
-            average_segment_seconds = pre_render_audio_seconds / max(1, measured_segment_count)
-            safe_segments = math.floor((MAX_DOCUMENTARY_SECONDS * 0.99) / max(1.0, average_segment_seconds))
-            reduced_blocks = max(min_blocks, min(TOTAL_BLOCKS - 1, math.floor(safe_segments / 3)))
-            if reduced_blocks >= TOTAL_BLOCKS or reduced_blocks < min_blocks:
-                raise RuntimeError("[Duration Preflight] Cannot reduce narration below the 11-hour ceiling while preserving the 5-minute minimum.")
-            print(f"[Duration Auto-Trim] Actual narration is {pre_render_audio_seconds / 3600:.2f} hours; reducing {TOTAL_BLOCKS} to {reduced_blocks} batches.")
-            TOTAL_BLOCKS = reduced_blocks
-            _atomic_json_write(os.path.join(WORK_DIR, "duration_plan.json"), {
-                "target_duration_minutes": documentary_info["target_duration_minutes"],
-                "batch_count": TOTAL_BLOCKS,
-            })
-            script_data["blocks"] = script_data["blocks"][:TOTAL_BLOCKS]
-            _atomic_json_write(script_cache, script_data)
-            progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
-            _atomic_json_write(progress_path, {
-                "topic": topic,
-                "target_duration_minutes": documentary_info["target_duration_minutes"],
-                "blocks": script_data["blocks"],
-                "validated_blocks": len(script_data["blocks"]),
-            })
             continue
 
         validate_audio_duration(pre_render_audio_seconds)
@@ -940,7 +895,55 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
                 except Exception as exc:
                     diagnostics.append(f"{visual_name}:{type(exc).__name__}:{str(exc)[:220]}")
             if not ready_visual:
-                raise RuntimeError(f"VISUAL_RENDERERS_FAILED: Documentary segment {segment_index}; {'; '.join(diagnostics)}")
+                replacement_prompt = f"""
+Replace one failed documentary narration segment with a new, fact-grounded segment that continues the same story.
+Return one JSON object only with fields narration, emotion, visual_type, visual_query, route_points.
+The narration must contain 58–60 spoken words, preserve historical accuracy, avoid repeating the failed line, and connect naturally to the surrounding story.
+Allowed visual_type values: BROLL, AI_MOTION, VFX_SCENE, MAP. Use MAP only with two or more verified route coordinates; otherwise use VFX_SCENE.
+Topic: {topic}
+Documentary: {documentary_info["documentary_title"]}
+Previous narration context: {last_narration[-700:]}
+Failed narration to replace: {narration}
+Renderer failure diagnostics: {"; ".join(diagnostics)[:1200]}
+"""
+                replacement = call_gemini_json_with_retry(replacement_prompt)
+                if isinstance(replacement, dict) and isinstance(replacement.get("segment"), dict):
+                    replacement = replacement["segment"]
+                if not isinstance(replacement, dict):
+                    raise RuntimeError("Replacement narration response was not a JSON object.")
+                replacement_text = " ".join(str(replacement.get("narration") or "").split())
+                if not 58 <= len(replacement_text.split()) <= 60:
+                    raise RuntimeError("Replacement narration did not meet the 58–60 word validation.")
+                validate_narration_length(replacement_text, f"replacement documentary segment {segment_index}")
+                segment["narration"] = replacement_text
+                segment["emotion"] = replacement.get("emotion") if replacement.get("emotion") in {"suspense", "dramatic", "solemn"} else "solemn"
+                segment["visual_type"] = replacement.get("visual_type") if replacement.get("visual_type") in {"MAP", "BROLL", "AI_MOTION", "VFX_SCENE"} else "VFX_SCENE"
+                segment["visual_query"] = str(replacement.get("visual_query") or f"Historically accurate illustrated scene about {topic}")[:700]
+                segment["route_points"] = replacement.get("route_points") if isinstance(replacement.get("route_points"), list) else []
+                if segment["visual_type"] != "MAP":
+                    segment["route_points"] = []
+                narration = replacement_text
+                last_narration = narration
+                _atomic_json_write(script_cache, script_data)
+                await synthesize_emotional_voice(narration, segment["emotion"], voice_mp3)
+                duration = max(3.0, get_audio_duration(resolve_audio_path(voice_mp3)) + 0.35)
+                replacement_query = " ".join((str(topic), str(documentary_info["documentary_title"]), segment["visual_query"]))
+                replacement_renderers = (
+                    ("replacement illustrated 2D scene", lambda: render_illustrated_2d_animation(replacement_query, duration, raw_video)),
+                    ("replacement historical still with camera movement", lambda: generate_25d_parallax_vfx(replacement_query, duration, raw_video)),
+                )
+                for replacement_name, replacement_renderer in replacement_renderers:
+                    try:
+                        candidate = replacement_renderer()
+                        if candidate and is_valid_video(candidate) and claim_unique_rendered_visual(candidate, f"documentary-segment-{segment_index}:{replacement_name}", check_global_duplicates=False):
+                            ready_visual = candidate
+                            print(f"[Visual Recovery] Failed line replaced with new narration and {replacement_name}.")
+                            break
+                    except Exception as replacement_error:
+                        diagnostics.append(f"{replacement_name}:{type(replacement_error).__name__}:{str(replacement_error)[:180]}")
+                if not ready_visual:
+                    diagnostic_text = "; ".join(diagnostics)
+                    raise RuntimeError(f"VISUAL_RENDERERS_FAILED_AFTER_REPLACEMENT: segment {segment_index}; {diagnostic_text}")
 
             sfx = resolve_audio_path("assets/sfx_map.mp3" if visual_type == "MAP" else "assets/sfx_whoosh.mp3", allow_missing=True)
             if os.path.exists(sfx) and os.path.getsize(sfx) > 1000:
@@ -1016,7 +1019,7 @@ def _validate_blueprint(blueprint):
         raise ValueError("Documentary title and narrative focus cannot be empty.")
     try:
         target_minutes = int(info["target_duration_minutes"])
-    except (TypeError, ValueError) as exc:        raise ValueError("AI-selected target_duration_minutes must be a numeric minute value from 5 to 660.") from exc
+    except (TypeError, ValueError) as exc:        raise ValueError("AI-selected target_duration_minutes must be a numeric minute value of at least 5.") from exc
     target_minutes = normalize_target_minutes(target_minutes)
     info["target_duration_minutes"] = target_minutes
     if not isinstance(blueprint["tags"], list):
@@ -1067,7 +1070,7 @@ async def main():
             saved_plan = json.loads(open(duration_plan_path, "r", encoding="utf-8").read())
             if saved_plan.get("target_duration_minutes") == blueprint["documentary"]["target_duration_minutes"]:
                 saved_count = int(saved_plan.get("batch_count", 0))
-                if calculate_batch_count(5) <= saved_count <= calculate_batch_count(660):
+                if saved_count >= calculate_batch_count(5):
                     TOTAL_BLOCKS = saved_count
                     print(f"[Duration Plan] Resuming measured runtime plan with {TOTAL_BLOCKS} internal batches.")
         except (OSError, ValueError, TypeError):
@@ -1109,7 +1112,7 @@ async def main():
     validate_final_documentary(final_movie)
     checkpoint["state"] = "assembled"
     _save_pipeline_checkpoint(checkpoint)
-    print("[Checkpoint] One continuous final MP4 passed the 90-minute to 11-hour audio/video quality gate.")
+    print("[Checkpoint] One continuous final MP4 passed the five-minute minimum audio/video quality gate.")
     video_id = upload_and_schedule_movie(
         video_path=final_movie,
         title=blueprint["youtube_title"],

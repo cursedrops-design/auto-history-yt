@@ -1,20 +1,19 @@
-"""Automatic 5-minute to 11-hour runtime planning and fail-closed audio checks."""
+"""Automatic documentary runtime planning with a five-minute minimum and no configured maximum."""
 import math
 
 MIN_DOCUMENTARY_SECONDS = 5 * 60
-MAX_DOCUMENTARY_SECONDS = 11 * 60 * 60
 WORDS_PER_MINUTE_PLANNING_RATE = 145
 WORDS_PER_SEGMENT = 59
 SEGMENTS_PER_BATCH = 3
 
 
 def normalize_target_minutes(value):
-    """Validate/clamp an AI-selected runtime to the allowed documentary window."""
+    """Validate an AI-selected runtime; enforce only the five-minute minimum."""
     try:
         minutes = int(round(float(value)))
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("AI target runtime must be a numeric minute value.") from exc
-    return max(5, min(660, minutes))
+    return max(5, minutes)
 
 
 def calculate_batch_count(target_duration_minutes):
@@ -26,7 +25,7 @@ def calculate_batch_count(target_duration_minutes):
 
 
 def validate_audio_duration(actual_seconds):
-    """Fail before visual rendering/upload if actual TTS duration is outside policy."""
+    """Fail before upload only when actual TTS duration is below the five-minute minimum."""
     try:
         duration = float(actual_seconds)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -37,10 +36,5 @@ def validate_audio_duration(actual_seconds):
         raise RuntimeError(
             f"[Duration Preflight] Only {duration / 60:.1f} minutes of actual narration audio; "
             "minimum is 5 minutes. Refusing to render/upload an undersized documentary."
-        )
-    if duration > MAX_DOCUMENTARY_SECONDS:
-        raise RuntimeError(
-            f"[Duration Preflight] Actual narration audio is {duration / 3600:.2f} hours; "
-            "maximum is 11 hours. Refusing to render/upload an oversized documentary."
         )
     return duration
