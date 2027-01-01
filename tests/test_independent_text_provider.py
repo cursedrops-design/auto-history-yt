@@ -41,9 +41,10 @@ class IndependentTextProviderTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/daily_movie.yml").read_text(encoding="utf-8")
         self.assertIn("NON_RETRYABLE_PROVIDER_FAILURE", workflow)
 
-    def test_provider_chain_attempts_pollinations_after_groq(self):
+    def test_provider_chain_uses_groq_then_pollinations_without_horde(self):
         source = FUNCTIONS["call_free_text_json"]
         self.assertLess(source.index("call_groq_json"), source.index("call_pollinations_json"))
+        self.assertNotIn("horde", source.lower())
         self.assertIn("All configured free text providers failed", source)
 
     def test_gemini_fallback_uses_provider_chain(self):

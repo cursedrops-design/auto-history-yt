@@ -342,7 +342,7 @@ def call_pollinations_json(prompt):
 
 
 def call_free_text_json(prompt):
-    """Try all configured free text providers, including the bounded AI Horde queue."""
+    """Try the configured free text providers."""
     prompt = _compact_provider_prompt(prompt)
     errors = []
     try:
@@ -354,17 +354,9 @@ def call_free_text_json(prompt):
         return call_pollinations_json(prompt)
     except Exception as exc:
         errors.append(f"Pollinations: {exc}")
-        print(f"[AI Fallback] Pollinations unavailable; switching to AI Horde: {exc}")
-    try:
-        from ai_horde_text import generate_horde_text
-        raw = generate_horde_text(prompt, timeout_seconds=3)
-        parsed = parse_json_response(raw)
-        if not isinstance(parsed, dict):
-            raise ValueError("AI Horde JSON response must be an object.")
-        return parsed
-    except Exception as exc:
-        errors.append(f"AI Horde: {exc}")
+        print(f"[AI Fallback] Pollinations unavailable: {exc}")
     raise RuntimeError("All configured free text providers failed. " + " | ".join(errors))
+
 def call_gemini_json_with_retry(prompt, max_retries=1):
     """Call Gemini REST directly with a 1s connect / 2s read timeout."""
     global _GEMINI_DAILY_QUOTA_EXHAUSTED
