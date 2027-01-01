@@ -406,10 +406,6 @@ def _validate_documentary_script(data):
         raise ValueError("Documentary script response must contain a blocks array.")
     is_partial = bool(data.get("partial"))
     closing = "The surviving evidence does not answer every question. It does, however, show how these events shaped the world that followed. This is where the documented story ends, with the evidence we have and the questions history still leaves open."
-    if is_partial and data.get("ending_appended") and data["blocks"]:
-        final_narration = str(data["blocks"][-1]["segments"][-1].get("narration") or "")
-        if final_narration.endswith(closing):
-            data["blocks"][-1]["segments"][-1]["narration"] = final_narration[:-len(closing)].rstrip()
     if is_partial:
         minimum_blocks = calculate_batch_count(5)
         if len(data["blocks"]) < minimum_blocks:
@@ -444,9 +440,14 @@ def _validate_documentary_script(data):
     if total_segments != expected_segments:
         raise ValueError(f"Expected {expected_segments} narration segments, received {total_segments}.")
     if is_partial and not data.get("ending_appended"):
-        data["blocks"][-1]["segments"][-1]["narration"] = str(data["blocks"][-1]["segments"][-1]["narration"]).rstrip() + " " + closing
+        final_segment = data["blocks"][-1]["segments"][-1]
+        closing_words = closing.split()
+        prefix_words = str(final_segment["narration"]).split()
+        keep_words = max(1, 59 - len(closing_words))
+        final_segment["narration"] = " ".join(prefix_words[:keep_words] + closing_words)
+        validate_narration_length(final_segment["narration"], "partial documentary closing segment")
         data["ending_appended"] = True
-        print("[Recovery] Added a neutral, fact-safe closing narration to the partial documentary.")
+        print("[Recovery] Added a neutral, fact-safe closing within the 58–60 word segment limit.")
     return data
 
 
