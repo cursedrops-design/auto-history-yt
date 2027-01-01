@@ -266,19 +266,54 @@ def call_groq_json(prompt):
 
 
 
+def call_huggingface_json(prompt):
+    """Try Hugging Face inference router as a bounded fallback."""
+    prompt = _compact_provider_prompt(prompt)
+    api_key = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACEHUB_API_TOKEN")
+    if not api_key:
+        raise RuntimeError("HF_TOKEN is not configured; cannot use Hugging Face fallback.")
+    import requests
+    models = [x.strip() for x in os.environ.get("HF_FALLBACK_MODELS", "Qwen/Qwen2.5-7B-Instruct;meta-llama/Llama-3.1-8B-Instruct").replace(",", ";").split(";") if x.strip()]
+    errors = []
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    for model in models:
+        try:
+            response = requests.post("https://router.huggingface.co/v1/chat/completions", headers=headers, json={"model": model, "messages": [{"role": "system", "content": "Return one complete valid JSON object only."}, {"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 2048}, timeout=(1, 2))
+            if response.status_code == 429 or response.status_code in (500, 502, 503, 504):
+                errors.append(f"{model}: HTTP {response.status_code}")
+                continue
+            if not response.ok:
+                errors.append(f"{model}: HTTP {response.status_code}")
+                continue
+            payload = response.json()
+            choices = payload.get("choices") or []
+            content = (choices[0].get("message") or {}).get("content") if choices else None
+            parsed = parse_json_response(content)
+            if not isinstance(parsed, dict):
+                raise ValueError("Hugging Face JSON response must be an object.")
+            print(f"[AI Fallback] Hugging Face model {model} returned valid JSON.")
+            return parsed
+        except Exception as exc:
+            errors.append(f"{model}: {type(exc).__name__}: {exc}")
+    raise RuntimeError("Hugging Face inference failed. " + " | ".join(errors[-6:]))
+
 def call_free_text_json(prompt):
     """Use Groq as the only configured fallback after Gemini."""
     prompt = _compact_provider_prompt(prompt)
-    try:
-        return call_groq_json(prompt)
-    except Exception as exc:
-        raise RuntimeError(f"Groq text generation failed: {exc}") from exc
+    errors = []
+    for provider_name, provider in (("Groq", call_groq_json), ("Hugging Face", call_huggingface_json)):
+        try:
+            return provider(prompt)
+        except Exception as exc:
+            errors.append(f"{provider_name}: {exc}")
+            print(f"[AI Fallback] {provider_name} unavailable: {exc}")
+    raise RuntimeError("Groq and Hugging Face text generation failed. " + " | ".join(errors))
 
 def call_gemini_json_with_retry(prompt, max_retries=1):
     """Call Gemini REST directly with a 1s connect / 2s read timeout."""
     global _GEMINI_DAILY_QUOTA_EXHAUSTED
     if not GEMINI_API_KEY or client is None:
-        print("[Gemini] No Gemini API key configured; skipping to Groq fallback.")
+        print("[Gemini] No Gemini API key configured; skipping to Groq and Hugging Face fallbacks.")
         return call_free_text_json(prompt)
     if _GEMINI_DAILY_QUOTA_EXHAUSTED:
         print("[Gemini Circuit Breaker] Daily free-tier quota is exhausted; skipping Gemini.")
@@ -328,12 +363,12 @@ def call_gemini_json_with_retry(prompt, max_retries=1):
         last_error = exc
         print(f"[Gemini] One bounded attempt failed; immediately failing over: {exc}")
 
-    print("[AI Fallback] Switching from Gemini to Groq fallback.")
+    print("[AI Fallback] Switching from Gemini to Groq, then Hugging Face fallback.")
     try:
         return call_free_text_json(prompt)
     except Exception as fallback_error:
         raise RuntimeError(
-            "Gemini and Groq text generation failed. "
+            "Gemini, Groq and Hugging Face text generation failed. "
             f"Gemini error: {last_error}; fallback error: {fallback_error}"
         ) from fallback_error
 
