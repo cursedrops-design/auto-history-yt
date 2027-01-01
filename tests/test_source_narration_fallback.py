@@ -13,12 +13,12 @@ class FakeResponse:
         return None
 
 
-def page_text(title, paragraphs=12):
+def page_text(title, paragraphs=36):
     body = "".join(
-        f"<p>In {title}, historical records describe evidence, chronology, material culture, "
-        "settlement patterns, political developments, trade networks, and changing interpretations "
-        "of the past across several generations.</p>"
-        for _ in range(paragraphs)
+        f"<p>Paragraph {index} from {title} describes historical evidence, chronology, material culture, "
+        f"settlement patterns, political developments, trade networks, archival records, and changing "
+        "interpretations of the past across several generations.</p>"
+        for index in range(paragraphs)
     )
     return f"<html><body><nav>Ignore navigation</nav><main><h1>{title}</h1>{body}</main><script>ignore()</script></body></html>"
 
@@ -108,6 +108,7 @@ class SourceNarrationFallbackTests(unittest.TestCase):
         session = FakeSession([
             search_html(("Short page", "https://www.nps.gov/example/short.htm")),
             "<html><body><main><p>Only a few words.</p></main></body></html>",
+            search_html(),
         ])
         with self.assertRaisesRegex(RuntimeError, "additional segments are required"):
             build_source_backed_blocks("Unknown topic", {"documentary_title": "Unknown"}, session=session)
