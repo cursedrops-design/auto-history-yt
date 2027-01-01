@@ -924,6 +924,7 @@ Renderer failure diagnostics: {"; ".join(diagnostics)[:1200]}
                     segment["route_points"] = []
                 narration = replacement_text
                 last_narration = narration
+                _atomic_json_write(script_cache, script_data)
                 await synthesize_emotional_voice(narration, segment["emotion"], voice_mp3)
                 duration = max(3.0, get_audio_duration(resolve_audio_path(voice_mp3)) + 0.35)
                 replacement_query = " ".join((str(topic), str(documentary_info["documentary_title"]), segment["visual_query"]))
