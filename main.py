@@ -30,6 +30,7 @@ from script_quality import normalize_narration_length, validate_narration_length
 from recovery_policy import documentary_retry_delay, is_transient_visual_failure
 from ai_retry_policy import is_daily_quota_exhausted
 from segment_cache import voice_cache_signature, segment_cache_signature, cache_metadata_matches
+from source_narration_fallback import build_source_backed_blocks
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -674,7 +675,19 @@ Exactly three complete segments. Every narration must contain 58–60 spoken wor
                     _atomic_json_write(progress_path, partial)
                     print(f"[Partial Recovery] Provider quota failed at batch {block_num}; preserving {len(blocks)} complete batches for a coherent minimum-length film.")
                     return partial
-                raise RuntimeError(f"NON_RETRYABLE_PROVIDER_FAILURE: documentary batch {block_num} paused before the five-minute minimum; {len(blocks)} validated batches remain checkpointed.") from last_error
+                try:
+                    print("[Source Recovery] All configured free LLM providers are unavailable; switching to attributed source-backed narration.")
+                    fallback = build_source_backed_blocks(topic, documentary_info, existing_blocks=blocks)
+                    fallback = _validate_documentary_script(fallback)
+                    _atomic_json_write(progress_path, fallback)
+                    print(f"[Source Recovery] Five-minute minimum reached with {len(fallback['blocks'])} validated batches.")
+                    return fallback
+                except Exception as source_error:
+                    print(f"[Source Recovery] Safe source-backed fallback could not complete: {type(source_error).__name__}: {source_error}")
+                    raise RuntimeError(
+                        f"NON_RETRYABLE_PROVIDER_FAILURE: free providers unavailable and source-backed recovery failed; "
+                        f"{len(blocks)} validated batches remain checkpointed. Source error: {source_error}"
+                    ) from source_error
             raise RuntimeError(f"Documentary narration batch {block_num} failed after three attempts: {last_error}") from last_error
     result = _validate_documentary_script({"blocks": blocks})
     if os.path.exists(progress_path):
@@ -1116,7 +1129,13 @@ async def main():
     video_id = upload_and_schedule_movie(
         video_path=final_movie,
         title=blueprint["youtube_title"],
-        description=str(blueprint["youtube_description"]).strip(),
+        description=(
+            str(blueprint["youtube_description"]).strip()
+            + (
+                "\n\n" + str(blueprint["documentary"].get("source_attribution")).strip()
+                if blueprint["documentary"].get("source_attribution") else ""
+            )
+        ),
         tags=blueprint["tags"],
         run_marker=run_marker,
     )
