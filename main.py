@@ -374,7 +374,7 @@ def call_gemini_json_with_retry(prompt, max_retries=1):
 
 def generate_movie_blueprint(used_topics, learning_brief):
     prompt = f"""
-You are an elite documentary director planning one continuous global English history documentary. First assess the topic's genuine historical scope, then choose its natural runtime between 5 minutes and 11 hours. Do not default to a fixed duration.
+You are an elite documentary director planning one continuous global English history documentary. First assess the topic's genuine historical scope, then choose its natural runtime of at least 5 minutes; there is no configured upper duration cap. Do not default to a fixed duration.
 Never repeat or overlap with these already covered topics: {json.dumps(used_topics[-50:])}
 Measured channel performance:
 {learning_brief[:12000]}
@@ -823,28 +823,6 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
             _atomic_json_write(script_cache, script_data)
             continue
 
-            average_segment_seconds = pre_render_audio_seconds / max(1, measured_segment_count)
-            safe_segments = math.floor((MAX_DOCUMENTARY_SECONDS * 0.99) / max(1.0, average_segment_seconds))
-            reduced_blocks = max(min_blocks, min(TOTAL_BLOCKS - 1, math.floor(safe_segments / 3)))
-            if reduced_blocks >= TOTAL_BLOCKS or reduced_blocks < min_blocks:
-                raise RuntimeError("[Duration Preflight] Cannot reduce narration below the 11-hour ceiling while preserving the 5-minute minimum.")
-            print(f"[Duration Auto-Trim] Actual narration is {pre_render_audio_seconds / 3600:.2f} hours; reducing {TOTAL_BLOCKS} to {reduced_blocks} batches.")
-            TOTAL_BLOCKS = reduced_blocks
-            _atomic_json_write(os.path.join(WORK_DIR, "duration_plan.json"), {
-                "target_duration_minutes": documentary_info["target_duration_minutes"],
-                "batch_count": TOTAL_BLOCKS,
-            })
-            script_data["blocks"] = script_data["blocks"][:TOTAL_BLOCKS]
-            _atomic_json_write(script_cache, script_data)
-            progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
-            _atomic_json_write(progress_path, {
-                "topic": topic,
-                "target_duration_minutes": documentary_info["target_duration_minutes"],
-                "blocks": script_data["blocks"],
-                "validated_blocks": len(script_data["blocks"]),
-            })
-            continue
-
         validate_audio_duration(pre_render_audio_seconds)
         print(f"[Duration Preflight] Measured {pre_render_audio_seconds / 60.0:.1f} minutes of real narration audio across {measured_segment_count} segments.")
         break
@@ -987,7 +965,7 @@ def _validate_blueprint(blueprint):
         raise ValueError("Documentary title and narrative focus cannot be empty.")
     try:
         target_minutes = int(info["target_duration_minutes"])
-    except (TypeError, ValueError) as exc:        raise ValueError("AI-selected target_duration_minutes must be a numeric minute value from 5 to 660.") from exc
+    except (TypeError, ValueError) as exc:        raise ValueError("AI-selected target_duration_minutes must be a numeric minute value of at least 5.") from exc
     target_minutes = normalize_target_minutes(target_minutes)
     info["target_duration_minutes"] = target_minutes
     if not isinstance(blueprint["tags"], list):
