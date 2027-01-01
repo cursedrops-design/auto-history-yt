@@ -342,7 +342,7 @@ def call_pollinations_json(prompt):
 
 
 def call_free_text_json(prompt):
-    """Try the configured free text providers without AI Horde."""
+    """Try the configured free text providers."""
     prompt = _compact_provider_prompt(prompt)
     errors = []
     try:
