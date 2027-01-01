@@ -136,8 +136,6 @@ jobs:
           GROQ_MODEL: openai/gpt-oss-120b
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
           POLLINATIONS_TEXT_MODEL: openai/gpt-oss-20b
-          AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
-          AI_HORDE_MAX_WAIT_SECONDS: "3"
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
