@@ -9,6 +9,8 @@ import re
 import time
 import os
 import hashlib
+from html.parser import HTMLParser
+from urllib.parse import urljoin, urlparse, parse_qs, unquote
 from urllib.parse import quote
 
 import requests
@@ -257,362 +259,176 @@ def _ranked_overlap(query_tokens, title, description=""):
     return len(set(query_tokens).intersection(haystack))
 
 
-def _openverse(queries, query_tokens, reject_candidate=None):
-    """Search anonymous Openverse access for explicitly CC0/PDM-licensed images."""
-    for query in queries:
-        try:
-            response = _get_with_backoff(
-                "https://api.openverse.org/v1/images/",
-                params={"q": query, "license": "cc0,pdm", "page_size": 40},
-                headers=HEADERS,
-                timeout=SEARCH_TIMEOUT,
-            )
-            if response is None:
-                print("[Archive Visual] Openverse request exhausted retries; moving to Wikimedia.")
-                continue
-            if response.status_code in (401, 403):
-                print(f"[Archive Visual] Openverse unavailable (HTTP {response.status_code}); moving to public archives.")
-                return None
-            if response.status_code in (429, 500, 502, 503, 504):
-                print(f"[Archive Visual] Openverse remains unavailable (HTTP {response.status_code}) after bounded backoff; moving to Wikimedia.")
-                return None
-            response.raise_for_status()
-            results = response.json().get("results", [])
-            print(f"[Archive Visual] Openverse query '{query[:90]}' returned {len(results)} records.")
-        except (requests.RequestException, ValueError) as exc:
-            print(f"[Archive Visual] Openverse query unavailable: {type(exc).__name__}.")
-            continue
 
-        ranked = []
-        for item in results:
-            license_code = str(item.get("license") or "").lower()
-            license_url = str(item.get("license_url") or "")
-            rights = f"{license_code} {license_url}"
-            if license_code not in {"cc0", "pdm"} and not _public_domain(rights):
+PUBLIC_HTML_SEARCH = "https://html.duckduckgo.com/html/"
+PUBLIC_HTML_HOSTS = ("loc.gov", "archive.org", "commons.wikimedia.org")
+
+
+class _PageParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.meta = {}
+        self.links = []
+        self.text = []
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag in ("script", "style", "nav", "header", "footer"):
+            self._skip += 1
+        if tag == "meta":
+            key = (attrs.get("property") or attrs.get("name") or "").lower()
+            value = attrs.get("content") or ""
+            if key and value:
+                self.meta[key] = value
+        if tag == "a" and attrs.get("href"):
+            self.links.append(attrs["href"])
+        if tag in ("img", "source"):
+            src = attrs.get("src") or attrs.get("data-src") or ""
+            if src:
+                self.links.append(src)
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "nav", "header", "footer") and self._skip:
+            self._skip -= 1
+
+    def handle_data(self, data):
+        if not self._skip and data.strip():
+            self.text.append(data.strip())
+
+
+def _allowed_public_page(url):
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        return parsed.scheme == "https" and any(
+            host == allowed or host.endswith("." + allowed)
+            for allowed in PUBLIC_HTML_HOSTS
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def _unwrap_search_url(url):
+    try:
+        parsed = urlparse(url)
+        if parsed.hostname and parsed.hostname.endswith("duckduckgo.com"):
+            target = parse_qs(parsed.query).get("uddg", [""])[0]
+            return unquote(target) if target else ""
+        return url
+    except (TypeError, ValueError):
+        return ""
+
+
+def _html_search_pages(query):
+    """Find public archive item pages through ordinary HTML search, never a source API."""
+    response = _get_with_backoff(
+        PUBLIC_HTML_SEARCH,
+        params={"q": f"{query} (site:loc.gov OR site:archive.org/details OR site:commons.wikimedia.org/wiki/File)"},
+        headers=HEADERS,
+        timeout=SEARCH_TIMEOUT,
+    )
+    if response is None or getattr(response, "status_code", 500) >= 400:
+        return []
+    parser = _PageParser()
+    try:
+        parser.feed(str(getattr(response, "text", "") or ""))
+    except (TypeError, ValueError):
+        return []
+    pages = []
+    for href in parser.links:
+        candidate = _unwrap_search_url(urljoin(PUBLIC_HTML_SEARCH, href))
+        if _allowed_public_page(candidate) and candidate not in pages:
+            pages.append(candidate)
+    return pages[:8]
+
+
+def _page_image_candidates(page_url):
+    """Read a public HTML archive page and return only explicitly PD/CC0 images."""
+    response = _get_with_backoff(page_url, headers=HEADERS, timeout=SEARCH_TIMEOUT)
+    if response is None or getattr(response, "status_code", 500) >= 400:
+        return None
+    parser = _PageParser()
+    try:
+        parser.feed(str(getattr(response, "text", "") or ""))
+    except (TypeError, ValueError):
+        return None
+    page_text = " ".join(parser.text)
+    meta_text = " ".join(parser.meta.values())
+    rights_text = (page_text + " " + meta_text).lower()
+    if not _public_domain(rights_text):
+        return None
+    candidates = []
+    for key in ("og:image", "twitter:image"):
+        value = parser.meta.get(key)
+        if value:
+            candidates.append(urljoin(page_url, value))
+    for href in parser.links:
+        value = urljoin(page_url, href)
+        if re.search(r"\.(?:jpe?g|png|webp)(?:[?#].*)?$", value, re.I):
+            candidates.append(value)
+    unique = []
+    for value in candidates:
+        if value.startswith("https://") and value not in unique:
+            unique.append(value)
+    return {
+        "title": parser.meta.get("og:title") or parser.meta.get("title") or page_url,
+        "rights": rights_text[:1200],
+        "images": unique[:6],
+        "source_url": page_url,
+    }
+
+
+def _public_html_archive(queries, query_tokens, reject_candidate=None):
+    seen_pages = set()
+    for query in queries:
+        for page_url in _html_search_pages(query):
+            if page_url in seen_pages:
                 continue
-            title = str(item.get("title") or "")
-            description = str(item.get("description") or "")
-            overlap = _ranked_overlap(query_tokens, title, description)
-            if query_tokens and overlap < 1:
+            seen_pages.add(page_url)
+            record = _page_image_candidates(page_url)
+            if not record:
                 continue
-            # Original source URLs often block anonymous CI downloads. Try the
-            # Openverse CDN thumbnail first, then the original as a second chance.
-            image_urls = []
-            for candidate in (item.get("thumbnail"), item.get("url"), item.get("thumbnail_url")):
-                if isinstance(candidate, str) and candidate.startswith("https://") and candidate not in image_urls:
-                    image_urls.append(candidate)
-            if image_urls:
-                ranked.append((overlap, title, image_urls, rights, item))
-        ranked.sort(key=lambda row: row[0], reverse=True)
-        for overlap, title, image_urls, rights, item in ranked[:20]:
-            content = None
-            for image_url in image_urls:
+            overlap = _ranked_overlap(query_tokens, record["title"], record["rights"])
+            if query_tokens and overlap == 0:
+                continue
+            for image_url in record["images"]:
                 content = _download_image(image_url)
-                if content:
-                    break
-            if content and reject_candidate and reject_candidate(content):
-                print(f"[Visual Quality Gate] Openverse candidate is already used; trying next result: {title[:100]}")
-                continue
-            if content:
-                print(f"[Archive Visual] Verified Openverse {item.get('license')} image ({overlap} subject matches): {title[:120]}")
+                if not content:
+                    continue
+                if reject_candidate and reject_candidate(content):
+                    print(f"[Visual Quality Gate] Public HTML archive candidate already used: {record['title'][:100]}")
+                    continue
+                host = urlparse(page_url).hostname or "public archive"
+                print(f"[Archive Visual] Verified public-domain HTML image from {host}; no source API/key used.")
                 return {
-                    "source": "Openverse",
-                    "title": title or query,
+                    "source": host,
+                    "title": record["title"],
                     "content": content,
-                    "rights": rights,
-                    "source_url": item.get("foreign_landing_url") or item.get("detail_url"),
+                    "rights": record["rights"],
+                    "source_url": record["source_url"],
                 }
     return None
 
 
-def _wikimedia(queries, query_tokens, reject_candidate=None):
-    """Search Wikimedia Commons after Openverse; accept only PD/CC0/PDM files."""
-    endpoint = "https://commons.wikimedia.org/w/api.php"
-    for query in queries:
-        if time.monotonic() < _WIKIMEDIA_COOLDOWN_UNTIL:
-            print("[Archive Visual] Wikimedia cooldown active; handing off immediately to Internet Archive.")
-            return None
-        try:
-            response = _get_with_backoff(
-                endpoint,
-                params={
-                    "action": "query", "format": "json", "generator": "search",
-                    "gsrnamespace": 6, "gsrlimit": 40,
-                    "gsrsearch": f"{query} filetype:bitmap",
-                    "prop": "imageinfo", "iiprop": "url|mime|extmetadata", "iiurlwidth": 1920,
-                },
-                headers=HEADERS, timeout=SEARCH_TIMEOUT,
-            )
-            if response is None:
-                continue
-            response.raise_for_status()
-            payload = _safe_json_dict(response, "Wikimedia")
-            query_data = payload.get("query") if isinstance(payload, dict) else None
-            page_data = query_data.get("pages") if isinstance(query_data, dict) else None
-            if isinstance(page_data, dict):
-                pages = list(page_data.values())
-            elif isinstance(page_data, list):
-                pages = page_data
-            else:
-                print("[Archive Visual] Wikimedia response has no valid pages collection.")
-                continue
-            ranked = []
-            for page in pages:
-                if not isinstance(page, dict):
-                    continue
-                image_rows = page.get("imageinfo")
-                if not isinstance(image_rows, list) or not image_rows or not isinstance(image_rows[0], dict):
-                    continue
-                info = image_rows[0]
-                meta = info.get("extmetadata") or {}
-                license_name = str((meta.get("LicenseShortName") or {}).get("value") or "")
-                usage = str((meta.get("UsageTerms") or {}).get("value") or "")
-                rights = f"{license_name} {usage}"
-                license_key = license_name.lower()
-                if not _public_domain(rights) and not license_key.startswith("cc0"):
-                    continue
-                mime = str(info.get("mime") or "").lower()
-                if mime not in {"image/jpeg", "image/png", "image/webp"}:
-                    continue
-                title = str(page.get("title") or "")
-                description = str((meta.get("ImageDescription") or {}).get("value") or "")
-                overlap = _ranked_overlap(query_tokens, title, description)
-                if query_tokens and overlap == 0:
-                    continue
-                urls = []
-                for candidate in (info.get("thumburl"), info.get("url")):
-                    if isinstance(candidate, str) and candidate.startswith("https://") and candidate not in urls:
-                        urls.append(candidate)
-                if urls:
-                    ranked.append((overlap, title, urls, rights))
-            ranked.sort(key=lambda item: item[0], reverse=True)
-            print(f"[Archive Visual] Wikimedia query '{query[:80]}' returned {len(ranked)} rights-verified records.")
-            for overlap, title, urls, rights in ranked[:20]:
-                content = None
-                used_url = None
-                for url in urls:
-                    content = _download_image(url)
-                    if content:
-                        used_url = url
-                        break
-                    # A download-level 429 opens the shared cooldown. Do not
-                    # issue more requests to the same host for the remaining
-                    # candidates; immediately hand off to the next provider.
-                    if time.monotonic() < _WIKIMEDIA_COOLDOWN_UNTIL:
-                        print("[Archive Visual] Wikimedia download rate-limited; handing off to Internet Archive.")
-                        return None
-                if content and reject_candidate and reject_candidate(content):
-                    print(f"[Visual Quality Gate] Wikimedia candidate is already used; trying next result: {title[:100]}")
-                    continue
-                if content:
-                    return {
-                        "source": "Wikimedia Commons",
-                        "title": title or query,
-                        "content": content,
-                        "rights": rights,
-                        "source_url": used_url,
-                    }
-        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
-            print(f"[Archive Visual] Wikimedia query unavailable: {type(exc).__name__}.")
-    return None
-
-
-def _library_of_congress(queries, query_tokens, reject_candidate=None):
-    for query in queries:
-        try:
-            response = _get_with_backoff(
-                "https://www.loc.gov/search/",
-                params={"fo": "json", "q": query, "c": 40, "at": "results"},
-                headers=HEADERS,
-                timeout=SEARCH_TIMEOUT,
-            )
-            if response is None:
-                print("[Archive Visual] Library of Congress request exhausted retries.")
-                continue
-            response.raise_for_status()
-            payload = _safe_json_dict(response, "Library of Congress")
-            results = payload.get("results", []) if isinstance(payload, dict) else []
-            if not isinstance(results, list):
-                print("[Archive Visual] Library of Congress results field is not a list.")
-                continue
-            print(f"[Archive Visual] Library of Congress query '{query[:90]}' returned {len(results)} records.")
-        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
-            print(f"[Archive Visual] Library of Congress query unavailable: {type(exc).__name__}.")
-            continue
-
-        ranked = []
-        for item in results:
-            if not isinstance(item, dict):
-                continue
-            title = str(item.get("title") or "")
-            description = item.get("description") or []
-            if isinstance(description, str):
-                description = [description]
-            description = " ".join(str(x) for x in description if x)
-            rights = item.get("rights") or item.get("rights_information") or ""
-            if isinstance(rights, list):
-                rights = " ".join(map(str, rights))
-            if not _public_domain(rights):
-                continue
-            overlap = _ranked_overlap(query_tokens, title, description)
-            if query_tokens and overlap == 0:
-                continue
-            image_urls = item.get("image_url") or []
-            if isinstance(image_urls, str):
-                image_urls = [image_urls]
-            for image_url in image_urls[:2]:
-                ranked.append((overlap, title, image_url, str(rights)))
-        ranked.sort(key=lambda row: row[0], reverse=True)
-        for overlap, title, url, rights in ranked[:8]:
-            content = _download_image(url)
-            if content and reject_candidate and reject_candidate(content):
-                print(f"[Visual Quality Gate] Library of Congress candidate is already used; trying next result: {title[:100]}")
-                continue
-            if content:
-                print(f"[Archive Visual] Verified Library of Congress public-domain still ({overlap} subject matches): {title[:120]}")
-                return {"source": "Library of Congress", "title": title, "content": content, "rights": rights}
-    return None
-
-
-def _internet_archive(queries, query_tokens, reject_candidate=None):
-    for query in queries:
-        # Internet Archive's mediatype taxonomy does not use "image" as a
-        # reliable top-level type. Search descriptive metadata broadly, then
-        # strictly filter downloadable image files and explicit rights below.
-        escaped = query.replace('"', " ").strip()
-        ia_query = f'(title:("{escaped}") OR description:("{escaped}"))'
-        try:
-            response = _get_with_backoff(
-                "https://archive.org/advancedsearch.php",
-                params={
-                    "q": ia_query,
-                    "fl[]": ["identifier", "title", "description"],
-                    "rows": 100,
-                    "page": 1,
-                    "output": "json",
-                },
-                headers=HEADERS,
-                timeout=SEARCH_TIMEOUT,
-            )
-            if response is None:
-                print("[Archive Visual] Internet Archive search exhausted retries.")
-                continue
-            response.raise_for_status()
-            payload = _safe_json_dict(response, "Internet Archive search")
-            response_data = payload.get("response") if isinstance(payload, dict) else None
-            docs = response_data.get("docs", []) if isinstance(response_data, dict) else []
-            if not isinstance(docs, list):
-                print("[Archive Visual] Internet Archive docs field is not a list.")
-                continue
-            print(f"[Archive Visual] Internet Archive query '{query[:90]}' returned {len(docs)} records.")
-        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
-            print(f"[Archive Visual] Internet Archive search unavailable: {type(exc).__name__}.")
-            continue
-
-        ranked = []
-        for doc in docs:
-            if not isinstance(doc, dict):
-                continue
-            identifier = str(doc.get("identifier") or "")
-            title = str(doc.get("title") or "")
-            description = doc.get("description") or ""
-            if isinstance(description, list):
-                description = " ".join(map(str, description))
-            overlap = _ranked_overlap(query_tokens, title, description)
-            if identifier and (not query_tokens or overlap > 0):
-                ranked.append((overlap, identifier, title))
-        ranked.sort(key=lambda row: row[0], reverse=True)
-
-        for overlap, identifier, title in ranked[:12]:
-            try:
-                meta_response = _get_with_backoff(
-                    f"https://archive.org/metadata/{quote(identifier, safe='')}",
-                    headers=HEADERS,
-                    timeout=SEARCH_TIMEOUT,
-                )
-                if meta_response is None:
-                    continue
-                meta_response.raise_for_status()
-                item_data = _safe_json_dict(meta_response, "Internet Archive metadata")
-                if not isinstance(item_data, dict):
-                    continue
-                metadata = item_data.get("metadata", {})
-                if not isinstance(metadata, dict):
-                    metadata = {}
-                license_text = " ".join(
-                    str(metadata.get(k) or "")
-                    for k in ("licenseurl", "rights", "license")
-                )
-                if not _public_domain(license_text):
-                    continue
-                candidates = []
-                file_rows = item_data.get("files", [])
-                if not isinstance(file_rows, list):
-                    continue
-                for file_info in file_rows:
-                    if not isinstance(file_info, dict):
-                        continue
-                    name = str(file_info.get("name") or "")
-                    fmt = str(file_info.get("format") or "").lower()
-                    if (
-                        name.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
-                        and not any(x in name.lower() for x in ("thumb", "thumbnail", "__ia"))
-                        and (not fmt or any(x in fmt for x in ("jpeg", "png", "image")))
-                    ):
-                        try:
-                            size = int(file_info.get("size") or 0)
-                        except (TypeError, ValueError):
-                            size = 0
-                        if size == 0 or 10000 <= size <= MAX_DOWNLOAD_BYTES:
-                            candidates.append(name)
-                for filename in candidates[:3]:
-                    url = (
-                        "https://archive.org/download/"
-                        + quote(identifier, safe="")
-                        + "/"
-                        + quote(filename, safe="/")
-                    )
-                    content = _download_image(url)
-                    if content and reject_candidate and reject_candidate(content):
-                        print(f"[Visual Quality Gate] Internet Archive candidate is already used; trying next result: {title[:100]}")
-                        continue
-                    if content:
-                        print(f"[Archive Visual] Verified Internet Archive public-domain still ({overlap} subject matches): {title[:120]}")
-                        return {
-                            "source": "Internet Archive",
-                            "title": title or identifier,
-                            "content": content,
-                            "rights": license_text,
-                        }
-            except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
-                print(f"[Archive Visual] Internet Archive item skipped: {type(exc).__name__}.")
-    return None
-
-
 def fetch_free_historical_image(query, query_tokens=None, reject_candidate=None):
-    """Return a verified, subject-relevant free image, or None."""
+    """Return a verified PD/CC0 image found on ordinary public HTML pages, or None."""
     supplied_tokens = set(query_tokens or ())
-    # The visual renderer may pass the first words of a long scene prompt;
-    # normalize those too so words such as "ancient", "computer" and "secrets"
-    # cannot pollute archive searches or dilute subject relevance.
     tokens = _tokens(" ".join(str(token) for token in supplied_tokens)) if supplied_tokens else _tokens(query)
     queries = _query_variants(query, tokens)
     if not queries:
-        print("[Archive Visual] No usable subject terms; skipping archive search.")
+        print("[Archive Visual] No usable subject terms; skipping public HTML search.")
         return None
-    print(f"[Archive Visual] Trying free image sources with {len(queries)} bounded subject queries.")
-    # Openverse is intentionally disabled until its anonymous/authenticated API path is verified.
-    for source in (_openverse, _wikimedia, _internet_archive, _library_of_congress):
-        try:
-            result = source(queries, tokens) if reject_candidate is None else source(queries, tokens, reject_candidate=reject_candidate)
-        except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
-            print(f"[Archive Visual] {getattr(source, '__name__', 'provider')} failed safely: {type(exc).__name__}.")
-            continue
-        if isinstance(result, dict):
-            content = result.get("content")
-            if isinstance(content, (bytes, bytearray)) and len(content) >= 12000:
-                result["content"] = bytes(content)
-                return result
-            print(f"[Archive Visual] {getattr(source, '__name__', 'provider')} returned an invalid media payload; continuing.")
-    print("[Archive Visual] Openverse, Wikimedia, Internet Archive and Library of Congress exhausted 3s-bounded relevant searches.")
+    print(f"[Archive Visual] Searching public archive HTML pages with {len(queries)} bounded subject queries; no source API or key.")
+    try:
+        result = _public_html_archive(
+            queries, tokens, reject_candidate=reject_candidate
+        )
+    except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as exc:
+        print(f"[Archive Visual] Public HTML archive retrieval failed safely: {type(exc).__name__}.")
+        return None
+    if isinstance(result, dict) and isinstance(result.get("content"), (bytes, bytearray)) and len(result["content"]) >= 12000:
+        result["content"] = bytes(result["content"])
+        return result
+    print("[Archive Visual] No rights-verified relevant image found in public HTML pages.")
     return None
