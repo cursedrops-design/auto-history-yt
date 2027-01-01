@@ -142,15 +142,6 @@ def build_source_backed_blocks(topic, documentary_info, existing_blocks=None, se
         + "\n".join(attribution)
         + "\nLicense: https://creativecommons.org/licenses/by-sa/4.0/"
     )
-    closing = "The surviving evidence does not answer every question. It does, however, show how these events shaped the world that followed. This is where the documented story ends, with the evidence we have and the questions history still leaves open."
-    last_segment = blocks[-1]["segments"][-1]
-    prefix = " ".join(last_segment["narration"].split()[:30])
-    last_segment["narration"] = (prefix + " " + closing).strip()
-    while len(last_segment["narration"].split()) > MAX_WORDS:
-        prefix_words = prefix.split()
-        prefix_words.pop()
-        prefix = " ".join(prefix_words)
-        last_segment["narration"] = (prefix + " " + closing).strip()
     print(
         f"[Source Recovery] Built {len(blocks)} batches / {len(blocks) * 3} narration segments "
         f"from {len(sources)} attributed Wikipedia source pages; no LLM or paid inference used."
@@ -162,5 +153,5 @@ def build_source_backed_blocks(topic, documentary_info, existing_blocks=None, se
         "validated_blocks": len(blocks),
         "partial": True,
         "source_backed": True,
-        "ending_appended": True,
+        "ending_appended": False,
     }
