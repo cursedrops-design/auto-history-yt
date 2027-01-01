@@ -139,7 +139,7 @@ def fetch_source_extracts(topic, documentary_info=None, session=requests):
                     page_parser = _PageTextParser()
                     page_parser.feed(page_html)
                     extract = _clean_text(" ".join(page_parser.parts))
-                    if len(extract.split()) >= MIN_WORDS:
+                    if len(extract.split()) >= 10:
                         results.append({"title": title, "url": url, "extract": extract})
                 except Exception as exc:
                     errors.append(f"{url}: {type(exc).__name__}: {str(exc)[:120]}")
