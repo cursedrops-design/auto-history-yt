@@ -1,22 +1,99 @@
-""""No-LLM narration recovery from attributed Wikipedia source extracts.
+"""No-key public-web narration recovery using ordinary HTML pages (no source APIs).
 
-Used only after Gemini, Groq and confirmed-free HF inference are unavailable.
-Narration is assembled from retrieved source text; it does not invent facts.
+The fallback searches a public HTML search page, then reads ordinary public-domain
+or government-hosted web pages. It does not call Wikipedia/MediaWiki or other
+content APIs. It fails closed if it cannot retrieve enough attributable material.
 """
 import re
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
 import requests
 
-WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
-USER_AGENT = "AutoHistoryYT/1.0 (documentary research fallback; contact: repository maintainer)"
+USER_AGENT = "AutoHistoryYT/1.0 (documentary research fallback)"
+SEARCH_URL = "https://html.duckduckgo.com/html/"
+ALLOWED_HOST_SUFFIXES = (".gov", "loc.gov", "gutenberg.org")
 MIN_WORDS = 58
 MAX_WORDS = 60
 MIN_SEGMENTS = 21
+MAX_PAGES = 12
 
 
-def _clean_extract(value):
-    value = re.sub(r"\[\d+\]", "", str(value or ""))
+def _clean_text(value):
+    value = re.sub(r"\[[0-9]+\]", "", str(value or ""))
     return re.sub(r"\s+", " ", value).strip()
+
+
+class _SearchParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+        self._href = None
+        self._parts = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = attrs.get("class", "").split()
+        if tag == "a" and ("result__a" in classes or "result-link" in classes):
+            self._href = attrs.get("href")
+            self._parts = []
+
+    def handle_data(self, data):
+        if self._href is not None:
+            self._parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self._href is not None:
+            title = _clean_text(" ".join(self._parts))
+            url = self._normalise_result_url(self._href)
+            if title and url:
+                self.links.append((title, url))
+            self._href = None
+            self._parts = []
+
+    @staticmethod
+    def _normalise_result_url(value):
+        if not value:
+            return None
+        parsed = urlparse(value)
+        if parsed.hostname and parsed.hostname.endswith("duckduckgo.com"):
+            target = parse_qs(parsed.query).get("uddg", [])
+            value = unquote(target[0]) if target else value
+        parsed = urlparse(value)
+        if parsed.scheme != "https" or not parsed.hostname:
+            return None
+        host = parsed.hostname.lower()
+        if not any(host == suffix.lstrip(".") or host.endswith(suffix) for suffix in ALLOWED_HOST_SUFFIXES):
+            return None
+        return value
+
+
+class _PageTextParser(HTMLParser):
+    SKIP_TAGS = {"script", "style", "nav", "footer", "header", "aside", "form", "noscript"}
+
+    def __init__(self):
+        super().__init__()
+        self.skip_depth = 0
+        self.parts = []
+        self.in_text = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP_TAGS:
+            self.skip_depth += 1
+        elif self.skip_depth == 0 and tag in {"p", "h1", "h2", "h3", "li"}:
+            self.in_text = True
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP_TAGS and self.skip_depth:
+            self.skip_depth -= 1
+        elif tag in {"p", "h1", "h2", "h3", "li"}:
+            self.in_text = False
+
+    def handle_data(self, data):
+        if self.skip_depth == 0 and self.in_text:
+            value = _clean_text(data)
+            if value:
+                self.parts.append(value)
 
 
 def _search_queries(topic, documentary_info):
@@ -29,75 +106,52 @@ def _search_queries(topic, documentary_info):
     return queries
 
 
-def _get_json(session, params):
+def _get_html(session, url, params=None):
     response = session.get(
-        WIKIPEDIA_API, params=params, headers={"User-Agent": USER_AGENT}, timeout=(2, 8)
+        url, params=params, headers={"User-Agent": USER_AGENT, "Accept": "text/html"},
+        timeout=(2, 8),
     )
     response.raise_for_status()
-    payload = response.json()
-    if not isinstance(payload, dict):
-        raise RuntimeError("Wikipedia API returned a non-object response.")
-    if payload.get("error"):
-        error = payload["error"]
-        raise RuntimeError(f"Wikipedia API error: {error.get('code', 'unknown')} {error.get('info', '')}")
-    return payload
+    content_type = str(getattr(response, "headers", {}).get("Content-Type", "text/html")).lower()
+    if "html" not in content_type and content_type:
+        raise RuntimeError("Public source did not return an HTML page.")
+    return response.text
 
 
 def fetch_source_extracts(topic, documentary_info=None, session=requests):
-    """Search first, then fetch extracts by pageid; supports both MediaWiki response shapes."""
+    """Discover and fetch ordinary public HTML pages; no source API endpoints or keys."""
     documentary_info = documentary_info or {}
     queries = _search_queries(topic, documentary_info)
     if not queries:
-        raise ValueError("A documentary topic is required for source-backed recovery.")
+        raise ValueError("A documentary topic is required for public-source recovery.")
 
-    results, seen_pageids, errors = [], set(), []
+    results, seen_urls, errors = [], set(), []
     for query in queries:
         try:
-            search_payload = _get_json(session, {
-                "action": "query", "list": "search", "srsearch": query,
-                "srnamespace": 0, "srlimit": 10, "format": "json",
-            })
-            search_items = (search_payload.get("query") or {}).get("search") or []
-            pageids = []
-            for item in search_items:
-                if not isinstance(item, dict):
-                    continue
-                pageid = item.get("pageid")
-                if isinstance(pageid, int) and pageid not in seen_pageids:
-                    pageids.append(pageid)
-                    seen_pageids.add(pageid)
-            if not pageids:
-                continue
-
-            extract_payload = _get_json(session, {
-                "action": "query", "pageids": "|".join(map(str, pageids)),
-                "prop": "extracts", "explaintext": 1, "exchars": 18000,
-                "format": "json", "formatversion": 2,
-            })
-            pages = (extract_payload.get("query") or {}).get("pages") or []
-            if isinstance(pages, dict):
-                pages = list(pages.values())
-            for page in pages if isinstance(pages, list) else []:
-                if not isinstance(page, dict):
-                    continue
-                title = str(page.get("title") or "").strip()
-                extract = _clean_extract(page.get("extract"))
-                pageid = page.get("pageid")
-                if title and extract and isinstance(pageid, int):
-                    results.append({
-                        "title": title,
-                        "url": f"https://en.wikipedia.org/?curid={pageid}",
-                        "extract": extract,
-                    })
+            html = _get_html(session, SEARCH_URL, params={"q": f"{query} (site:gov OR site:loc.gov OR site:gutenberg.org)"})
+            parser = _SearchParser()
+            parser.feed(html)
+            candidates = [(title, url) for title, url in parser.links if url not in seen_urls]
+            for title, url in candidates[:MAX_PAGES]:
+                seen_urls.add(url)
+                try:
+                    page_html = _get_html(session, url)
+                    page_parser = _PageTextParser()
+                    page_parser.feed(page_html)
+                    extract = _clean_text(" ".join(page_parser.parts))
+                    if len(extract.split()) >= MIN_WORDS:
+                        results.append({"title": title, "url": url, "extract": extract})
+                except Exception as exc:
+                    errors.append(f"{url}: {type(exc).__name__}: {str(exc)[:120]}")
             if results:
                 break
         except Exception as exc:
-            errors.append(f"{query}: {type(exc).__name__}: {str(exc)[:200]}")
+            errors.append(f"{query}: {type(exc).__name__}: {str(exc)[:160]}")
 
     if not results:
         detail = "; ".join(errors[:3])
-        suffix = f" Search errors: {detail}" if detail else ""
-        raise RuntimeError("Wikipedia returned no usable source extracts after search and extract retrieval." + suffix)
+        suffix = f" Retrieval errors: {detail}" if detail else ""
+        raise RuntimeError("No usable no-key public HTML sources were found." + suffix)
     return results
 
 
@@ -131,7 +185,7 @@ def build_source_backed_blocks(topic, documentary_info, existing_blocks=None, se
     required_segments = max(0, MIN_SEGMENTS - len(existing_blocks) * 3)
     if len(chunks) < required_segments:
         raise RuntimeError(
-            f"Source-backed recovery found {len(chunks)} distinct narration segments; "
+            f"No-key public HTML recovery found {len(chunks)} distinct narration segments; "
             f"{required_segments} additional segments are required for the five-minute minimum."
         )
 
@@ -160,18 +214,17 @@ def build_source_backed_blocks(topic, documentary_info, existing_blocks=None, se
             blocks.append({"block_num": block_index, "segments": segments})
 
     attribution = [
-        "Source: Wikipedia contributors, " + source["title"] + " (" + source["url"] + ")"
-        for source in sources
+        f"Source: {source['title']} ({source['url']})" for source in sources
     ]
     documentary_info["source_attribution"] = (
-        "Fallback narration is assembled from Wikipedia article extracts, available under "
-        "the Creative Commons Attribution-ShareAlike license.\n"
+        "Fallback research was retrieved from publicly accessible government/public-domain "
+        "HTML pages (no source API or API key). Source pages and rights should be checked "
+        "before publication; attribution follows.\n"
         + "\n".join(attribution)
-        + "\nLicense: https://creativecommons.org/licenses/by-sa/4.0/"
     )
     print(
         f"[Source Recovery] Built {len(blocks)} batches / {len(blocks) * 3} narration segments "
-        f"from {len(sources)} attributed Wikipedia source pages; no LLM or paid inference used."
+        f"from {len(sources)} public HTML pages; no source API, API key, LLM or paid inference used."
     )
     return {
         "topic": topic, "target_duration_minutes": 5, "blocks": blocks,
