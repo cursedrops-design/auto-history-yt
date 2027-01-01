@@ -134,6 +134,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_FREE_CREDITS_CONFIRMED: ${{ vars.HF_FREE_CREDITS_CONFIRMED || 'false' }}
           GROQ_MODEL: openai/gpt-oss-120b
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
