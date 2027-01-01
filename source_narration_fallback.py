@@ -15,15 +15,15 @@ MIN_SEGMENTS = 21
 
 
 def _clean_extract(value):
-    value = re.sub(r"\\[\\d+\\]", "", str(value or ""))
-    return re.sub(r"\\s+", " ", value).strip()
+    value = re.sub(r"\[\d+\]", "", str(value or ""))
+    return re.sub(r"\s+", " ", value).strip()
 
 
 def _search_queries(topic, documentary_info):
     candidates = (topic, documentary_info.get("documentary_title", ""), documentary_info.get("narrative_focus", ""))
     queries = []
     for candidate in candidates:
-        value = re.sub(r"\\s+", " ", str(candidate or "")).strip()
+        value = re.sub(r"\s+", " ", str(candidate or "")).strip()
         if value and value.casefold() not in {item.casefold() for item in queries}:
             queries.append(value)
     return queries
@@ -165,9 +165,9 @@ def build_source_backed_blocks(topic, documentary_info, existing_blocks=None, se
     ]
     documentary_info["source_attribution"] = (
         "Fallback narration is assembled from Wikipedia article extracts, available under "
-        "the Creative Commons Attribution-ShareAlike license.\\n"
-        + "\\n".join(attribution)
-        + "\\nLicense: https://creativecommons.org/licenses/by-sa/4.0/"
+        "the Creative Commons Attribution-ShareAlike license.\n"
+        + "\n".join(attribution)
+        + "\nLicense: https://creativecommons.org/licenses/by-sa/4.0/"
     )
     print(
         f"[Source Recovery] Built {len(blocks)} batches / {len(blocks) * 3} narration segments "
