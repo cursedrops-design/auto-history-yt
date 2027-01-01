@@ -23,7 +23,7 @@ from learning_engine import load_learning_history, build_learning_brief
 from media_paths import resolve_audio_path
 from final_quality_gate import validate_final_documentary
 from documentary_duration import (
-    MIN_DOCUMENTARY_SECONDS, MAX_DOCUMENTARY_SECONDS,
+    MIN_DOCUMENTARY_SECONDS,
     calculate_batch_count, normalize_target_minutes, validate_audio_duration,
 )
 from script_quality import normalize_narration_length, validate_narration_length
@@ -392,7 +392,7 @@ Return strict JSON with exactly these fields:
    "target_duration_minutes":null
  }}
 }}
-Replace target_duration_minutes with an integer from 5 through 660. Choose it from the topic's real historical depth, number of independently meaningful events, surviving evidence and consequences; broad subjects may justify many hours, focused subjects may justify 5–150 minutes. Never choose less than 5 or more than 660. Do not stretch the story with repetition or filler. Do not return headings, titled divisions, episode splits, or multi-part structure. This is one uninterrupted narrative.
+Replace target_duration_minutes with an integer of at least 5. Choose it from the topic's real historical depth, number of independently meaningful events, surviving evidence and consequences. There is no configured maximum runtime. Do not stretch the story with repetition or filler. Do not return headings, titled divisions, episode splits, or multi-part structure. This is one uninterrupted narrative.
 """
     return call_gemini_json_with_retry(prompt)
 
@@ -736,10 +736,8 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
             _atomic_json_write(f"{voice_path}.meta.json", {"signature": voice_cache_signature(narration_text, emotion)})
 
     min_blocks = calculate_batch_count(5)
-    max_blocks = calculate_batch_count(660)
 
-    # Preflight TTS duration, extending or trimming internal batches from measured speech speed.
-    # This prevents an unexpectedly fast/slow voice from violating the hard 5-minute/11-hour limits.
+    # Preflight TTS duration and extend only when needed to reach the five-minute minimum.
     while True:
         completed_segments = set()
         voice_tasks = []
@@ -786,11 +784,9 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
                     pre_render_audio_seconds += get_audio_duration(voice_path)
 
         if pre_render_audio_seconds < MIN_DOCUMENTARY_SECONDS:
-            if TOTAL_BLOCKS >= max_blocks:
-                raise RuntimeError("[Duration Preflight] Cannot reach the 5-minute minimum without exceeding the 11-hour batch ceiling.")
             average_segment_seconds = pre_render_audio_seconds / max(1, measured_segment_count)
             needed_segments = math.ceil((MIN_DOCUMENTARY_SECONDS * 1.03) / max(1.0, average_segment_seconds))
-            expanded_blocks = min(max_blocks, max(TOTAL_BLOCKS + 1, math.ceil(needed_segments / 3)))
+            expanded_blocks = max(TOTAL_BLOCKS + 1, math.ceil(needed_segments / 3))
             if expanded_blocks <= TOTAL_BLOCKS:
                 raise RuntimeError("[Duration Preflight] Unable to expand narration batches safely.")
             print(f"[Duration Auto-Expansion] Actual narration is {pre_render_audio_seconds / 60:.1f} minutes; expanding {TOTAL_BLOCKS} to {expanded_blocks} batches.")
@@ -803,7 +799,6 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
             _atomic_json_write(script_cache, script_data)
             continue
 
-        if pre_render_audio_seconds > MAX_DOCUMENTARY_SECONDS:
             average_segment_seconds = pre_render_audio_seconds / max(1, measured_segment_count)
             safe_segments = math.floor((MAX_DOCUMENTARY_SECONDS * 0.99) / max(1.0, average_segment_seconds))
             reduced_blocks = max(min_blocks, min(TOTAL_BLOCKS - 1, math.floor(safe_segments / 3)))
@@ -1019,7 +1014,7 @@ async def main():
             saved_plan = json.loads(open(duration_plan_path, "r", encoding="utf-8").read())
             if saved_plan.get("target_duration_minutes") == blueprint["documentary"]["target_duration_minutes"]:
                 saved_count = int(saved_plan.get("batch_count", 0))
-                if calculate_batch_count(5) <= saved_count <= calculate_batch_count(660):
+                if saved_count >= calculate_batch_count(5):
                     TOTAL_BLOCKS = saved_count
                     print(f"[Duration Plan] Resuming measured runtime plan with {TOTAL_BLOCKS} internal batches.")
         except (OSError, ValueError, TypeError):
@@ -1061,7 +1056,7 @@ async def main():
     validate_final_documentary(final_movie)
     checkpoint["state"] = "assembled"
     _save_pipeline_checkpoint(checkpoint)
-    print("[Checkpoint] One continuous final MP4 passed the 90-minute to 11-hour audio/video quality gate.")
+    print("[Checkpoint] One continuous final MP4 passed the five-minute minimum audio/video quality gate.")
     video_id = upload_and_schedule_movie(
         video_path=final_movie,
         title=blueprint["youtube_title"],
