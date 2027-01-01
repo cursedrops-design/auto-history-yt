@@ -266,102 +266,19 @@ def call_groq_json(prompt):
 
 
 
-def call_pollinations_json(prompt):
-    """Use Pollinations only when its optional credential is present."""
-    api_key = os.environ.get("POLLINATIONS_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("Pollinations skipped: optional POLLINATIONS_API_KEY is not configured.")
-    import requests
-
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    catalog_response = requests.get("https://gen.pollinations.ai/text/models?free=true&limit=4", timeout=(1, 2))
-    if not catalog_response.ok:
-        raise RuntimeError(f"Pollinations free-model catalog failed (HTTP {catalog_response.status_code}).")
-    catalog = catalog_response.json()
-    if isinstance(catalog, dict):
-        catalog = catalog.get("data") or catalog.get("models") or []
-    model_names = []
-    for item in catalog if isinstance(catalog, list) else []:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name") or item.get("id") or "").strip()
-        if name and name not in model_names:
-            model_names.append(name)
-        if len(model_names) == 4:
-            break
-    if not model_names:
-        raise RuntimeError("Pollinations returned no zero-price text models eligible for this account.")
-    model = ",".join(model_names)
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": "Return one complete valid JSON object only. No markdown or commentary."},
-            {"role": "user", "content": prompt + "\n\nReturn exactly one complete valid JSON object. No markdown or explanation."},
-        ],
-        "temperature": 0.1,
-        "max_completion_tokens": 8192,
-        "response_format": {"type": "json_object"},
-    }
-    errors = []
-    for attempt in range(2):
-        try:
-            response = requests.post("https://gen.pollinations.ai/v1/chat/completions", headers=headers, json=payload, timeout=(1, 2))
-        except Exception as exc:
-            errors.append(f"{type(exc).__name__}: {exc}")
-            if attempt == 0:
-                pass  # Immediate failover; no retry sleep.
-                continue
-            break
-        if response.status_code in (429, 500, 502, 503, 504):
-            errors.append(f"HTTP {response.status_code}")
-            retry_after = response.headers.get("Retry-After", "5")
-            try:
-                wait_seconds = min(3, max(1, int(float(retry_after))))
-            except (TypeError, ValueError):
-                wait_seconds = 3
-            if attempt == 0:
-                print(f"[Pollinations Recovery] HTTP {response.status_code}; retrying immediately.")
-                pass  # Retry immediately; provider attempt is bounded to 3s.
-                continue
-            break
-        if not response.ok:
-            detail = (response.text or response.reason or "")[:400]
-            raise RuntimeError(f"Pollinations rejected the request (HTTP {response.status_code}): {detail}")
-        result = response.json()
-        choices = result.get("choices") or []
-        content = (choices[0].get("message") or {}).get("content") if choices else None
-        if isinstance(content, list):
-            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-        parsed = parse_json_response(content)
-        if not isinstance(parsed, dict):
-            raise ValueError("Pollinations JSON response must be an object.")
-        used_model = response.headers.get("x-model-used", model)
-        print(f"[AI Fallback] Pollinations returned valid JSON via {used_model}.")
-        return parsed
-    raise RuntimeError("Pollinations text generation failed: " + " | ".join(errors))
-
-
 def call_free_text_json(prompt):
-    """Try the configured free text providers."""
+    """Use Groq as the only configured fallback after Gemini."""
     prompt = _compact_provider_prompt(prompt)
-    errors = []
     try:
         return call_groq_json(prompt)
     except Exception as exc:
-        errors.append(f"Groq: {exc}")
-        print(f"[AI Fallback] Groq unavailable; switching to Pollinations: {exc}")
-    try:
-        return call_pollinations_json(prompt)
-    except Exception as exc:
-        errors.append(f"Pollinations: {exc}")
-        print(f"[AI Fallback] Pollinations unavailable: {exc}")
-    raise RuntimeError("All configured free text providers failed. " + " | ".join(errors))
+        raise RuntimeError(f"Groq text generation failed: {exc}") from exc
 
 def call_gemini_json_with_retry(prompt, max_retries=1):
     """Call Gemini REST directly with a 1s connect / 2s read timeout."""
     global _GEMINI_DAILY_QUOTA_EXHAUSTED
     if not GEMINI_API_KEY or client is None:
-        print("[Gemini] No Gemini API key configured; skipping to Groq and Pollinations fallbacks.")
+        print("[Gemini] No Gemini API key configured; skipping to Groq fallback.")
         return call_free_text_json(prompt)
     if _GEMINI_DAILY_QUOTA_EXHAUSTED:
         print("[Gemini Circuit Breaker] Daily free-tier quota is exhausted; skipping Gemini.")
@@ -411,12 +328,12 @@ def call_gemini_json_with_retry(prompt, max_retries=1):
         last_error = exc
         print(f"[Gemini] One bounded attempt failed; immediately failing over: {exc}")
 
-    print("[AI Fallback] Switching from Gemini to Groq, then Pollinations JSON recovery.")
+    print("[AI Fallback] Switching from Gemini to Groq fallback.")
     try:
         return call_free_text_json(prompt)
     except Exception as fallback_error:
         raise RuntimeError(
-            "Gemini, Groq and Pollinations text generation failed. "
+            "Gemini and Groq text generation failed. "
             f"Gemini error: {last_error}; fallback error: {fallback_error}"
         ) from fallback_error
 
