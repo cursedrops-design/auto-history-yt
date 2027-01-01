@@ -895,9 +895,56 @@ async def build_documentary(documentary_info, topic, prev_hook, learning_brief):
                 except Exception as exc:
                     diagnostics.append(f"{visual_name}:{type(exc).__name__}:{str(exc)[:220]}")
             if not ready_visual:
-                raise RuntimeError(f"VISUAL_RENDERERS_FAILED: Documentary segment {segment_index}; {'; '.join(diagnostics)}")
+                replacement_prompt = f"""
+Replace one failed documentary narration segment with a new, fact-grounded segment that continues the same story.
+Return one JSON object only with fields narration, emotion, visual_type, visual_query, route_points.
+The narration must contain 58–60 spoken words, preserve historical accuracy, avoid repeating the failed line, and connect naturally to the surrounding story.
+Allowed visual_type values: BROLL, AI_MOTION, VFX_SCENE, MAP. Use MAP only with two or more verified route coordinates; otherwise use VFX_SCENE.
+Topic: {topic}
+Documentary: {documentary_info["documentary_title"]}
+Previous narration context: {last_narration[-700:]}
+Failed narration to replace: {narration}
+Renderer failure diagnostics: {"; ".join(diagnostics)[:1200]}
+"""
+                replacement = call_gemini_json_with_retry(replacement_prompt)
+                if isinstance(replacement, dict) and isinstance(replacement.get("segment"), dict):
+                    replacement = replacement["segment"]
+                if not isinstance(replacement, dict):
+                    raise RuntimeError("Replacement narration response was not a JSON object.")
+                replacement_text = " ".join(str(replacement.get("narration") or "").split())
+                if not 58 <= len(replacement_text.split()) <= 60:
+                    raise RuntimeError("Replacement narration did not meet the 58–60 word validation.")
+                validate_narration_length(replacement_text, f"replacement documentary segment {segment_index}")
+                segment["narration"] = replacement_text
+                segment["emotion"] = replacement.get("emotion") if replacement.get("emotion") in {"suspense", "dramatic", "solemn"} else "solemn"
+                segment["visual_type"] = replacement.get("visual_type") if replacement.get("visual_type") in {"MAP", "BROLL", "AI_MOTION", "VFX_SCENE"} else "VFX_SCENE"
+                segment["visual_query"] = str(replacement.get("visual_query") or f"Historically accurate illustrated scene about {topic}")[:700]
+                segment["route_points"] = replacement.get("route_points") if isinstance(replacement.get("route_points"), list) else []
+                if segment["visual_type"] != "MAP":
+                    segment["route_points"] = []
+                narration = replacement_text
+                last_narration = narration
+                await synthesize_emotional_voice(narration, segment["emotion"], voice_mp3)
+                duration = max(3.0, get_audio_duration(resolve_audio_path(voice_mp3)) + 0.35)
+                replacement_query = " ".join((str(topic), str(documentary_info["documentary_title"]), segment["visual_query"]))
+                replacement_renderers = (
+                    ("replacement illustrated 2D scene", lambda: render_illustrated_2d_animation(replacement_query, duration, raw_video)),
+                    ("replacement historical still with camera movement", lambda: generate_25d_parallax_vfx(replacement_query, duration, raw_video)),
+                )
+                for replacement_name, replacement_renderer in replacement_renderers:
+                    try:
+                        candidate = replacement_renderer()
+                        if candidate and is_valid_video(candidate) and claim_unique_rendered_visual(candidate, f"documentary-segment-{segment_index}:{replacement_name}", check_global_duplicates=False):
+                            ready_visual = candidate
+                            print(f"[Visual Recovery] Failed line replaced with new narration and {replacement_name}.")
+                            break
+                    except Exception as replacement_error:
+                        diagnostics.append(f"{replacement_name}:{type(replacement_error).__name__}:{str(replacement_error)[:180]}")
+                if not ready_visual:
+                    raise RuntimeError(f"VISUAL_RENDERERS_FAILED_AFTER_REPLACEMENT: segment {segment_index}; {"; ".join(diagnostics)}")
 
-            sfx = resolve_audio_path("assets/sfx_map.mp3" if visual_type == "MAP" else "assets/sfx_whoosh.mp3", allow_missing=True)
+            sfx = resolve_audio_path
+("assets/sfx_map.mp3" if visual_type == "MAP" else "assets/sfx_whoosh.mp3", allow_missing=True)
             if os.path.exists(sfx) and os.path.getsize(sfx) > 1000:
                 subprocess.run(["ffmpeg","-y","-i",ready_visual,"-i",voice_mp3,"-i",sfx,"-filter_complex","[1:a]aresample=44100,aformat=channel_layouts=stereo,apad[v];[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.25[s];[v][s]amix=inputs=2:duration=first[a]","-map","0:v","-map","[a]","-c:v","copy","-c:a","aac","-ar","44100","-ac","2","-b:a","192k","-t",str(duration),final_segment],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             else:
