@@ -3,6 +3,8 @@ name: Daily Global History Documentary (Automatic 90-Minute to 11-Hour Runtime)
 run-name: Automatic-duration documentary production (recovery attempt ${{ github.event.inputs.recovery_attempt || '0' }}, source run ${{ github.event.inputs.recovery_run_id || '0' }})
 
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: '0 4 * * *'
   workflow_dispatch:
