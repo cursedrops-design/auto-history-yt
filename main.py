@@ -941,7 +941,8 @@ Renderer failure diagnostics: {"; ".join(diagnostics)[:1200]}
                     except Exception as replacement_error:
                         diagnostics.append(f"{replacement_name}:{type(replacement_error).__name__}:{str(replacement_error)[:180]}")
                 if not ready_visual:
-                    raise RuntimeError(f"VISUAL_RENDERERS_FAILED_AFTER_REPLACEMENT: segment {segment_index}; {"; ".join(diagnostics)}")
+                    diagnostic_text = "; ".join(diagnostics)
+                    raise RuntimeError(f"VISUAL_RENDERERS_FAILED_AFTER_REPLACEMENT: segment {segment_index}; {diagnostic_text}")
 
             sfx = resolve_audio_path
 ("assets/sfx_map.mp3" if visual_type == "MAP" else "assets/sfx_whoosh.mp3", allow_missing=True)
