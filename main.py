@@ -402,6 +402,11 @@ def _validate_documentary_script(data):
     if not isinstance(data, dict) or not isinstance(data.get("blocks"), list):
         raise ValueError("Documentary script response must contain a blocks array.")
     is_partial = bool(data.get("partial"))
+    closing = "The surviving evidence does not answer every question. It does, however, show how these events shaped the world that followed. This is where the documented story ends, with the evidence we have and the questions history still leaves open."
+    if is_partial and data.get("ending_appended") and data["blocks"]:
+        final_narration = str(data["blocks"][-1]["segments"][-1].get("narration") or "")
+        if final_narration.endswith(closing):
+            data["blocks"][-1]["segments"][-1]["narration"] = final_narration[:-len(closing)].rstrip()
     if is_partial:
         minimum_blocks = calculate_batch_count(5)
         if len(data["blocks"]) < minimum_blocks:
@@ -436,7 +441,6 @@ def _validate_documentary_script(data):
     if total_segments != expected_segments:
         raise ValueError(f"Expected {expected_segments} narration segments, received {total_segments}.")
     if is_partial and not data.get("ending_appended"):
-        closing = "The surviving evidence does not answer every question. It does, however, show how these events shaped the world that followed. This is where the documented story ends, with the evidence we have and the questions history still leaves open."
         data["blocks"][-1]["segments"][-1]["narration"] = str(data["blocks"][-1]["segments"][-1]["narration"]).rstrip() + " " + closing
         data["ending_appended"] = True
         print("[Recovery] Added a neutral, fact-safe closing narration to the partial documentary.")
@@ -605,6 +609,7 @@ def _validate_narration_novelty(existing_blocks, candidate_block, block_num):
 
 def generate_documentary_script(topic, documentary_info, prev_hook, learning_brief):
     """Generate and checkpoint the dynamically sized narration batches for one continuous film."""
+    global TOTAL_BLOCKS
     lessons = (learning_brief or "")[:1200]
     progress_path = os.path.join(WORK_DIR, "documentary_script_progress.json")
     blocks = []
@@ -654,7 +659,7 @@ Exactly three complete segments. Every narration must contain 58–60 spoken wor
             except Exception as exc:
                 last_error = exc
                 print(f"[Documentary] Batch {block_num}/{TOTAL_BLOCKS} attempt {attempt}/3 failed: {type(exc).__name__}: {exc}")
-                if "All configured free text providers failed" in str(exc):
+                if any(marker in str(exc) for marker in ("All configured free text providers failed", "Gemini, Groq and Hugging Face text generation failed")):
                     print("[Provider Recovery] No free text provider is available; keeping the validated checkpoint.")
                     break
                 if attempt < 3:
@@ -662,7 +667,6 @@ Exactly three complete segments. Every narration must contain 58–60 spoken wor
         if last_error is not None:
             if any(marker in str(last_error) for marker in ("All configured free text providers failed", "Gemini, Groq and Hugging Face text generation failed")):
                 if len(blocks) >= calculate_batch_count(5):
-                    global TOTAL_BLOCKS
                     TOTAL_BLOCKS = len(blocks)
                     partial = {"topic": topic, "target_duration_minutes": documentary_info["target_duration_minutes"], "blocks": blocks, "validated_blocks": len(blocks), "partial": True}
                     _atomic_json_write(progress_path, partial)
