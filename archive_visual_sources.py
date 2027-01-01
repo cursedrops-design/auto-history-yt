@@ -365,7 +365,7 @@ def _page_image_candidates(page_url):
             candidates.append(urljoin(page_url, value))
     for href in parser.links:
         value = urljoin(page_url, href)
-        if re.search(r"\\.(?:jpe?g|png|webp)(?:[?#].*)?$", value, re.I):
+        if re.search(r"\.(?:jpe?g|png|webp)(?:[?#].*)?$", value, re.I):
             candidates.append(value)
     unique = []
     for value in candidates:
