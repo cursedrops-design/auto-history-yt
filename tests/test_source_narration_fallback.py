@@ -59,7 +59,7 @@ class SourceNarrationFallbackTests(unittest.TestCase):
         existing = [{
             "block_num": i,
             "segments": [
-                {"narration": ("Previously validated historical narration. " * 12).strip()}
+                {"narration": ("Previously validated historical narration. " * 15).strip()}
                 for _ in range(3)
             ],
         } for i in (1, 2)]
