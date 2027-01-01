@@ -43,7 +43,7 @@ class SourceNarrationFallbackTests(unittest.TestCase):
         info = {"documentary_title": "Harappan history"}
         result = build_source_backed_blocks("Harappan Civilization", info, session=session)
 
-        self.assertEqual(len(result["blocks"]), 5)
+        self.assertEqual(len(result["blocks"]), 7)
         self.assertTrue(result["partial"])
         self.assertTrue(result["source_backed"])
         self.assertTrue(result["ending_appended"])
@@ -71,7 +71,7 @@ class SourceNarrationFallbackTests(unittest.TestCase):
         result = build_source_backed_blocks(
             "Harappan Civilization", info, existing_blocks=existing, session=session
         )
-        self.assertEqual(len(result["blocks"]), 5)
+        self.assertEqual(len(result["blocks"]), 7)
         self.assertEqual(result["blocks"][0], existing[0])
         self.assertEqual(result["blocks"][1], existing[1])
 
