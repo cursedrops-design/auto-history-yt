@@ -13,7 +13,7 @@ WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
 USER_AGENT = "AutoHistoryYT/1.0 (documentary research fallback; contact: repository maintainer)"
 MIN_WORDS = 58
 MAX_WORDS = 60
-MIN_SEGMENTS = 15  # five batches x three segments; safely exceeds five minutes at planned rate
+MIN_SEGMENTS = 21  # seven batches x three segments; runtime buffer for faster TTS voices
 
 
 def _clean_extract(value):
