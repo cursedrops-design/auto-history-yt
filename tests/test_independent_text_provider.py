@@ -42,6 +42,7 @@ class IndependentTextProviderTests(unittest.TestCase):
         self.assertIn("GEMINI_API_KEY:", workflow)
         self.assertIn("GROQ_API_KEY:", workflow)
         self.assertIn("HF_TOKEN:", workflow)
+        self.assertIn("HF_FREE_CREDITS_CONFIRMED:", workflow)
         self.assertNotIn("POLLINATIONS_", workflow)
 
 if __name__ == "__main__":
