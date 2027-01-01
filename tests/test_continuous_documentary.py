@@ -29,6 +29,16 @@ class ContinuousDocumentaryArchitectureTests(unittest.TestCase):
         self.assertIn("_coverage_index", self.functions)
         self.assertIn("Previously covered subjects and events", self.source)
 
+    def test_provider_failure_keeps_a_closed_partial_documentary(self):
+        self.assertIn("[Partial Recovery]", self.source)
+        self.assertIn("partial\": True", self.source)
+        self.assertIn("ending_appended", self.source)
+        self.assertIn("five-minute minimum", self.source)
+
+    def test_no_eleven_hour_software_cap_remains(self):
+        self.assertNotIn("MAX_DOCUMENTARY_SECONDS", self.source)
+        self.assertNotIn("660", self.source)
+
     def test_cached_script_batch_order_is_validated(self):
         self.assertIn('block.get("block_num", 0)', self.source)
         self.assertIn('Documentary narration batch sequence is invalid', self.source)
