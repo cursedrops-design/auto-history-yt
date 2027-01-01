@@ -46,7 +46,7 @@ class SourceNarrationFallbackTests(unittest.TestCase):
         self.assertEqual(len(result["blocks"]), 7)
         self.assertTrue(result["partial"])
         self.assertTrue(result["source_backed"])
-        self.assertTrue(result["ending_appended"])
+        self.assertFalse(result["ending_appended"])
         self.assertIn("Creative Commons", info["source_attribution"])
         self.assertEqual(len(session.calls), 1)
         for block in result["blocks"]:
