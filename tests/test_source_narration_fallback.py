@@ -27,8 +27,8 @@ class FakeSession:
 
 def source_page(pageid, title, words=700):
     text = " ".join(
-        f"{title} records historical evidence, material culture, chronology, settlement patterns, and changing interpretations of the past."
-        for _ in range(words // 16)
+        f"In source passage {index}, {title} records historical evidence, material culture, chronology, settlement patterns, and changing interpretations of the past."
+        for index in range(words // 18)
     )
     return {"pageid": pageid, "title": title, "extract": text}
 
