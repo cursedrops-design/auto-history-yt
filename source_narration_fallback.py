@@ -101,17 +101,24 @@ def build_source_backed_blocks(topic, documentary_info, existing_blocks=None, se
                 continue
             used_text.add(normalized)
             chunks.append((narration, source_title))
-    if len(chunks) < MIN_SEGMENTS:
+    required_segments = max(0, MIN_SEGMENTS - len(existing_blocks) * 3)
+    if len(chunks) < required_segments:
         raise RuntimeError(
             f"Source-backed recovery found {len(chunks)} distinct narration segments; "
-            f"{MIN_SEGMENTS} are required for the five-minute minimum."
+            f"{required_segments} additional segments are required for the five-minute minimum."
         )
 
-    blocks = []
-    for block_index in range(5):
+    blocks = list(existing_blocks)
+    first_new_block = len(blocks) + 1
+    new_block_count = (required_segments + 2) // 3
+    for block_offset in range(new_block_count):
+        block_index = first_new_block + block_offset
         segments = []
         for segment_index in range(3):
-            narration, source_title = chunks[block_index * 3 + segment_index]
+            chunk_index = block_offset * 3 + segment_index
+            if chunk_index >= required_segments:
+                break
+            narration, source_title = chunks[chunk_index]
             segments.append({
                 "narration": narration,
                 "emotion": ("suspense", "dramatic", "solemn")[segment_index],
@@ -122,7 +129,8 @@ def build_source_backed_blocks(topic, documentary_info, existing_blocks=None, se
                 ),
                 "route_points": [],
             })
-        blocks.append({"block_num": block_index + 1, "segments": segments})
+        if len(segments) == 3:
+            blocks.append({"block_num": block_index, "segments": segments})
 
     attribution = [
         "Source: Wikipedia contributors, " + source["title"] + " (" + source["url"] + ")"
@@ -134,8 +142,17 @@ def build_source_backed_blocks(topic, documentary_info, existing_blocks=None, se
         + "\n".join(attribution)
         + "\nLicense: https://creativecommons.org/licenses/by-sa/4.0/"
     )
+    closing = "The surviving evidence does not answer every question. It does, however, show how these events shaped the world that followed. This is where the documented story ends, with the evidence we have and the questions history still leaves open."
+    last_segment = blocks[-1]["segments"][-1]
+    prefix = " ".join(last_segment["narration"].split()[:30])
+    last_segment["narration"] = (prefix + " " + closing).strip()
+    while len(last_segment["narration"].split()) > MAX_WORDS:
+        prefix_words = prefix.split()
+        prefix_words.pop()
+        prefix = " ".join(prefix_words)
+        last_segment["narration"] = (prefix + " " + closing).strip()
     print(
-        f"[Source Recovery] Built {len(blocks)} batches / {MIN_SEGMENTS} narration segments "
+        f"[Source Recovery] Built {len(blocks)} batches / {len(blocks) * 3} narration segments "
         f"from {len(sources)} attributed Wikipedia source pages; no LLM or paid inference used."
     )
     return {
@@ -145,5 +162,5 @@ def build_source_backed_blocks(topic, documentary_info, existing_blocks=None, se
         "validated_blocks": len(blocks),
         "partial": True,
         "source_backed": True,
-        "ending_appended": False,
+        "ending_appended": True,
     }
