@@ -945,8 +945,7 @@ Renderer failure diagnostics: {"; ".join(diagnostics)[:1200]}
                     diagnostic_text = "; ".join(diagnostics)
                     raise RuntimeError(f"VISUAL_RENDERERS_FAILED_AFTER_REPLACEMENT: segment {segment_index}; {diagnostic_text}")
 
-            sfx = resolve_audio_path
-("assets/sfx_map.mp3" if visual_type == "MAP" else "assets/sfx_whoosh.mp3", allow_missing=True)
+            sfx = resolve_audio_path("assets/sfx_map.mp3" if visual_type == "MAP" else "assets/sfx_whoosh.mp3", allow_missing=True)
             if os.path.exists(sfx) and os.path.getsize(sfx) > 1000:
                 subprocess.run(["ffmpeg","-y","-i",ready_visual,"-i",voice_mp3,"-i",sfx,"-filter_complex","[1:a]aresample=44100,aformat=channel_layouts=stereo,apad[v];[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.25[s];[v][s]amix=inputs=2:duration=first[a]","-map","0:v","-map","[a]","-c:v","copy","-c:a","aac","-ar","44100","-ac","2","-b:a","192k","-t",str(duration),final_segment],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             else:
