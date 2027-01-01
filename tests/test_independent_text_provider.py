@@ -12,6 +12,8 @@ class IndependentTextProviderTests(unittest.TestCase):
     def test_huggingface_provider_uses_router_and_token(self):
         source = FUNCTIONS["call_huggingface_json"]
         self.assertIn("HF_TOKEN", source)
+        self.assertIn("HF_FREE_CREDITS_CONFIRMED", source)
+        self.assertIn("paid inference is disabled by default", source)
         self.assertIn("router.huggingface.co/v1/chat/completions", source)
         self.assertIn("HF_FALLBACK_MODELS", source)
 
