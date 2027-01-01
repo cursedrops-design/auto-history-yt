@@ -1,11 +1,9 @@
-"""No-LLM narration recovery from attributed public-domain/CC-licensed source extracts.
+"""No-LLM narration recovery from attributed Wikipedia source extracts.
 
-This is a last-resort path used only after Gemini, Groq and confirmed-free HF
-inference are unavailable. It never fabricates facts: narration is assembled
-from source text, with source attribution carried into the YouTube description.
+Used only after Gemini, Groq and confirmed-free HF inference are unavailable.
+Narration is assembled from retrieved source text; it does not invent facts.
 """
 import re
-from urllib.parse import quote
 
 import requests
 
@@ -18,48 +16,89 @@ MIN_SEGMENTS = 21  # seven batches x three segments; runtime buffer for faster T
 
 def _clean_extract(value):
     value = re.sub(r"\[\d+\]", "", str(value or ""))
-    value = re.sub(r"\s+", " ", value).strip()
-    return value
+    return re.sub(r"\s+", " ", value).strip()
 
 
-def fetch_source_extracts(topic, documentary_title="", session=requests):
-    """Fetch relevant Wikipedia extracts without an API key or paid inference."""
-    query = " ".join(x for x in (str(topic or "").strip(), str(documentary_title or "").strip()) if x)
-    if not query:
-        raise ValueError("A documentary topic is required for source-backed recovery.")
-    response = session.get(
-        WIKIPEDIA_API,
-        params={
-            "action": "query",
-            "generator": "search",
-            "gsrsearch": query,
-            "gsrnamespace": 0,
-            "gsrlimit": 10,
-            "prop": "extracts",
-            "explaintext": 1,
-            "exchars": 18000,
-            "exlimit": "max",
-            "format": "json",
-            "formatversion": 2,
-        },
-        headers={"User-Agent": USER_AGENT},
-        timeout=(1, 3),
+def _search_queries(topic, documentary_info):
+    """Try independent, progressively broader terms; AND-ing title and topic often yields zero hits."""
+    candidates = (
+        topic,
+        documentary_info.get("documentary_title", ""),
+        documentary_info.get("narrative_focus", ""),
     )
-    response.raise_for_status()
-    pages = (response.json().get("query") or {}).get("pages") or []
+    queries = []
+    for candidate in candidates:
+        value = re.sub(r"\s+", " ", str(candidate or "")).strip()
+        if value and value.casefold() not in {item.casefold() for item in queries}:
+            queries.append(value)
+    return queries
+
+
+def fetch_source_extracts(topic, documentary_info=None, session=requests):
+    """Fetch relevant Wikipedia extracts without an API key or paid inference."""
+    documentary_info = documentary_info or {}
+    queries = _search_queries(topic, documentary_info)
+    if not queries:
+        raise ValueError("A documentary topic is required for source-backed recovery.")
+
     results = []
-    for page in pages:
-        title = str(page.get("title") or "").strip()
-        extract = _clean_extract(page.get("extract"))
-        pageid = page.get("pageid")
-        if title and extract and isinstance(pageid, int):
-            results.append({
-                "title": title,
-                "url": f"https://en.wikipedia.org/?curid={pageid}",
-                "extract": extract,
-            })
+    seen_pageids = set()
+    errors = []
+    for query in queries:
+        try:
+            response = session.get(
+                WIKIPEDIA_API,
+                params={
+                    "action": "query",
+                    "generator": "search",
+                    "gsrsearch": query,
+                    "gsrnamespace": 0,
+                    "gsrlimit": 10,
+                    "prop": "extracts",
+                    "explaintext": 1,
+                    "exchars": 18000,
+                    "exlimit": "max",
+                    "format": "json",
+                    "formatversion": 2,
+                },
+                headers={"User-Agent": USER_AGENT},
+                timeout=(1, 3),
+            )
+            response.raise_for_status()
+            payload = response.json()
+            query_data = payload.get("query") or {}
+            pages = query_data.get("pages") or []
+            # MediaWiki formatversion=2 normally returns a list; tolerate the
+            # object form as well so an API response shape change is not fatal.
+            if isinstance(pages, dict):
+                pages = list(pages.values())
+            for page in pages if isinstance(pages, list) else []:
+                if not isinstance(page, dict):
+                    continue
+                title = str(page.get("title") or "").strip()
+                extract = _clean_extract(page.get("extract"))
+                pageid = page.get("pageid")
+                if title and extract and isinstance(pageid, int) and pageid not in seen_pageids:
+                    seen_pageids.add(pageid)
+                    results.append({
+                        "title": title,
+                        "url": f"https://en.wikipedia.org/?curid={pageid}",
+                        "extract": extract,
+                    })
+            # One topic-specific result set is preferable to mixing unrelated
+            # pages from title/focus searches. Broaden only when search is empty.
+            if results:
+                break
+        except Exception as exc:
+            errors.append(f"{query}: {type(exc).__name__}: {str(exc)[:180]}")
+
     if not results:
-        raise RuntimeError("Wikipedia returned no usable source extracts for this documentary topic.")
+        detail = "; ".join(errors[:3])
+        suffix = f" Search errors: {detail}" if detail else ""
+        raise RuntimeError(
+            "Wikipedia returned no usable source extracts after trying the topic, "
+            "documentary title and narrative focus." + suffix
+        )
     return results
 
 
@@ -69,8 +108,6 @@ def _word_chunks(text, source_title):
     chunks = []
     for offset in range(0, len(words) - MIN_WORDS + 1, 59):
         piece = words[offset:offset + 59]
-        if len(piece) < MIN_WORDS:
-            continue
         narration = " ".join(piece).strip()
         if narration and narration[-1] not in ".!?":
             narration = narration.rstrip(" ,;:") + "."
@@ -81,13 +118,9 @@ def _word_chunks(text, source_title):
 
 
 def build_source_backed_blocks(topic, documentary_info, existing_blocks=None, session=requests):
-    """Build a minimum-length, non-duplicated documentary from public source extracts."""
+    """Build a minimum-length, non-duplicated documentary from retrieved source extracts."""
     existing_blocks = existing_blocks or []
-    sources = fetch_source_extracts(
-        topic,
-        documentary_info.get("documentary_title", ""),
-        session=session,
-    )
+    sources = fetch_source_extracts(topic, documentary_info, session=session)
     used_text = {
         " ".join(str(segment.get("narration") or "").lower().split())
         for block in existing_blocks
@@ -97,10 +130,9 @@ def build_source_backed_blocks(topic, documentary_info, existing_blocks=None, se
     for source in sources:
         for narration, source_title in _word_chunks(source["extract"], source["title"]):
             normalized = " ".join(narration.lower().split())
-            if normalized in used_text:
-                continue
-            used_text.add(normalized)
-            chunks.append((narration, source_title))
+            if normalized not in used_text:
+                used_text.add(normalized)
+                chunks.append((narration, source_title))
     required_segments = max(0, MIN_SEGMENTS - len(existing_blocks) * 3)
     if len(chunks) < required_segments:
         raise RuntimeError(
