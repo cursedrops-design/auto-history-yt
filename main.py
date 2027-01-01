@@ -397,10 +397,18 @@ Replace target_duration_minutes with an integer of at least 5. Choose it from th
     return call_gemini_json_with_retry(prompt)
 
 def _validate_documentary_script(data):
-    """Reject incomplete model output instead of silently building a broken documentary script."""
+    """Validate complete or explicitly checkpointed partial documentary scripts."""
+    global TOTAL_BLOCKS
     if not isinstance(data, dict) or not isinstance(data.get("blocks"), list):
         raise ValueError("Documentary script response must contain a blocks array.")
-    if len(data["blocks"]) != TOTAL_BLOCKS:
+    is_partial = bool(data.get("partial"))
+    if is_partial:
+        minimum_blocks = calculate_batch_count(5)
+        if len(data["blocks"]) < minimum_blocks:
+            raise ValueError(f"Partial script has {len(data['blocks'])} blocks; at least {minimum_blocks} are required for a five-minute documentary.")
+        TOTAL_BLOCKS = len(data["blocks"])
+        print(f"[Recovery] Accepting {TOTAL_BLOCKS} validated narration batches as a partial documentary.")
+    elif len(data["blocks"]) != TOTAL_BLOCKS:
         raise ValueError(f"Expected {TOTAL_BLOCKS} script blocks, received {len(data['blocks'])}.")
     total_segments = 0
     for block_index, block in enumerate(data["blocks"], start=1):
@@ -427,6 +435,11 @@ def _validate_documentary_script(data):
     expected_segments = TOTAL_BLOCKS * 3
     if total_segments != expected_segments:
         raise ValueError(f"Expected {expected_segments} narration segments, received {total_segments}.")
+    if is_partial and not data.get("ending_appended"):
+        closing = "The surviving evidence does not answer every question. It does, however, show how these events shaped the world that followed. This is where the documented story ends, with the evidence we have and the questions history still leaves open."
+        data["blocks"][-1]["segments"][-1]["narration"] = str(data["blocks"][-1]["segments"][-1]["narration"]).rstrip() + " " + closing
+        data["ending_appended"] = True
+        print("[Recovery] Added a neutral, fact-safe closing narration to the partial documentary.")
     return data
 
 
@@ -642,13 +655,20 @@ Exactly three complete segments. Every narration must contain 58–60 spoken wor
                 last_error = exc
                 print(f"[Documentary] Batch {block_num}/{TOTAL_BLOCKS} attempt {attempt}/3 failed: {type(exc).__name__}: {exc}")
                 if "All configured free text providers failed" in str(exc):
-                    print("[Provider Recovery] No free text provider is available; keeping the validated checkpoint and stopping immediately.")
+                    print("[Provider Recovery] No free text provider is available; keeping the validated checkpoint.")
                     break
                 if attempt < 3:
                     pass  # Immediate failover; no retry sleep.
         if last_error is not None:
-            if "All configured free text providers failed" in str(last_error):
-                raise RuntimeError(f"NON_RETRYABLE_PROVIDER_FAILURE: documentary batch {block_num} paused because all configured free text providers are unavailable. Earlier validated batches remain checkpointed.") from last_error
+            if any(marker in str(last_error) for marker in ("All configured free text providers failed", "Gemini, Groq and Hugging Face text generation failed")):
+                if len(blocks) >= calculate_batch_count(5):
+                    global TOTAL_BLOCKS
+                    TOTAL_BLOCKS = len(blocks)
+                    partial = {"topic": topic, "target_duration_minutes": documentary_info["target_duration_minutes"], "blocks": blocks, "validated_blocks": len(blocks), "partial": True}
+                    _atomic_json_write(progress_path, partial)
+                    print(f"[Partial Recovery] Provider quota failed at batch {block_num}; preserving {len(blocks)} complete batches for a coherent minimum-length film.")
+                    return partial
+                raise RuntimeError(f"NON_RETRYABLE_PROVIDER_FAILURE: documentary batch {block_num} paused before the five-minute minimum; {len(blocks)} validated batches remain checkpointed.") from last_error
             raise RuntimeError(f"Documentary narration batch {block_num} failed after three attempts: {last_error}") from last_error
     result = _validate_documentary_script({"blocks": blocks})
     if os.path.exists(progress_path):
