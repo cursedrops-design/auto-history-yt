@@ -25,8 +25,8 @@ class AIHordeTextTests(unittest.TestCase):
         self.assertEqual(post.call_args.kwargs["headers"]["apikey"], ANONYMOUS_API_KEY)
         self.assertEqual(ANONYMOUS_API_KEY, "0000000000")
         connect_timeout, read_timeout = post.call_args.kwargs["timeout"]
-        self.assertLessEqual(connect_timeout + read_timeout, 3.0)
-        self.assertTrue(post.call_args.kwargs["json"]["slow_workers"])
+        self.assertLessEqual(connect_timeout + read_timeout, 1.2)
+        self.assertFalse(post.call_args.kwargs["json"]["slow_workers"])\n        self.assertEqual(post.call_args.kwargs["json"]["params"]["max_length"], 512)
         self.assertTrue(post.call_args.kwargs["json"]["allow_downgrade"])
         self.assertIn("/v2/generate/text/status/request-123", get.call_args.args[0])
         delete.assert_not_called()
