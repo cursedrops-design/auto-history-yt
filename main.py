@@ -300,7 +300,7 @@ def call_huggingface_json(prompt):
     raise RuntimeError("Hugging Face inference failed. " + " | ".join(errors[-6:]))
 
 def call_free_text_json(prompt):
-    """Use Groq as the only configured fallback after Gemini."""
+    """Use Groq then Hugging Face as configured fallbacks after Gemini."""
     prompt = _compact_provider_prompt(prompt)
     errors = []
     for provider_name, provider in (("Groq", call_groq_json), ("Hugging Face", call_huggingface_json)):
