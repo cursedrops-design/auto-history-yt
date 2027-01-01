@@ -39,26 +39,27 @@ def generate_horde_text(prompt, timeout_seconds=3):
         ),
         "params": {
             "max_context_length": 4096,
-            "max_length": 2048,
+            "max_length": 512,
             "temperature": 0.15,
             "top_p": 0.9,
             "rep_pen": 1.05,
         },
         "trusted_workers": False,
-        "slow_workers": True,
+        "slow_workers": False,
         "allow_downgrade": True,
         "dry_run": False,
     }
 
-    def request_timeout():
-        # Requests' connect and read timeouts are separate limits. Split the
-        # remaining wall-clock budget between them instead of allowing their
-        # sum to exceed the configured per-provider budget.
+    def request_timeout(max_request_seconds=0.75):
+        # Reserve most of the 3-second wall-clock budget for worker polling.
+        # The submit request must not consume the entire budget before a worker
+        # can be checked. Connect + read stays within both limits.
         remaining = deadline - time.monotonic()
-        if remaining <= 0.05:
+        request_budget = min(remaining, float(max_request_seconds))
+        if request_budget <= 0.05:
             raise TimeoutError("AI Horde exceeded the 3-second generation budget.")
-        connect_timeout = min(0.75, remaining / 3.0)
-        read_timeout = max(0.05, remaining - connect_timeout)
+        connect_timeout = min(0.35, request_budget / 3.0)
+        read_timeout = max(0.05, request_budget - connect_timeout)
         return (connect_timeout, read_timeout)
 
     request_id = None
@@ -68,7 +69,7 @@ def generate_horde_text(prompt, timeout_seconds=3):
             f"{BASE_URL}/v2/generate/text/async",
             headers=headers,
             json=payload,
-            timeout=request_timeout(),
+            timeout=request_timeout(1.2),
         )
         if response.status_code not in (200, 202):
             raise RuntimeError(
@@ -83,7 +84,7 @@ def generate_horde_text(prompt, timeout_seconds=3):
             status = requests.get(
                 f"{BASE_URL}/v2/generate/text/status/{request_id}",
                 headers={"Client-Agent": headers["Client-Agent"]},
-                timeout=request_timeout(),
+                timeout=request_timeout(0.65),
             )
             if not status.ok:
                 raise RuntimeError(f"AI Horde status failed (HTTP {status.status_code}).")
